@@ -1,8 +1,8 @@
 import Foundation
 
 /// Second-order band-pass made of a high-pass and a low-pass biquad (RBJ cookbook, Butterworth Q).
-struct VoiceBandFilter {
-    private struct Biquad {
+struct VoiceBandFilter: Sendable {
+    private struct Biquad: Sendable {
         var b0: Float = 1, b1: Float = 0, b2: Float = 0, a1: Float = 0, a2: Float = 0
         var x1: Float = 0, x2: Float = 0, y1: Float = 0, y2: Float = 0
 
@@ -52,8 +52,8 @@ struct VoiceBandFilter {
 ///
 /// With stereo input the level estimates the centre-panned part of the mix (mid energy minus side
 /// energy), where lead vocals usually sit; instruments panned wide cancel out of it.
-struct VocalEnvelope {
-    struct Segment: Equatable {
+struct VocalEnvelope: Sendable {
+    struct Segment: Equatable, Sendable {
         /// Track time of the first frame.
         var start: Double
         /// Track seconds per frame.

@@ -380,18 +380,79 @@ final class LyricsState: ObservableObject {
 
     private static let maxStoredOffsets = 500
 
+    struct PlaybackClockSnapshot: Sendable {
+        var anchorPosition: Double
+        var anchorDate: Date
+        var rate: Double
+        var isPlaying: Bool
+
+        func position(at now: Date = Date()) -> Double {
+            let elapsed = isPlaying ? max(0.0, now.timeIntervalSince(anchorDate)) : 0.0
+            return anchorPosition + elapsed * rate
+        }
+    }
+
+    private final class PlaybackClockBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var snapshot = PlaybackClockSnapshot(anchorPosition: 0.0, anchorDate: .now, rate: 1.0, isPlaying: false)
+
+        func get() -> PlaybackClockSnapshot {
+            lock.lock()
+            defer { lock.unlock() }
+            return snapshot
+        }
+
+        func update(anchorPosition: Double, anchorDate: Date, rate: Double, isPlaying: Bool) {
+            lock.lock()
+            snapshot = PlaybackClockSnapshot(
+                anchorPosition: anchorPosition,
+                anchorDate: anchorDate,
+                rate: rate,
+                isPlaying: isPlaying
+            )
+            lock.unlock()
+        }
+    }
+
+    private let playbackClockBox = PlaybackClockBox()
+
+    nonisolated func currentPlaybackClock() -> PlaybackClockSnapshot {
+        playbackClockBox.get()
+    }
+
+    /// Set while `updatePlayback` changes several clock fields, so the box is updated once with all of them.
+    private var defersPlaybackClockSync = false
+
+    private func syncPlaybackClockSnapshot() {
+        guard !defersPlaybackClockSync else { return }
+        playbackClockBox.update(
+            anchorPosition: playbackAnchorPosition,
+            anchorDate: playbackAnchorDate,
+            rate: playbackRate,
+            isPlaying: isPlaying
+        )
+    }
+
     @Published var currentText: String = ""
     @Published var currentLineId: Int = -1
     @Published var lineProgress: Double = 0.0
     @Published var activeLine: LyricLine? = nil
     @Published var activeLineNextTimestamp: Double = 0.0
-    var playbackAnchorPosition: Double = 0.0
-    var playbackAnchorDate: Date = .now
-    @Published var playbackRate: Double = 1.0
+    var playbackAnchorPosition: Double = 0.0 {
+        didSet { syncPlaybackClockSnapshot() }
+    }
+    var playbackAnchorDate: Date = .now {
+        didSet { syncPlaybackClockSnapshot() }
+    }
+    @Published var playbackRate: Double = 1.0 {
+        didSet { syncPlaybackClockSnapshot() }
+    }
     @Published var cursorLocalX: CGFloat? = nil
     @Published var trackSummary: String = "Not Playing"
     @Published private(set) var currentTrack: TrackInfo? = nil
-    @Published var isPlaying: Bool = false
+    @Published var isPlaying: Bool = false {
+        didSet { syncPlaybackClockSnapshot() }
+    }
     @Published var isEnabled: Bool = true
     @Published var hasLyrics: Bool = false
     @Published var offsetSeconds: Double = 0.0 {
@@ -1145,6 +1206,7 @@ final class LyricsState: ObservableObject {
         let keepsClock = isPlaying && self.isPlaying
             && playbackRate == self.playbackRate
             && abs(position - predicted) < Self.clockDeadband
+        defersPlaybackClockSync = true
         if self.isPlaying != isPlaying {
             self.isPlaying = isPlaying
         }
@@ -1158,6 +1220,8 @@ final class LyricsState: ObservableObject {
         if self.playbackRate != playbackRate {
             self.playbackRate = playbackRate
         }
+        defersPlaybackClockSync = false
+        syncPlaybackClockSnapshot()
         let lines = activeLines
         guard isPlaying, !lines.isEmpty else {
             clearActiveLineState()
