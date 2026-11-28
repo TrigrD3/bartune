@@ -19,7 +19,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   LyricTimingEditorView.swift # Manual Lyric Timing Editor window (tap-to-time lines/words, fine-tune, per-song source picker)
   LyricsForcedAligner.swift # Lyrics Alignment engine: CTC Viterbi of romanized lyrics over a Core ML acoustic model (Neural Engine); syllable splits (Hangul, hanzi, Latin vowel groups) for Syllable Timing
   AudioChroma.swift        # Bounded 12-bin chroma profiles for Lyrics Alignment audio chunks; recovers timing for repeated passages against same-lyric locked lines
-  AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Advanced Diagnostics, unified log `audio-sync`)
+  AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`)
   AudioOutputLatency.swift  # CoreAudio default-output latency monitoring for the overlay clock
   ProcessTapAudioCapture.swift # macOS 14.2+ Core Audio Process Tap capture backend (resamples to target rate mid/side, tracks dynamic processes & HAL route changes)
   VocalSeparator.swift     # Optional Open-Unmix UMX-HQ isolation, shared stereo gain and spectral masks, resampling, and download-time Core ML compilation

@@ -1758,6 +1758,35 @@ enum LyricsAlignerModel {
         return compiled
     }
 
+    static func remove(from directory: URL = directory, fileManager: FileManager = .default) throws {
+        try removeArtifacts(
+            names: [packageName, compiledName],
+            from: directory,
+            fileManager: fileManager,
+            lock: modelFilesLock,
+            onRemoved: releaseCachedModel
+        )
+    }
+
+    static func removeArtifacts(
+        names: [String],
+        from directory: URL,
+        fileManager: FileManager = .default,
+        lock: NSLock,
+        onRemoved: () -> Void
+    ) throws {
+        try lock.withLock {
+            defer { onRemoved() }
+            for name in names {
+                do {
+                    try fileManager.removeItem(at: directory.appendingPathComponent(name))
+                } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {
+                    continue
+                }
+            }
+        }
+    }
+
     /// Returns an aligner for `lines`, compiling an installed `.mlpackage` once (and removing it) and reusing the loaded
     /// `CoreMLAcousticModel` across tracks until released; nil when the model is missing, fails to load,
     /// or the Mac has no Neural Engine (the model's CPU path returns NaN).

@@ -42,7 +42,7 @@ Most desktop lyrics apps float over your editor, browser tabs, or terminal. **Ba
 - **Manual Lyric Timing Editor.** Open **Edit Lyric Timing…** from the menu bar or Settings to tap-to-time lines and words by hand, drag boundaries on a timeline overlaid with the captured vocal waveform, loop a line or song with built-in transport controls, preview Romaji, and save a **Custom** lyric source per track.
 - **Translation and offline romanization.** Translate lyrics into your preferred language (cached locally) or turn on offline **Japanese → Romaji**, **Korean → Romanized**, and **Chinese → Pinyin** for sing-along readability.
 - **Offline cache you can inspect.** Stores fetched lyrics, translations, audio-synced timings, and per-track timing offsets locally with a configurable cache limit, a searchable **Cached Songs** list (inspect, reveal in Finder, or remove individual songs), and a separate **Clear Audio Sync** action that keeps fetched, translated, and custom lyrics intact.
-- **Custom themes, visualizers, and live diagnostics.** Choose from 5 visualizer styles (**Bars, Wave, Dots, Vinyl, Note**), album-art accent or backdrop themes, custom highlight colors and typography, Launch at Login, macOS permission status indicators, live/average CPU and memory metrics, and **Advanced Diagnostics** for audio sync in a 6-tab Settings window (`⌘,`), plus SHA-256-verified updates with one-click **Install & Relaunch** (for non-Homebrew installs) from **About**.
+- **Custom themes, visualizers, and live diagnostics.** Choose from 5 visualizer styles (**Bars, Wave, Dots, Vinyl, Note**), album-art accent or backdrop themes, custom highlight colors and typography, Launch at Login, macOS permission status indicators, live/average CPU and memory metrics (**About → Diagnostics**), and audio sync diagnostics (**Audio Sync → Advanced**) in a 7-pane Settings window (`⌘,`) that remembers the last pane, plus SHA-256-verified updates with one-click **Install & Relaunch** (for non-Homebrew installs) from **About**.
 
 ## Install
 
@@ -68,21 +68,22 @@ open -a BarTune
 
 ## Settings (`⌘,`)
 
-BarTune runs as a lightweight menu bar utility (`LSUIElement`) with a 6-tab native macOS Settings window:
+BarTune runs as a lightweight menu bar utility (`LSUIElement`) with a 7-pane native macOS Settings window:
 
 | Tab | Options |
 | :--- | :--- |
-| **General** | Hover Behavior (*Cursor Spotlight* + width slider, or *Hide Entire Bar*), Browser Music and Ordinary YouTube Videos toggles (with what is sent to NetEase and LRCLIB), Launch at Login, macOS Permission Status, Live & Average CPU/Memory Usage |
-| **Appearance** | Live Preview, Color Theme (*System*, *Album Accent*, *Album Tint*), Sung Text Color (presets & custom), Background Opacity, Bar Corner Radius, Font Family, Weight, Size, Karaoke Sweep Highlight, Sung Text Glow, Word Pop, Typing Caret, Show Track Title in Bar, Line Transition (*Subtle*, *Slide*, *Blur Fade*, *Pop*, *Push*, *None*; Speed, Start Early) |
-| **Visualizer** | Live Preview, Show & Animate toggles, Style (*Bars / Wave / Dots / Vinyl / Note*), Color Theme, Width |
-| **Lyrics & Sync** | Translation & Target Language, Romanization (*Japanese / Korean / Chinese*), Manual Lyric Timing (**Edit Lyric Timing…**), Audio Karaoke Sync (*Off / Lyrics Alignment*, model download, Isolate Vocals (*Off / Automatic / On*, default Off), syllable timing, lyrics-bar sync badge, Re-sync Current Track, **Advanced Diagnostics**), Karaoke Precision (*Low CPU* vs *High Precision 20fps*), Per-Track Timing Offset |
-| **Offline Cache** | Cached song & audio-synced counts, storage usage, cache limit, searchable **Cached Songs** list (inspect, reveal in Finder, remove), Reveal in Finder, Clear Cache, **Clear Audio Sync** |
-| **About** | Installed version, **Update Channel** (*Stable* releases or *Latest from main*), **Check for Updates**, SHA-256-verified DMG download with **Install & Relaunch** (in-place update for non-Homebrew installs; `Reveal in Finder` / `Open DMG` for Homebrew installs), GitHub links. Also reachable from the version label under the sidebar. |
+| **General** | Launch at Login, Media Sources (Browser Music and Ordinary YouTube Videos toggles, Automation permission status for Spotify, Apple Music and supported browsers; footer notes what is sent to NetEase and LRCLIB), Hover Behavior (*Cursor Spotlight* + width slider, or *Hide Entire Bar*) |
+| **Appearance** | Live Preview, Theme (*System*, *Album Accent*, *Album Tint*; Sung Text Color presets & custom), Bar (Background Opacity, Corner Radius, Show Track Title), Text (Font, Weight, Size), Visualizer (Show & Animate, Style *Bars / Wave / Dots / Vinyl / Note*, Color, Width) |
+| **Animation** | Karaoke Sweep Highlight with Sung Text Glow, Word Pop and Typing Caret (disabled while the sweep is off), Line Transition (*Subtle*, *Slide*, *Blur Fade*, *Pop*, *Push*, *None*; Speed, Start Early), Smoothness (*Low CPU* vs *High Precision 20fps*) |
+| **Lyrics** | Translation & Target Language, Romanization (*Japanese / Korean / Chinese*), Timing (offset for the current track, output latency compensation), **Edit Lyric Timing…** |
+| **Audio Sync** | Sync lyrics to the song's audio (Lyrics Alignment), status, Screen & System Audio Recording permission, Re-sync Current Track, per-syllable highlighting, lyrics-bar sync badge, Models (required alignment model and optional vocal isolation model, each with Download and Remove; Isolate Vocals *Off / Automatic / On*, default Off, where Automatic and On need the vocal isolation model and Off is always available), collapsed **Advanced** section with diagnostics and model licences |
+| **Storage** | Cached song & audio-synced counts, storage usage, cache limit, Reveal in Finder, **Clear Audio Sync Cache** and **Clear Offline Cache** (grouped apart, each confirmed), searchable **Cached Songs** list (inspect, reveal in Finder, remove) |
+| **About** | Installed version, **Update Channel** (*Stable* releases or *Latest from main*), **Check for Updates**, SHA-256-verified DMG download with **Install & Relaunch** (in-place update for non-Homebrew installs; `Reveal in Finder` / `Open DMG` for Homebrew installs), GitHub links, collapsed **Diagnostics** section with live & average CPU/memory usage. Also reachable from the version label under the sidebar. |
 
 ## Permissions
 
 - **Automation (Spotify / Apple Music / Browsers):** On first launch, macOS prompts for Automation access so BarTune can read the current track and playback position. Manage this anytime under **System Settings → Privacy & Security → Automation**.
-- **Screen & System Audio Recording (Optional):** Only needed if you enable **Audio Karaoke Sync** (*Lyrics Alignment*). BarTune captures system playback audio only — never your microphone.
+- **Screen & System Audio Recording (Optional):** Only needed if you turn on **Sync lyrics to the song's audio** (*Audio Sync* pane). BarTune captures system playback audio only — never your microphone.
 - **Browser Music (Optional):** To read playback from YouTube Music or web players, enable **Allow JavaScript from Apple Events** once in your browser:
   - **Chrome / Arc / Brave / Edge:** *View → Developer → Allow JavaScript from Apple Events*
   - **Safari:** *Safari → Settings → Advanced → Show features for web developers*, then *Develop → Allow JavaScript from Apple Events*

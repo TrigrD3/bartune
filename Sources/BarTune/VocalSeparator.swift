@@ -465,17 +465,12 @@ enum VocalSeparatorModel {
     }
 
     static func remove(from directory: URL = directory) throws {
-        try modelFilesLock.withLock {
-            defer { releaseCachedModel() }
-            let fileManager = FileManager.default
-            for name in [packageName, compiledName] {
-                do {
-                    try fileManager.removeItem(at: directory.appendingPathComponent(name))
-                } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {
-                    continue
-                }
-            }
-        }
+        try LyricsAlignerModel.removeArtifacts(
+            names: [packageName, compiledName],
+            from: directory,
+            lock: modelFilesLock,
+            onRemoved: releaseCachedModel
+        )
     }
 
     static func releaseCachedModel() {

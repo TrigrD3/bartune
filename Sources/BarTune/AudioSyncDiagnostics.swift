@@ -1,7 +1,7 @@
 import Foundation
 import os
 
-/// Snapshot of one live audio sync session, shown under Settings → Advanced Diagnostics.
+/// Snapshot of one live audio sync session, shown under Settings → Audio Sync → Advanced.
 struct AudioSyncDiagnostics: Equatable, Sendable {
     struct LineResult: Equatable, Sendable {
         let text: String
