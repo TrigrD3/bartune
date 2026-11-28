@@ -533,7 +533,7 @@ protocol CTCAcousticModel: AnyObject, Sendable {
 /// that ends with it; a line is aligned once audio covering its search window has been scored: its LRC time
 /// ± `lineWindow`, narrowed to 3 × MAD (at least 1 s) of the locked offsets once four or more exist.
 /// An engine that reports which lyric lines it had the audio for, and which of them it aligned confidently.
-protocol LineAttemptReporting: AnyObject {
+protocol LineAttemptReporting: AnyObject, Sendable {
     /// Lyrics attempted against captured audio, including lines with no reliable match. Anchors are excluded.
     var attemptedLineIDs: Set<Int> { get }
     /// Aligned lines whose words the model heard clearly enough to lock.

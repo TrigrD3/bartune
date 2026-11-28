@@ -106,6 +106,26 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(state.playbackAnchorDate, sampledAt)
     }
 
+    func testCapturePlaybackClockNeverMixesFieldsOfAResume() throws {
+        let (state, ud, suiteName) = try makeIsolatedState()
+        defer { ud.removePersistentDomain(forName: suiteName) }
+        state.updatePlayback(isPlaying: false, position: 10.0, sampledAt: Date().addingTimeInterval(-60))
+
+        // `$playbackRate` fires mid-update; a capture-thread read then must still see the whole paused clock.
+        var midUpdate: [LyricsState.PlaybackClockSnapshot] = []
+        let sub = state.$playbackRate.dropFirst().sink { _ in midUpdate.append(state.currentPlaybackClock()) }
+        defer { sub.cancel() }
+        state.updatePlayback(isPlaying: true, position: 30.0, playbackRate: 2.0)
+
+        XCTAssertEqual(midUpdate.count, 1)
+        XCTAssertEqual(midUpdate.first?.isPlaying, false)
+        XCTAssertEqual(midUpdate.first?.anchorPosition, 10.0)
+        let clock = state.currentPlaybackClock()
+        XCTAssertTrue(clock.isPlaying)
+        XCTAssertEqual(clock.anchorPosition, 30.0)
+        XCTAssertEqual(clock.rate, 2.0)
+    }
+
     func testDirectTrackSwitchToEmptyLyricsClearsPreviousLyric() throws {
         let (state, ud, suiteName) = try makeIsolatedState()
         defer { ud.removePersistentDomain(forName: suiteName) }
