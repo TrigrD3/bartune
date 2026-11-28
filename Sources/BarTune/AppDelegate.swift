@@ -217,7 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
-        state.$isolateVocals
+        state.$vocalIsolationMode
             .removeDuplicates()
             .dropFirst()
             .receive(on: RunLoop.main)

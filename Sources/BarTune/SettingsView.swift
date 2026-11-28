@@ -691,13 +691,16 @@ struct SettingsView: View {
     @ViewBuilder
     private var vocalIsolationControls: some View {
         let installed = vocalSeparatorStatus.status == .installed
-        Toggle("Isolate Vocals", isOn: $state.isolateVocals)
+        Picker("Isolate Vocals", selection: $state.vocalIsolationMode) {
+            ForEach(VocalIsolationMode.allCases) { mode in
+                Text(mode.title).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
 
-        Text(
-            "Separates lead vocals from instruments before alignment. The lightweight model requires macOS 14 or later."
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        Text(vocalIsolationDescription(installed: installed))
+            .font(.caption)
+            .foregroundStyle(.secondary)
 
         HStack {
             Text("Vocal Isolation Model")
@@ -1292,6 +1295,23 @@ struct SettingsView: View {
         }
     }
 
+    private func vocalIsolationDescription(installed: Bool) -> String {
+        switch state.vocalIsolationMode {
+        case .off:
+            return "Aligns against the full audio mix."
+        case .automatic:
+            if installed {
+                return "Separates lead vocals automatically for tracks that lock poorly."
+            }
+            return "Separates lead vocals automatically for tracks that lock poorly once the model below is installed (macOS 14 or later)."
+        case .on:
+            if installed {
+                return "Always separates lead vocals from instruments before alignment."
+            }
+            return "Separates lead vocals from instruments before alignment once the model below is installed (macOS 14 or later)."
+        }
+    }
+
     private var supportsVocalSeparator: Bool {
         if #available(macOS 14, *) { return true }
         return false
@@ -1312,7 +1332,7 @@ struct SettingsView: View {
             }
             do {
                 try await VocalSeparatorModel.download()
-                if state.isolateVocals {
+                if state.vocalIsolationMode == .on {
                     state.onResyncCurrentTrack?()
                 }
             } catch {

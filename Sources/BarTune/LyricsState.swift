@@ -290,6 +290,22 @@ enum VisualizerColorTheme: String, CaseIterable, Identifiable {
     }
 }
 
+enum VocalIsolationMode: String, CaseIterable, Identifiable {
+    case off
+    case automatic
+    case on
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .automatic: return "Automatic"
+        case .on: return "On"
+        }
+    }
+}
+
 enum LyricsCacheLimit: Int, CaseIterable, Identifiable {
     case songs100 = 100
     case songs250 = 250
@@ -351,6 +367,7 @@ final class LyricsState: ObservableObject {
         static let compensateOutputLatency = "bartune.compensateOutputLatency"
         static let trackLyricSources = "bartune.trackLyricSources"
         static let audioSyncEngine = "bartune.audioSyncEngine"
+        static let vocalIsolationMode = "bartune.vocalIsolationMode"
         static let isolateVocals = "bartune.isolateVocals"
         static let syllableTiming = "bartune.syllableTiming"
         static let showSyncBadge = "bartune.showSyncBadge"
@@ -562,8 +579,8 @@ final class LyricsState: ObservableObject {
         didSet { userDefaults.set(audioSyncEngine.rawValue, forKey: Keys.audioSyncEngine) }
     }
 
-    @Published var isolateVocals: Bool {
-        didSet { userDefaults.set(isolateVocals, forKey: Keys.isolateVocals) }
+    @Published var vocalIsolationMode: VocalIsolationMode {
+        didSet { userDefaults.set(vocalIsolationMode.rawValue, forKey: Keys.vocalIsolationMode) }
     }
 
     /// Lyrics Alignment times words of several syllables one syllable at a time.
@@ -790,7 +807,12 @@ final class LyricsState: ObservableObject {
         } else {
             self.audioSyncEngine = .off
         }
-        self.isolateVocals = ud.bool(forKey: Keys.isolateVocals)
+        if let rawMode = ud.string(forKey: Keys.vocalIsolationMode),
+           let parsedMode = VocalIsolationMode(rawValue: rawMode) {
+            self.vocalIsolationMode = parsedMode
+        } else {
+            self.vocalIsolationMode = ud.bool(forKey: Keys.isolateVocals) ? .on : .off
+        }
         self.syllableTiming = ud.object(forKey: Keys.syllableTiming) as? Bool ?? false
         self.showSyncBadge = ud.object(forKey: Keys.showSyncBadge) as? Bool ?? true
         if let rawPreset = ud.string(forKey: Keys.lyricsColorPreset),
