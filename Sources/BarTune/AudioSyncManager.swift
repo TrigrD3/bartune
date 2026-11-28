@@ -654,6 +654,12 @@ final class AudioSyncManager {
                 _ priorLines: [Int: LyricLine]
             ) async -> AudioChunkTranscribing?
         )?
+        var isVocalSeparatorInstalled: @Sendable () -> Bool = {
+            if #available(macOS 14, *) {
+                return VocalSeparatorModel.hasPackage()
+            }
+            return false
+        }
         var launchVocalSeparator: @Sendable () async -> VocalIsolating? = { await VocalSeparatorModel.launch() }
         var resampleForRecognition: @Sendable ([Float], Double, Double) -> [Float]? = {
             AudioResampler.resample($0, from: $1, to: $2)
@@ -816,6 +822,7 @@ final class AudioSyncManager {
     private var modelMayBeCached = false
     private var chunkEngine: AudioChunkTranscribing?
     private var vocalSeparator: VocalIsolating?
+    private var sessionUsesVocalIsolation = false
     private var activeSampleRate: Double = 16000.0
     private var chromaProfile = AudioChromaProfile()
     private var capturedSeconds: Double = 0
@@ -948,6 +955,7 @@ final class AudioSyncManager {
         chunkEngine?.shutdown()
         chunkEngine = nil
         vocalSeparator = nil
+        sessionUsesVocalIsolation = false
         discardBufferedAudio(keepingCapacity: false)
         chunkPlaybackRate = 1.0
         pendingSeekPos = nil
@@ -1007,8 +1015,30 @@ final class AudioSyncManager {
                 state.audioSyncStatus = .idle
                 return
             }
-            removeCachedAlignment(trackId: track.id)
-            startLiveSync(for: track, lines: rawLines, engine: engine)
+            let generation = syncGeneration
+            // Enqueue the removal now so it stays ordered before later cache writes, and read the record
+            // first so Automatic isolation still sees how poorly the track locked.
+            let (removedRecord, removal) = AsyncStream<AudioSyncedLyricsRecord?>.makeStream()
+            dependencies.cacheQueue.async { [cache] in
+                removal.yield(cache.load(trackId: track.id))
+                cache.remove(trackId: track.id)
+                removal.finish()
+            }
+            cacheLoadTask = Task { [weak self] in
+                var removed: AudioSyncedLyricsRecord?
+                for await record in removedRecord {
+                    removed = record
+                }
+                guard !Task.isCancelled,
+                      let self,
+                      self.syncGeneration == generation,
+                      self.activeTrackId == track.id,
+                      self.state.audioSyncEngine == engine
+                else { return }
+                self.cacheLoadTask = nil
+                let cachedRecord = removed?.matchesSource(rawLines) == true ? removed : nil
+                self.startLiveSync(for: track, lines: rawLines, engine: engine, cachedRecord: cachedRecord)
+            }
             return
         }
 
@@ -1046,8 +1076,12 @@ final class AudioSyncManager {
     ) {
         let rawNonEmptyCount = rawLines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
         let expectedSourceLineCount = rawNonEmptyCount > 0 ? rawNonEmptyCount : nil
+        var cachedRecordForIsolation: AudioSyncedLyricsRecord?
 
         if !rawLines.isEmpty, loaded?.hasLowYieldLocks == true {
+            if loaded?.matchesSource(rawLines) == true {
+                cachedRecordForIsolation = loaded
+            }
             removeCachedAlignment(trackId: track.id)
             if rawLines != state.rawLyricLines {
                 state.applyAudioSyncedLines(rawLines)
@@ -1055,6 +1089,9 @@ final class AudioSyncManager {
         } else if let loaded {
             let current = rawLines.isEmpty
                 || loaded.matchesSource(rawLines)
+            if current {
+                cachedRecordForIsolation = loaded
+            }
             let cached = (current && !rawLines.isEmpty) ? loaded.remapped(to: rawLines) : loaded
             let reliable = current && cached.isReliable(expectedSourceLineCount: expectedSourceLineCount)
             // A Lyrics Alignment record keeps filling in until no further play could lock another line.
@@ -1124,7 +1161,7 @@ final class AudioSyncManager {
             return
         }
 
-        startLiveSync(for: track, lines: rawLines, engine: engine)
+        startLiveSync(for: track, lines: rawLines, engine: engine, cachedRecord: cachedRecordForIsolation)
     }
 
     /// Updates the captured source bundle ID when the same recording hands off between browsers without resetting live alignment.
@@ -1162,7 +1199,7 @@ final class AudioSyncManager {
         }
         let targetBundles = Self.targetBundleIdentifiers(for: trackId, sourceBundleId: activeSourceBundleId)
         // ScreenCaptureKit supports 48 kHz, but the separator's native 44.1 kHz needs resampling.
-        let sampleRate = state.isolateVocals ? 48000 : 16000
+        let sampleRate = sessionUsesVocalIsolation ? 48000 : 16000
         Task { [weak self] in
             guard let self,
                   self.syncGeneration == generation,
@@ -1356,7 +1393,47 @@ final class AudioSyncManager {
         handleTrackLoaded(track: track, rawLines: baseLines, forceResync: true)
     }
 
-    private func startLiveSync(for track: TrackInfo, lines: [LyricLine], engine: AudioSyncEngine) {
+    nonisolated static let autoVocalIsolationMinAttemptedLines = 10
+
+    /// Returns true when a cached Lyrics Alignment record has at least 10 attempted lines and a lock rate under 40%.
+    nonisolated static func shouldAutoIsolate(for record: AudioSyncedLyricsRecord?) -> Bool {
+        guard let record, record.engine == .lyricsAlignment else { return false }
+        let lockedIDs = Set(record.lockedLineIDs ?? [])
+        let attemptedIDs = lockedIDs.union(record.attemptedLineIDs ?? [])
+        guard attemptedIDs.count >= autoVocalIsolationMinAttemptedLines else { return false }
+        return lockedIDs.count * 5 < attemptedIDs.count * 2
+    }
+
+    nonisolated static func shouldIsolateVocals(
+        mode: VocalIsolationMode,
+        isModelInstalled: Bool,
+        cachedRecord: AudioSyncedLyricsRecord?
+    ) -> Bool {
+        guard isModelInstalled else { return false }
+        switch mode {
+        case .off:
+            return false
+        case .automatic:
+            return shouldAutoIsolate(for: cachedRecord)
+        case .on:
+            return true
+        }
+    }
+
+    private func shouldIsolateVocals(for cachedRecord: AudioSyncedLyricsRecord?) -> Bool {
+        Self.shouldIsolateVocals(
+            mode: state.vocalIsolationMode,
+            isModelInstalled: dependencies.isVocalSeparatorInstalled(),
+            cachedRecord: cachedRecord
+        )
+    }
+
+    private func startLiveSync(
+        for track: TrackInfo,
+        lines: [LyricLine],
+        engine: AudioSyncEngine,
+        cachedRecord: AudioSyncedLyricsRecord?
+    ) {
         guard !Self.targetBundleIdentifiers(for: track).isEmpty else {
             state.audioSyncStatus = .unavailable("Could not identify media player for audio capture")
             return
@@ -1372,7 +1449,11 @@ final class AudioSyncManager {
         case .off:
             state.audioSyncStatus = .idle
         case .lyricsAlignment:
-            startLyricsAlignmentSync(track: track, lines: lines)
+            startLyricsAlignmentSync(
+                track: track,
+                lines: lines,
+                isolateVocals: shouldIsolateVocals(for: cachedRecord)
+            )
         }
     }
 
@@ -1394,14 +1475,15 @@ final class AudioSyncManager {
         }
     }
 
-    private func startLyricsAlignmentSync(track: TrackInfo, lines: [LyricLine]) {
+    private func startLyricsAlignmentSync(track: TrackInfo, lines: [LyricLine], isolateVocals: Bool) {
         modelIdleReleaseTask?.cancel()
         modelIdleReleaseTask = nil
         modelMayBeCached = true
         let generation = syncGeneration
         let launch = dependencies.launchLyricsAligner
         let launchWithPriors = dependencies.launchLyricsAlignerWithPriors
-        let launchSeparator = state.isolateVocals ? dependencies.launchVocalSeparator : nil
+        sessionUsesVocalIsolation = isolateVocals
+        let launchSeparator = isolateVocals ? dependencies.launchVocalSeparator : nil
         discardBufferedAudio()
         chunkPlaybackRate = Self.sanitizedPlaybackRate(state.playbackRate)
         pendingSeekPos = nil

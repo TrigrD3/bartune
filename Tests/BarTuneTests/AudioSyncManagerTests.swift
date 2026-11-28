@@ -618,7 +618,7 @@ final class AudioSyncManagerTests: XCTestCase {
     ) async throws -> (locks: [Int], voicedPercent: Float?, pitchFrames: Int, onsetRise: Float?, trimmed: Int, lastWordEnd: Double?, report: String) {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
-        state.isolateVocals = isolateVocals
+        state.vocalIsolationMode = isolateVocals ? .on : .off
         state.playbackAnchorPosition = 10.0
         state.playbackAnchorDate = Date()
         state.isPlaying = false
@@ -627,7 +627,7 @@ final class AudioSyncManagerTests: XCTestCase {
             RecognizedAudioWord(text: word, startTime: [10.7, 11.1, 15.7, 16.1][index], duration: 0.3, confidence: 0.1)
         }
         let fakeCapture = FakeAudioCapture()
-        var deps = makeDependencies(capture: fakeCapture, chunkDurationSeconds: 7.0)
+        var deps = makeDependencies(capture: fakeCapture, isVocalSeparatorInstalled: isolateVocals, chunkDurationSeconds: 7.0)
         if isolateVocals {
             deps.launchVocalSeparator = { RightChannelVocalSeparator() }
         }
@@ -4042,13 +4042,13 @@ final class AudioSyncManagerTests: XCTestCase {
     func testVocalIsolationFeedsStemToAlignmentAndEnvelopeAndReleasesModelWhenIdle() async throws {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
-        state.isolateVocals = true
+        state.vocalIsolationMode = .on
         let capture = FakeAudioCapture()
         let request = LockedBox<AudioSyncManager.AudioChunkRequest?>(nil)
         let releaseCount = LockedBox(0)
         let separator = RightChannelVocalSeparator()
         let clock = ControlledNotifyClock()
-        var deps = makeDependencies(capture: capture, runChunk: { input in
+        var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: true, runChunk: { input in
             request.withLock { $0 = input }
             return []
         }, chunkDurationSeconds: 1)
@@ -4100,12 +4100,12 @@ final class AudioSyncManagerTests: XCTestCase {
     func testVocalIsolationKeepsFullMixEnvelopeAcrossACaptureGap() async throws {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
-        state.isolateVocals = true
+        state.vocalIsolationMode = .on
         state.playbackAnchorPosition = 10
         state.isPlaying = false
         let capture = FakeAudioCapture()
         let request = LockedBox<AudioSyncManager.AudioChunkRequest?>(nil)
-        var deps = makeDependencies(capture: capture, runChunk: { input in
+        var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: true, runChunk: { input in
             request.withLock { $0 = input }
             return []
         }, chunkDurationSeconds: 1)
@@ -4212,10 +4212,10 @@ final class AudioSyncManagerTests: XCTestCase {
     func testVocalIsolationWithMissingModelAlignsFullMix() async throws {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
-        state.isolateVocals = true
+        state.vocalIsolationMode = .on
         let capture = FakeAudioCapture()
         let request = LockedBox<AudioSyncManager.AudioChunkRequest?>(nil)
-        var deps = makeDependencies(capture: capture, runChunk: { input in
+        var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: true, runChunk: { input in
             request.withLock { $0 = input }
             return []
         }, chunkDurationSeconds: 1)
@@ -4245,11 +4245,11 @@ final class AudioSyncManagerTests: XCTestCase {
     func testFailed48kHzResamplingStopsAlignmentWithoutSendingTheChunk() async {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
-        state.isolateVocals = true
+        state.vocalIsolationMode = .on
         let capture = FakeAudioCapture()
         let requests = LockedBox<[Int]>([])
         let attemptedConversion = LockedBox(false)
-        var deps = makeDependencies(capture: capture, runChunk: { request in
+        var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: true, runChunk: { request in
             requests.withLock { $0.append(request.sampleRate) }
             return []
         }, chunkDurationSeconds: 1)
@@ -4281,9 +4281,9 @@ final class AudioSyncManagerTests: XCTestCase {
     func testStoppingBeforeFirstIsolatedChunkCachesStereoFullMixWaveform() async throws {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
-        state.isolateVocals = true
+        state.vocalIsolationMode = .on
         let capture = FakeAudioCapture()
-        var deps = makeDependencies(capture: capture, runChunk: { _ in
+        var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: true, runChunk: { _ in
             XCTFail("A five-second preview should not dispatch a chunk")
             return []
         })
@@ -4311,9 +4311,9 @@ final class AudioSyncManagerTests: XCTestCase {
     func testSeparatedWaveformAndBufferedFullMixSurviveTranscriptionFailure() async throws {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
-        state.isolateVocals = true
+        state.vocalIsolationMode = .on
         let capture = FakeAudioCapture()
-        var deps = makeDependencies(capture: capture, launchAligner: { _, _ in
+        var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: true, launchAligner: { _, _ in
             FakeChunkEngine { _ in throw FakeChunkEngineError.exited }
         }, chunkDurationSeconds: 1)
         deps.launchVocalSeparator = { RightChannelVocalSeparator() }
@@ -4340,12 +4340,12 @@ final class AudioSyncManagerTests: XCTestCase {
     func testMonoDeliveryKeepsCurrentChunkAndIsolationResumesWithNextStereoChunk() async throws {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
-        state.isolateVocals = true
+        state.vocalIsolationMode = .on
         let capture = FakeAudioCapture()
         let peaks = LockedBox<[Float]>([])
         let receivedChunks = expectation(description: "Recognizer receives two consecutive chunks")
         receivedChunks.expectedFulfillmentCount = 2
-        var deps = makeDependencies(capture: capture, runChunk: { input in
+        var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: true, runChunk: { input in
             peaks.withLock { $0.append(input.samples.map(abs).max() ?? 0) }
             receivedChunks.fulfill()
             return []
@@ -4380,6 +4380,246 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(segment.maxPeaks.dropFirst(75).first), 0.5)
         XCTAssertEqual(try XCTUnwrap(segment.maxPeaks.dropFirst(125).first), 0, accuracy: 0.0001)
         XCTAssertNotNil(manager.vocalEnvelope.onsetRise(at: segment.start + 1))
+    }
+
+    func testShouldAutoIsolatePredicate() {
+        let lines = Array(longTrackLyrics().prefix(15))
+        func record(locked: [Int], attempted: [Int], engine: AudioSyncEngine = .lyricsAlignment) -> AudioSyncedLyricsRecord {
+            AudioSyncedLyricsRecord(
+                trackId: sampleTrack().id,
+                engine: engine,
+                syncedAt: Date(),
+                medianOffset: 0.2,
+                alignedLineCount: locked.count,
+                sourceLineCount: lines.count,
+                lines: lines,
+                lockedLineIDs: locked,
+                attemptedLineIDs: attempted
+            )
+        }
+
+        XCTAssertFalse(AudioSyncManager.shouldAutoIsolate(for: nil))
+        // Fewer than 10 attempted lines never triggers auto-isolation.
+        XCTAssertFalse(AudioSyncManager.shouldAutoIsolate(for: record(locked: [], attempted: Array(0..<9))))
+        XCTAssertFalse(AudioSyncManager.shouldAutoIsolate(for: record(locked: [0, 1, 2], attempted: Array(3..<9))))
+        // Lock rate >= 40% across >= 10 attempted lines skips auto-isolation.
+        XCTAssertFalse(AudioSyncManager.shouldAutoIsolate(for: record(locked: Array(0..<4), attempted: Array(4..<10))))
+        XCTAssertFalse(AudioSyncManager.shouldAutoIsolate(for: record(locked: Array(0..<4), attempted: Array(0..<10))))
+        XCTAssertFalse(AudioSyncManager.shouldAutoIsolate(for: record(locked: Array(0..<5), attempted: Array(5..<12))))
+        // Lock rate < 40% across >= 10 attempted lines triggers auto-isolation.
+        XCTAssertTrue(AudioSyncManager.shouldAutoIsolate(for: record(locked: Array(0..<3), attempted: Array(3..<10))))
+        XCTAssertTrue(AudioSyncManager.shouldAutoIsolate(for: record(locked: Array(0..<3), attempted: Array(0..<10))))
+        XCTAssertTrue(AudioSyncManager.shouldAutoIsolate(for: record(locked: [], attempted: Array(0..<10))))
+        XCTAssertTrue(AudioSyncManager.shouldAutoIsolate(for: record(locked: Array(0..<5), attempted: Array(5..<13))))
+
+        let poorRecord = record(locked: Array(0..<3), attempted: Array(3..<10))
+        let goodRecord = record(locked: Array(0..<4), attempted: Array(4..<10))
+        XCTAssertFalse(AudioSyncManager.shouldIsolateVocals(mode: .off, isModelInstalled: true, cachedRecord: poorRecord))
+        XCTAssertTrue(AudioSyncManager.shouldIsolateVocals(mode: .on, isModelInstalled: true, cachedRecord: nil))
+        XCTAssertFalse(AudioSyncManager.shouldIsolateVocals(mode: .on, isModelInstalled: false, cachedRecord: poorRecord))
+        XCTAssertFalse(AudioSyncManager.shouldIsolateVocals(mode: .automatic, isModelInstalled: false, cachedRecord: poorRecord))
+        XCTAssertTrue(AudioSyncManager.shouldIsolateVocals(mode: .automatic, isModelInstalled: true, cachedRecord: poorRecord))
+        XCTAssertFalse(AudioSyncManager.shouldIsolateVocals(mode: .automatic, isModelInstalled: true, cachedRecord: goodRecord))
+        XCTAssertFalse(AudioSyncManager.shouldIsolateVocals(mode: .automatic, isModelInstalled: true, cachedRecord: nil))
+    }
+
+    @MainActor
+    func testAutomaticVocalIsolationEnablesSeparatorWhenCachedTrackLocksPoorly() async throws {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.vocalIsolationMode = .automatic
+        let track = sampleTrack()
+        let source = Array(longTrackLyrics().prefix(15))
+        let aligned = source.map { line in
+            let words = line.id < 5 ? [WordTimestamp(timestamp: line.timestamp, duration: 0.5, text: line.text)] : []
+            return LyricLine(id: line.id, timestamp: line.timestamp, text: line.text, words: words)
+        }
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        // 5 locked out of 13 attempted lines (~38.5% < 40%), partial so live sync resumes.
+        cache.save(AudioSyncedLyricsRecord(
+            trackId: track.id,
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0.2,
+            alignedLineCount: 5,
+            sourceLineCount: source.count,
+            lines: aligned,
+            lockedLineIDs: Array(0..<5),
+            attemptedLineIDs: Array(5..<13),
+            lockedAtPlayStart: 0,
+            newlyLockedLineIDs: Array(0..<5)
+        ))
+
+        let capture = FakeAudioCapture()
+        let launchCount = LockedBox(0)
+        var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: true, chunkDurationSeconds: 1)
+        deps.launchVocalSeparator = {
+            launchCount.withLock { $0 += 1 }
+            return RightChannelVocalSeparator()
+        }
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: track, rawLines: source)
+        let started = await waitUntil { capture.startCount == 1 }
+        XCTAssertTrue(started)
+        XCTAssertEqual(capture.lastSampleRate, 48000)
+        XCTAssertEqual(launchCount.withLock { $0 }, 1)
+
+        let audio = [Float](repeating: 0.3, count: 48000)
+        capture.emit(samples: audio, sampleRate: 48000, side: audio)
+        let processed = await waitForVocalIsolationChunk { manager.diagnostics.snapshot?.resultCount == 1 }
+        XCTAssertTrue(processed)
+        XCTAssertGreaterThan(try XCTUnwrap(manager.diagnostics.snapshot?.vocalSeparationSeconds), 0)
+    }
+
+    @MainActor
+    func testAutomaticVocalIsolationKeepsSeparatorWhenPoorlyLockingTrackIsResynced() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.vocalIsolationMode = .automatic
+        let track = sampleTrack()
+        let source = Array(longTrackLyrics().prefix(15))
+        let aligned = source.map { line in
+            let words = line.id < 3 ? [WordTimestamp(timestamp: line.timestamp, duration: 0.5, text: line.text)] : []
+            return LyricLine(id: line.id, timestamp: line.timestamp, text: line.text, words: words)
+        }
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        // 3 locked out of 13 attempted lines (~23% < 40%).
+        cache.save(AudioSyncedLyricsRecord(
+            trackId: track.id,
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0.2,
+            alignedLineCount: 3,
+            sourceLineCount: source.count,
+            lines: aligned,
+            lockedLineIDs: Array(0..<3),
+            attemptedLineIDs: Array(3..<13),
+            lockedAtPlayStart: 0,
+            newlyLockedLineIDs: Array(0..<3)
+        ))
+
+        let capture = FakeAudioCapture()
+        let launchCount = LockedBox(0)
+        var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: true)
+        deps.launchVocalSeparator = {
+            launchCount.withLock { $0 += 1 }
+            return RightChannelVocalSeparator()
+        }
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: track, rawLines: source)
+        let started = await waitUntil { capture.startCount == 1 }
+        XCTAssertTrue(started)
+
+        manager.resyncCurrentTrack()
+        let restarted = await waitUntil { capture.startCount == 2 }
+        XCTAssertTrue(restarted)
+        XCTAssertEqual(capture.lastSampleRate, 48000)
+        let launchedTwice = await waitUntil { launchCount.withLock { $0 } == 2 }
+        XCTAssertTrue(launchedTwice)
+        await manager.flushCacheOperations()
+        XCTAssertNil(cache.load(trackId: track.id))
+    }
+
+    @MainActor
+    func testAutomaticVocalIsolationSkipsWhenTrackLocksWellOrHasNoCache() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.vocalIsolationMode = .automatic
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+
+        let capture = FakeAudioCapture()
+        var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: true)
+        deps.launchVocalSeparator = {
+            XCTFail("Separator must not launch when isolation is skipped")
+            return nil
+        }
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        defer { manager.stop() }
+
+        // 1. No cached record: skips vocal isolation and captures at 16 kHz.
+        let uncachedTrack = TrackInfo(
+            id: "spotify:track:uncached", title: "Uncached", artist: "Artist", album: "", duration: 180, artworkURL: nil
+        )
+        let source = Array(longTrackLyrics().prefix(15))
+        manager.handleTrackLoaded(track: uncachedTrack, rawLines: source)
+        let startedUncached = await waitUntil { capture.startCount == 1 }
+        XCTAssertTrue(startedUncached)
+        XCTAssertEqual(capture.lastSampleRate, 16000)
+
+        // 2. Well-locking cached record (5/12 = 41.7% >= 40%): skips vocal isolation and captures at 16 kHz.
+        let goodTrack = sampleTrack()
+        let aligned = source.map { line in
+            let words = line.id < 5 ? [WordTimestamp(timestamp: line.timestamp, duration: 0.5, text: line.text)] : []
+            return LyricLine(id: line.id, timestamp: line.timestamp, text: line.text, words: words)
+        }
+        cache.save(AudioSyncedLyricsRecord(
+            trackId: goodTrack.id,
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0.2,
+            alignedLineCount: 5,
+            sourceLineCount: source.count,
+            lines: aligned,
+            lockedLineIDs: Array(0..<5),
+            attemptedLineIDs: Array(5..<12),
+            lockedAtPlayStart: 0,
+            newlyLockedLineIDs: Array(0..<5)
+        ))
+        manager.handleTrackLoaded(track: goodTrack, rawLines: source)
+        let startedGood = await waitUntil { capture.startCount == 2 }
+        XCTAssertTrue(startedGood)
+        XCTAssertEqual(capture.lastSampleRate, 16000)
+    }
+
+    @MainActor
+    func testVocalIsolationSkipsWhenSeparatorModelIsNotInstalled() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.vocalIsolationMode = .automatic
+        let track = sampleTrack()
+        let source = Array(longTrackLyrics().prefix(15))
+        let aligned = source.map { line in
+            let words = line.id < 3 ? [WordTimestamp(timestamp: line.timestamp, duration: 0.5, text: line.text)] : []
+            return LyricLine(id: line.id, timestamp: line.timestamp, text: line.text, words: words)
+        }
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        cache.save(AudioSyncedLyricsRecord(
+            trackId: track.id,
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0.2,
+            alignedLineCount: 3,
+            sourceLineCount: source.count,
+            lines: aligned,
+            lockedLineIDs: Array(0..<3),
+            attemptedLineIDs: Array(3..<13),
+            lockedAtPlayStart: 0,
+            newlyLockedLineIDs: Array(0..<3)
+        ))
+
+        let capture = FakeAudioCapture()
+        var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: false)
+        deps.launchVocalSeparator = {
+            XCTFail("Separator must not launch when model is not installed")
+            return nil
+        }
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: track, rawLines: source)
+        let startedAuto = await waitUntil { capture.startCount == 1 }
+        XCTAssertTrue(startedAuto)
+        XCTAssertEqual(capture.lastSampleRate, 16000)
+
+        state.vocalIsolationMode = .on
+        manager.handleTrackLoaded(track: track, rawLines: source, forceResync: true)
+        let startedOn = await waitUntil { capture.startCount == 2 }
+        XCTAssertTrue(startedOn)
+        XCTAssertEqual(capture.lastSampleRate, 16000)
     }
 
     @MainActor
@@ -5427,6 +5667,7 @@ final class AudioSyncManagerTests: XCTestCase {
     private func makeDependencies(
         capture: AudioCaptureProviding,
         hasScreenCaptureAccess: Bool = true,
+        isVocalSeparatorInstalled: Bool = false,
         runChunk: @escaping @Sendable (AudioSyncManager.AudioChunkRequest) -> [RecognizedAudioWord] = { _ in [] },
         launchAligner: (@Sendable ([LyricLine], [Int: ClosedRange<Double>]) async -> AudioChunkTranscribing?)? = nil,
         chunkDurationSeconds: Double = 12.0
@@ -5436,7 +5677,9 @@ final class AudioSyncManagerTests: XCTestCase {
             hasScreenCaptureAccess: { hasScreenCaptureAccess },
             requestScreenCaptureAccess: {},
             chunkDurationSeconds: chunkDurationSeconds,
-            launchLyricsAligner: launchAligner ?? { _, _ in FakeChunkEngine(transcribe: runChunk) }
+            launchLyricsAligner: launchAligner ?? { _, _ in FakeChunkEngine(transcribe: runChunk) },
+            isVocalSeparatorInstalled: { isVocalSeparatorInstalled },
+            launchVocalSeparator: { nil }
         )
     }
 }

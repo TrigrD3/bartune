@@ -292,7 +292,7 @@ final class LyricsStateTests: XCTestCase {
             "bartune.browserMusicEnabled",
             "bartune.browserYouTubeVideosEnabled",
             "bartune.audioSyncEngine",
-            "bartune.isolateVocals",
+            "bartune.vocalIsolationMode",
             "bartune.showSyncBadge",
             "bartune.lyricsColorPreset",
             "bartune.customLyricsColorHex",
@@ -346,8 +346,8 @@ final class LyricsStateTests: XCTestCase {
         state.browserMusicEnabled = false
         state.browserYouTubeVideosEnabled = true
         state.audioSyncEngine = .lyricsAlignment
-        XCTAssertFalse(state.isolateVocals)
-        state.isolateVocals = true
+        XCTAssertEqual(state.vocalIsolationMode, .off)
+        state.vocalIsolationMode = .on
         state.showSyncBadge = false
         state.lyricsColorPreset = .electricCyan
         state.customLyricsColorHex = "#123456"
@@ -386,13 +386,41 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertFalse(reloaded.browserMusicEnabled)
         XCTAssertTrue(reloaded.browserYouTubeVideosEnabled)
         XCTAssertEqual(reloaded.audioSyncEngine, .lyricsAlignment)
-        XCTAssertTrue(reloaded.isolateVocals)
+        XCTAssertEqual(reloaded.vocalIsolationMode, .on)
         XCTAssertFalse(reloaded.showSyncBadge)
         XCTAssertEqual(reloaded.lyricsColorPreset, .electricCyan)
         XCTAssertEqual(reloaded.customLyricsColorHex, "#123456")
         XCTAssertTrue(reloaded.karaokeGlowEnabled)
         XCTAssertEqual(reloaded.barCornerRadius, 11.0, accuracy: 0.01)
         XCTAssertFalse(reloaded.showTrackTitle)
+    }
+
+    func testVocalIsolationModePersistsNonDefaultValuesAndMigratesLegacyBool() throws {
+        let (state, ud, suiteName) = try makeIsolatedState()
+        defer { ud.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(state.vocalIsolationMode, .off)
+
+        state.vocalIsolationMode = .automatic
+        XCTAssertEqual(LyricsState(userDefaults: ud).vocalIsolationMode, .automatic)
+
+        state.vocalIsolationMode = .on
+        XCTAssertEqual(LyricsState(userDefaults: ud).vocalIsolationMode, .on)
+
+        let legacyOnSuite = "com.arya.bartune.tests.\(UUID().uuidString)"
+        let legacyOnDefaults = try XCTUnwrap(UserDefaults(suiteName: legacyOnSuite))
+        defer { legacyOnDefaults.removePersistentDomain(forName: legacyOnSuite) }
+        legacyOnDefaults.set(true, forKey: "bartune.isolateVocals")
+        XCTAssertEqual(LyricsState(userDefaults: legacyOnDefaults).vocalIsolationMode, .on)
+
+        legacyOnDefaults.set("off", forKey: "bartune.vocalIsolationMode")
+        XCTAssertEqual(LyricsState(userDefaults: legacyOnDefaults).vocalIsolationMode, .off)
+
+        let legacyOffSuite = "com.arya.bartune.tests.\(UUID().uuidString)"
+        let legacyOffDefaults = try XCTUnwrap(UserDefaults(suiteName: legacyOffSuite))
+        defer { legacyOffDefaults.removePersistentDomain(forName: legacyOffSuite) }
+        legacyOffDefaults.set(false, forKey: "bartune.isolateVocals")
+        XCTAssertEqual(LyricsState(userDefaults: legacyOffDefaults).vocalIsolationMode, .off)
     }
 
     func testLongIntroShowsOverlayBeforeFirstLyricLine() throws {
