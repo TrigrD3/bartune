@@ -444,6 +444,8 @@ final class LyricsState: ObservableObject {
     var playbackAnchorDate: Date = .now {
         didSet { syncPlaybackClockSnapshot() }
     }
+    /// Incremented only when the playback clock re-anchors (seek, pause/resume, drift beyond deadband).
+    private(set) var playbackClockRevision: UInt64 = 0
     @Published var playbackRate: Double = 1.0 {
         didSet { syncPlaybackClockSnapshot() }
     }
@@ -743,6 +745,8 @@ final class LyricsState: ObservableObject {
     var pausedPositionDidChange: AnyPublisher<Double, Never> { pausedPositionSubject.eraseToAnyPublisher() }
     private let rawLinesSubject = PassthroughSubject<Void, Never>()
     var rawLinesDidChange: AnyPublisher<Void, Never> { rawLinesSubject.eraseToAnyPublisher() }
+    private let playbackClockSubject = PassthroughSubject<UInt64, Never>()
+    var playbackClockDidChange: AnyPublisher<UInt64, Never> { playbackClockSubject.eraseToAnyPublisher() }
     private var rawLines: [LyricLine] = []
     private var rawLinesAreSortedByTimestamp: Bool = true
     private var romanizedLines: [LyricLine] = []
@@ -924,8 +928,22 @@ final class LyricsState: ObservableObject {
         syncActiveLine(for: displayPosition(for: currentPlaybackPosition(at: date)), in: activeLines)
     }
 
-    private func displayPosition(for playbackPosition: Double) -> Double {
+    func displayPosition(for playbackPosition: Double) -> Double {
         playbackPosition + offsetSeconds - activeOutputLatencyCompensation * playbackRate
+    }
+
+    static func displayPosition(
+        anchorPosition: Double,
+        anchorDate: Date,
+        playbackRate: Double,
+        isPlaying: Bool,
+        offsetSeconds: Double,
+        outputLatencyCompensation: Double,
+        at date: Date = Date()
+    ) -> Double {
+        let elapsed = isPlaying ? max(0.0, date.timeIntervalSince(anchorDate)) : 0.0
+        let playbackPosition = anchorPosition + elapsed * playbackRate
+        return playbackPosition + offsetSeconds - outputLatencyCompensation * playbackRate
     }
 
     func setTrack(_ track: TrackInfo?, lyrics: [LyricLine]) {
@@ -1206,6 +1224,10 @@ final class LyricsState: ObservableObject {
         let keepsClock = isPlaying && self.isPlaying
             && playbackRate == self.playbackRate
             && abs(position - predicted) < Self.clockDeadband
+        let clockChanged = isPlaying
+            || self.isPlaying
+            || abs(position - playbackAnchorPosition) > 1e-9
+            || playbackRate != self.playbackRate
         defersPlaybackClockSync = true
         if self.isPlaying != isPlaying {
             self.isPlaying = isPlaying
@@ -1213,6 +1235,9 @@ final class LyricsState: ObservableObject {
         if !keepsClock {
             playbackAnchorPosition = position
             playbackAnchorDate = now
+            if clockChanged {
+                playbackClockRevision &+= 1
+            }
             if !isPlaying {
                 pausedPositionSubject.send(max(0.0, position))
             }
@@ -1223,12 +1248,14 @@ final class LyricsState: ObservableObject {
         defersPlaybackClockSync = false
         syncPlaybackClockSnapshot()
         let lines = activeLines
-        guard isPlaying, !lines.isEmpty else {
+        if isPlaying, !lines.isEmpty {
+            syncActiveLine(for: displayPosition(for: position), in: lines)
+        } else {
             clearActiveLineState()
-            return
         }
-
-        syncActiveLine(for: displayPosition(for: position), in: lines)
+        if !keepsClock, clockChanged {
+            playbackClockSubject.send(playbackClockRevision)
+        }
     }
 
     private static func areTimestampsNonDecreasing(_ lines: [LyricLine]) -> Bool {
@@ -1327,13 +1354,6 @@ final class LyricsState: ObservableObject {
         return WordPop(start: boundaries[index], end: boundaries[index + 1], strength: strength)
     }
 
-    /// The word popping now on the active line, for the overlay; nil without measured word positions.
-    func liveWordPop(at date: Date, font: NSFont) -> WordPop? {
-        guard isPlaying, let line = activeLine, let boundaries = wordBoundaries(for: line, font: font) else { return nil }
-        let position = displayPosition(for: extrapolatedPlaybackPosition(at: date))
-        return Self.wordPop(words: line.words, boundaries: boundaries, position: position)
-    }
-
     /// True when no word is being sung at `position` (the typing caret blinks then).
     static func isWaitingForWord(line: LyricLine, nextTimestamp: Double, position: Double) -> Bool {
         guard !line.words.isEmpty else {
@@ -1347,12 +1367,6 @@ final class LyricsState: ObservableObject {
             if position >= word.timestamp, position < wordEnd { return false }
         }
         return true
-    }
-
-    func liveIsWaitingForWord(at date: Date) -> Bool {
-        guard isPlaying, let line = activeLine else { return true }
-        let position = displayPosition(for: extrapolatedPlaybackPosition(at: date))
-        return Self.isWaitingForWord(line: line, nextTimestamp: activeLineNextTimestamp, position: position)
     }
 
     private struct BoundaryKey: Equatable {
@@ -1376,7 +1390,7 @@ final class LyricsState: ObservableObject {
         )
     }
 
-    private func wordBoundaries(for line: LyricLine, font: NSFont) -> [Double]? {
+    func wordBoundaries(for line: LyricLine, font: NSFont) -> [Double]? {
         guard !line.words.isEmpty else { return nil }
         let key = BoundaryKey(line: line, fontName: font.fontName, fontSize: font.pointSize)
         if let cached = boundaryCache, cached.key == key {

@@ -401,8 +401,8 @@ final class SpotifyMonitor {
             return
         }
 
-        // Only drives line-boundary transitions; smooth sweep is rendered
-        // directly inside KaraokeLineView via TimelineView without @Published churn.
+        // Only drives line-boundary transitions; smooth sweep is scheduled
+        // in Core Animation via KaraokeSweepView without @Published churn.
         let desiredInterval: TimeInterval = lowCPUMode ? 0.25 : 0.08
         if let existing = interpolationTimer, abs(existing.timeInterval - desiredInterval) < 0.005 {
             return

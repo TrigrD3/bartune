@@ -34,7 +34,7 @@ final class KaraokeCaretTests: XCTestCase {
     func testFinishedOverflowingLineScrollsTheCaretIntoView() {
         let textWidth: CGFloat = 400
         let availableWidth: CGFloat = 200
-        let offset = KaraokeLineView.scrollOffset(
+        let offset = KaraokeSweepSchedule.scrollOffset(
             progress: 1,
             textWidth: textWidth,
             availableWidth: availableWidth,

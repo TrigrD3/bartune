@@ -287,7 +287,7 @@ final class KaraokeSweepScheduleTests: XCTestCase {
             isPlaying: true
         )
 
-        // Scroll offsets with overflow must match KaraokeLineView.scrollOffset across knees.
+        // Scroll offsets with overflow must match KaraokeSweepSchedule.scrollOffset across knees.
         let offsets = schedule.scrollOffsets(textWidth: 400, availableWidth: 160, trailingInset: 1.5)
         XCTAssertGreaterThan(offsets.count, 1)
         XCTAssertEqual(offsets.first?.offset ?? -1, 0, accuracy: 0.01)

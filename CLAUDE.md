@@ -9,8 +9,9 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   main.swift               # App entry point
   AppDelegate.swift        # Menu bar status item, Settings shortcut (⌘,), app lifecycle
   OverlayWindowController.swift # Left-of-notch overlay window (auxiliaryTopLeftArea) & hover/spotlight mask
-  LyricsOverlayView.swift  # GPU-interpolated karaoke sweep, word pop, typing caret, line transitions, auto-scroll, animated equalizer
+  LyricsOverlayView.swift  # Menu bar overlay container, line transitions, spotlight mask, equalizer, and track marquee
   KaraokeSweepSchedule.swift # Pure keyframe schedule (progress, scroll, caret waiting, word pop) and ScheduleKey for the karaoke sweep
+  KaraokeSweepView.swift   # Core Animation CALayer renderer driving the karaoke sweep, scroll, caret, and word pop at display rate
   LyricsState.swift        # Observable state & persisted user preferences
   SpotifyMonitor.swift     # Event-driven AppleScript playback monitor (Spotify, Apple Music, browser fallback)
   BrowserMediaMonitor.swift # Browser tab music monitor (YouTube Music, YouTube, Spotify Web, SoundCloud, Apple Music Web)
