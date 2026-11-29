@@ -1417,13 +1417,24 @@ final class LyricsState: ObservableObject {
         return fractions
     }
 
-    static func computeLineProgress(
+    nonisolated static func effectiveLineDuration(line: LyricLine, nextTimestamp: Double) -> Double {
+        let rawDuration = max(0.4, nextTimestamp - line.timestamp)
+        if let exactDur = line.duration {
+            return max(0.4, exactDur)
+        } else if rawDuration <= 10.0 {
+            return max(0.5, rawDuration * 0.90)
+        } else {
+            let breakCap = max(4.5, Double(max(1, line.text.count)) * 0.16)
+            return min(rawDuration * 0.85, breakCap)
+        }
+    }
+
+    nonisolated static func computeLineProgress(
         line: LyricLine,
         nextTimestamp: Double,
         position: Double,
         boundaries: [Double]? = nil
     ) -> Double {
-        let rawDuration = max(0.4, nextTimestamp - line.timestamp)
         if !line.words.isEmpty {
             return computeWordProgress(
                 words: line.words,
@@ -1432,25 +1443,16 @@ final class LyricsState: ObservableObject {
                 boundaries: boundaries
             )
         }
-        let effectiveDuration: Double
-        if let exactDur = line.duration {
-            effectiveDuration = max(0.4, exactDur)
-        } else if rawDuration <= 10.0 {
-            effectiveDuration = max(0.5, rawDuration * 0.90)
-        } else {
-            let breakCap = max(4.5, Double(max(1, line.text.count)) * 0.16)
-            effectiveDuration = min(rawDuration * 0.85, breakCap)
-        }
+        let effectiveDuration = effectiveLineDuration(line: line, nextTimestamp: nextTimestamp)
         let elapsed = max(0.0, position - line.timestamp)
         return min(1.0, max(0.0, elapsed / effectiveDuration))
     }
 
-    private static func computeWordProgress(
+    nonisolated static func wordProgressKnots(
         words: [WordTimestamp],
-        position: Double,
         lineEnd: Double,
         boundaries: [Double]?
-    ) -> Double {
+    ) -> (times: [Double], shares: [Double]) {
         let totalChars = max(1, words.reduce(0) { $0 + $1.text.count })
         let measured = boundaries.flatMap { $0.count == words.count + 1 ? $0 : nil }
         var charsBefore = 0
@@ -1502,6 +1504,16 @@ final class LyricsState: ObservableObject {
                 charsBefore += words[i].text.count
             }
         }
+        return (times, shares)
+    }
+
+    nonisolated private static func computeWordProgress(
+        words: [WordTimestamp],
+        position: Double,
+        lineEnd: Double,
+        boundaries: [Double]?
+    ) -> Double {
+        let (times, shares) = wordProgressKnots(words: words, lineEnd: lineEnd, boundaries: boundaries)
 
         guard let lastTime = times.last, position < lastTime else { return 1.0 }
         guard position > times[0] else { return shares[0] }
@@ -1520,7 +1532,7 @@ final class LyricsState: ObservableObject {
         return h00 * shares[k] + h10 * h * m0 + h01 * shares[k + 1] + h11 * h * m1
     }
 
-    private static func segmentTangents(at k: Int, times: [Double], values: [Double]) -> (Double, Double) {
+    nonisolated private static func segmentTangents(at k: Int, times: [Double], values: [Double]) -> (Double, Double) {
         func secant(_ index: Int) -> Double {
             (values[index + 1] - values[index]) / (times[index + 1] - times[index])
         }
