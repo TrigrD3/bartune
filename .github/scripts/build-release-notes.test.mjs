@@ -4,6 +4,8 @@ import {
   classifyEntry,
   extractMarkdownSection,
   extractReleaseSummary,
+  findPossiblyStaleNotes,
+  formatStaleNoteWarning,
   humanizeTitle,
   isVersionBumpEntry,
   renderReleaseNotes,
@@ -40,6 +42,40 @@ Adds caching for the compiled Core ML model across tracks.
   assert.equal(
     extractReleaseSummary({ body }),
     'Adds caching for the compiled Core ML model across tracks.',
+  );
+});
+
+test('extractReleaseSummary prefers a Release note section over Summary', () => {
+  const body = `## Summary
+
+Redraws the sweep at 20 fps.
+
+## Release note
+
+Draws the glow once on the sung part of the line.
+The sweep rate is now set by Sweep Frame Rate.
+
+## Tests
+
+n/a`;
+  assert.equal(
+    extractReleaseSummary({ body }),
+    'Draws the glow once on the sung part of the line. The sweep rate is now set by Sweep Frame Rate.',
+  );
+});
+
+test('findPossiblyStaleNotes flags PRs whose added lines a later PR mostly rewrote', () => {
+  const stale = findPossiblyStaleNotes([
+    { number: 257, title: 'perf(app): reduce overlay cost', labels: [], addedLines: 36, survivingLines: 0 },
+    { number: 266, title: 'perf(app): prune cache', labels: [], addedLines: 300, survivingLines: 257 },
+    { number: 271, title: 'docs(docs): add site', labels: [], addedLines: 0, survivingLines: 0 },
+    { number: 290, title: 'chore(ci): tweak', labels: ['ignore-for-release'], addedLines: 10, survivingLines: 0 },
+    { number: 283, title: 'chore(build): bump version to 0.11.0', labels: [], addedLines: 1, survivingLines: 0 },
+  ]);
+  assert.deepEqual(stale, [{ number: 257, addedLines: 36, survivingLines: 0 }]);
+  assert.equal(
+    formatStaleNoteWarning(stale[0]),
+    '::warning title=Release note may be stale::Only 0 of the 36 source lines #257 added survive in this release, so a later PR rewrote it. Check its note, and add a "## Release note" section to #257 to correct it.',
   );
 });
 
