@@ -569,8 +569,8 @@ struct SettingsView: View {
 
             Section {
                 Picker("Smoothness", selection: $state.lowCPUMode) {
-                    Text("Low CPU (Standard)").tag(true)
-                    Text("High Precision (20fps)").tag(false)
+                    Text("Low CPU (15fps)").tag(true)
+                    Text("High Precision (Display Rate)").tag(false)
                 }
                 .pickerStyle(.segmented)
             } header: {
@@ -578,8 +578,8 @@ struct SettingsView: View {
             } footer: {
                 Text(
                     state.lowCPUMode
-                        ? "Lightweight update rate for lower CPU usage while keeping lyrics in sync."
-                        : "20fps karaoke sweep for smoother word-by-word highlighting."
+                        ? "15fps karaoke sweep and lighter polling for lower CPU usage while keeping lyrics in sync."
+                        : "Display-rate karaoke sweep (60–120fps) for smoother word-by-word highlighting."
                 )
             }
         }

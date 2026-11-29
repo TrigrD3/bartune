@@ -117,203 +117,40 @@ struct KaraokeLineView: View {
     var wordPopEnabled: Bool = false
     var typingCaretEnabled: Bool = false
 
-    @State private var textWidth: CGFloat = 0
-
     static let caretWidth: CGFloat = 1.5
-
-    /// Mask stops for the sweep's soft edge; the fade ends at `progress` so unsung glyphs stay unlit.
-    static func sweepFeather(progress: Double, textWidth: CGFloat) -> (solidEnd: Double, clearStart: Double) {
-        let featherFrac = min(0.25, Double(6 / max(1, textWidth)))
-        let edge = max(0.0, min(1.0, progress))
-        guard edge < 1 else { return (1, 1) }
-        return (max(0.0, edge - featherFrac), edge)
-    }
-
-    static func isTimelinePaused(
-        isPlaying: Bool,
-        karaokeEnabled: Bool,
-        textWidth: CGFloat,
-        availableWidth: CGFloat
-    ) -> Bool {
-        let hasOverflow = textWidth > availableWidth
-        return !isPlaying || (!karaokeEnabled && !hasOverflow)
-    }
-
-    static func scrollProgress(
-        state: LyricsState,
-        at date: Date,
-        karaokeEnabled _: Bool,
-        measureFont: NSFont? = nil
-    ) -> Double {
-        state.liveProgress(at: date, font: measureFont)
-    }
-
-    static func scrollOffset(
-        progress: Double,
-        textWidth: CGFloat,
-        availableWidth: CGFloat,
-        trailingInset: CGFloat = 0
-    ) -> CGFloat {
-        let overflow = max(0, textWidth + trailingInset - availableWidth)
-        return overflow > 0
-            ? -min(overflow, max(0, CGFloat(progress) * textWidth - availableWidth * 0.45))
-            : 0
-    }
-
-    static func sweepFrameInterval(lowCPUMode: Bool) -> TimeInterval {
-        lowCPUMode ? (1.0 / 8.0) : (1.0 / 20.0)
-    }
-
-    static func activeWordPop(_ pop: LyricsState.WordPop?) -> LyricsState.WordPop? {
-        guard let pop, pop.strength > 0.001, pop.end > pop.start else {
-            return nil
-        }
-        return pop
-    }
 
     var body: some View {
         GeometryReader { container in
-            let availableWidth = container.size.width
-            let timelinePaused = Self.isTimelinePaused(
-                isPlaying: isPlaying,
+            KaraokeSweepView(
+                text: text,
+                state: state,
+                line: state.activeLine,
+                nextTimestamp: state.activeLineNextTimestamp,
+                anchorPosition: state.playbackAnchorPosition,
+                anchorDate: state.playbackAnchorDate,
+                playbackRate: state.playbackRate,
+                offsetSeconds: state.offsetSeconds,
+                outputLatencyCompensation: state.activeOutputLatencyCompensation,
+                clockRevision: state.playbackClockRevision,
+                measureFont: measureFont,
+                unsungColor: unsungColor,
+                sungColor: sungColor,
                 karaokeEnabled: karaokeEnabled,
-                textWidth: textWidth,
-                availableWidth: availableWidth
+                isPlaying: isPlaying,
+                lowCPUMode: lowCPUMode,
+                glowEnabled: glowEnabled,
+                wordPopEnabled: wordPopEnabled,
+                typingCaretEnabled: typingCaretEnabled,
+                availableWidth: container.size.width,
+                containerHeight: container.size.height
             )
-
-            let frameInterval = Self.sweepFrameInterval(lowCPUMode: lowCPUMode)
-            TimelineView(.animation(minimumInterval: frameInterval, paused: timelinePaused)) { timeline in
-                let renderDate = isPlaying ? timeline.date.addingTimeInterval(frameInterval) : timeline.date
-                let progress = Self.scrollProgress(
-                    state: state,
-                    at: renderDate,
-                    karaokeEnabled: karaokeEnabled,
-                    measureFont: measureFont
-                )
-                let scrollOffset = Self.scrollOffset(
-                    progress: progress,
-                    textWidth: textWidth,
-                    availableWidth: availableWidth,
-                    trailingInset: typingCaretEnabled && karaokeEnabled ? Self.caretWidth : 0
-                )
-
-                let rawPop = (wordPopEnabled && karaokeEnabled)
-                    ? measureFont.flatMap { state.liveWordPop(at: renderDate, font: $0) }
-                    : nil
-                let pop = Self.activeWordPop(rawPop)
-                Group {
-                    if let pop {
-                        let strength = CGFloat(pop.strength)
-                        ZStack(alignment: .leading) {
-                            sweptText(progress: progress)
-                                .mask(WordSpanMask(start: pop.start, end: pop.end, inverted: true))
-                            sweptText(progress: progress)
-                                .mask(WordSpanMask(start: pop.start, end: pop.end, inverted: false))
-                                .brightness(0.18 * strength)
-                                .scaleEffect(1 + 0.08 * strength, anchor: UnitPoint(x: (pop.start + pop.end) / 2, y: 0.5))
-                                .offset(y: -2 * strength)
-                                .shadow(color: sungColor.opacity(0.6 * strength), radius: 3 * strength)
-                        }
-                    } else {
-                        sweptText(progress: progress)
-                    }
-                }
-                .overlay(alignment: .leading) {
-                    if typingCaretEnabled, karaokeEnabled, textWidth > 0 {
-                        typingCaret(progress: progress, waiting: state.liveIsWaitingForWord(at: renderDate), at: renderDate)
-                    }
-                }
-                .offset(x: scrollOffset)
-                .frame(maxHeight: .infinity, alignment: .center)
-            }
-        }
-        .background(alignment: .leading) {
-            StaticLyricText(text: text, font: font, color: .clear)
-                .background(widthReader)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            .frame(width: container.size.width, height: container.size.height, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isStaticText)
+            .accessibilityHidden(text.isEmpty)
         }
         .clipped()
-    }
-
-    /// The line with the karaoke sweep at `progress`.
-    private func sweptText(progress: Double) -> some View {
-        ZStack(alignment: .leading) {
-            if karaokeEnabled {
-                StaticLyricText(text: text, font: font, color: unsungColor)
-                    .equatable()
-
-                StaticLyricText(text: text, font: font, color: sungColor)
-                    .equatable()
-                    .mask {
-                        let feather = Self.sweepFeather(progress: progress, textWidth: textWidth)
-                        LinearGradient(
-                            stops: [
-                                .init(color: .white, location: 0),
-                                .init(color: .white, location: feather.solidEnd),
-                                .init(color: .clear, location: feather.clearStart),
-                                .init(color: .clear, location: 1),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    }
-                    .modifier(KaraokeGlowModifier(enabled: glowEnabled, color: sungColor))
-            } else {
-                StaticLyricText(text: text, font: font, color: sungColor)
-                    .equatable()
-                    .modifier(KaraokeGlowModifier(enabled: glowEnabled, color: sungColor))
-            }
-        }
-    }
-
-    /// Thin caret at the sweep edge: solid while a word is sung, blinking while waiting for the next one.
-    private func typingCaret(progress: Double, waiting: Bool, at date: Date) -> some View {
-        let phase = date.timeIntervalSinceReferenceDate * 2 * .pi
-        let height = (measureFont?.pointSize ?? 13) * 1.15
-        return Capsule()
-            .fill(sungColor)
-            .frame(width: Self.caretWidth, height: height)
-            .opacity(waiting ? 0.55 + 0.45 * cos(phase) : 1)
-            .offset(x: CGFloat(max(0, min(1, progress))) * textWidth)
-            .allowsHitTesting(false)
-    }
-
-    private var widthReader: some View {
-        GeometryReader { textGeo in
-            Color.clear
-                .onAppear { textWidth = textGeo.size.width }
-                .onChange(of: text) { _ in textWidth = textGeo.size.width }
-                .onChange(of: textGeo.size.width) { newWidth in textWidth = newWidth }
-        }
-    }
-}
-
-private struct KaraokeGlowModifier: ViewModifier {
-    let enabled: Bool
-    let color: Color
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content
-                .compositingGroup()
-                .shadow(color: color.opacity(0.55), radius: 4)
-        } else {
-            content
-        }
-    }
-}
-
-private struct StaticLyricText: View, Equatable {
-    let text: String
-    let font: Font
-    let color: Color
-
-    var body: some View {
-        Text(text)
-            .font(font)
-            .foregroundStyle(color)
-            .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -665,30 +502,6 @@ private struct MarqueeTrackLabelView: View {
             .font(.system(size: 10.5, weight: .regular))
             .foregroundStyle(color)
             .fixedSize(horizontal: true, vertical: false)
-    }
-}
-
-/// Shows only one word's span of the line (or everything but it, when `inverted`).
-struct WordSpanMask: View {
-    let start: Double
-    let end: Double
-    let inverted: Bool
-
-    var body: some View {
-        let inside: Color = inverted ? .clear : .white
-        let outside: Color = inverted ? .white : .clear
-        LinearGradient(
-            stops: [
-                .init(color: outside, location: 0),
-                .init(color: outside, location: start),
-                .init(color: inside, location: start),
-                .init(color: inside, location: end),
-                .init(color: outside, location: end),
-                .init(color: outside, location: 1),
-            ],
-            startPoint: .leading,
-            endPoint: .trailing
-        )
     }
 }
 

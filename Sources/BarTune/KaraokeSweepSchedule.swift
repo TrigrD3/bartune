@@ -145,7 +145,7 @@ struct KaraokeSweepSchedule: Equatable {
         return a.progress + (b.progress - a.progress) * frac
     }
 
-    /// Horizontal scroll offset keyframes matching `KaraokeLineView.scrollOffset` at every instant.
+    /// Horizontal scroll offset keyframes matching `Self.scrollOffset` at every instant.
     func scrollOffsets(
         textWidth: CGFloat,
         availableWidth: CGFloat,
@@ -204,7 +204,7 @@ struct KaraokeSweepSchedule: Equatable {
         return Self.collapseFlatOffsetRuns(raw)
     }
 
-    /// Caret leading x-coordinate keyframes matching `KaraokeLineView`'s caret offset.
+    /// Caret leading x-coordinate keyframes across the line.
     func caretXKeyframes(textWidth: CGFloat) -> [OffsetKeyframe] {
         keyframes.map { keyframe in
             OffsetKeyframe(

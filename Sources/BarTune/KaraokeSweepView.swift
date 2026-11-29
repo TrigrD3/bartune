@@ -1,0 +1,1031 @@
+import AppKit
+import Combine
+import CoreText
+import QuartzCore
+import SwiftUI
+
+/// Core Animation–backed karaoke line renderer that schedules sweep mask, overflow scroll,
+/// typing caret, and word-pop keyframes on the render server rather than rebuilding SwiftUI
+/// views on a per-frame timer.
+struct KaraokeSweepView: NSViewRepresentable {
+    /// One 60 Hz display frame of lead so Core Animation's next composite lands on the singing beat rather than one frame behind.
+    static let displayLeadSeconds: TimeInterval = 1.0 / 60.0
+
+    let text: String
+    let state: LyricsState
+    let line: LyricLine?
+    let nextTimestamp: Double
+    let anchorPosition: Double
+    let anchorDate: Date
+    let playbackRate: Double
+    let offsetSeconds: Double
+    let outputLatencyCompensation: Double
+    let clockRevision: UInt64
+    let measureFont: NSFont?
+    let unsungColor: Color
+    let sungColor: Color
+    let karaokeEnabled: Bool
+    let isPlaying: Bool
+    let lowCPUMode: Bool
+    let glowEnabled: Bool
+    let wordPopEnabled: Bool
+    let typingCaretEnabled: Bool
+    let availableWidth: CGFloat
+    let containerHeight: CGFloat
+
+    static func preferredFrameRateRange(lowCPUMode: Bool) -> CAFrameRateRange {
+        lowCPUMode
+            ? CAFrameRateRange(minimum: 10, maximum: 30, preferred: 15)
+            : CAFrameRateRange(minimum: 30, maximum: 120, preferred: 60)
+    }
+
+    static func sweepFeatherWidth(textWidth: CGFloat) -> CGFloat {
+        CGFloat(min(0.25 * Double(max(1, textWidth)), 6.0))
+    }
+
+    func makeNSView(context _: Context) -> KaraokeSweepNSView {
+        let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: availableWidth, height: containerHeight))
+        view.apply(self)
+        return view
+    }
+
+    func updateNSView(_ nsView: KaraokeSweepNSView, context _: Context) {
+        nsView.apply(self)
+    }
+
+    /// Returns a copy whose playback clock and playing state reflect `state`'s latest settled values.
+    @MainActor
+    func refreshingClock(from state: LyricsState) -> KaraokeSweepView {
+        KaraokeSweepView(
+            text: text,
+            state: state,
+            line: line,
+            nextTimestamp: (state.activeLine == line) ? state.activeLineNextTimestamp : nextTimestamp,
+            anchorPosition: state.playbackAnchorPosition,
+            anchorDate: state.playbackAnchorDate,
+            playbackRate: state.playbackRate,
+            offsetSeconds: state.offsetSeconds,
+            outputLatencyCompensation: state.activeOutputLatencyCompensation,
+            clockRevision: state.playbackClockRevision,
+            measureFont: measureFont,
+            unsungColor: unsungColor,
+            sungColor: sungColor,
+            karaokeEnabled: karaokeEnabled,
+            isPlaying: isPlaying && state.isPlaying,
+            lowCPUMode: lowCPUMode,
+            glowEnabled: glowEnabled,
+            wordPopEnabled: wordPopEnabled,
+            typingCaretEnabled: typingCaretEnabled,
+            availableWidth: availableWidth,
+            containerHeight: containerHeight
+        )
+    }
+}
+
+@MainActor
+final class KaraokeSweepNSView: NSView {
+    private struct RenderKey: Equatable {
+        let text: String
+        let fontName: String
+        let fontSize: CGFloat
+        let unsungRGBA: CGColor?
+        let sungRGBA: CGColor?
+        let backingScale: CGFloat
+        let appearanceName: String
+        let karaokeEnabled: Bool
+        let needsWhiteCopy: Bool
+    }
+
+    private struct TextMetrics {
+        let exactWidth: CGFloat
+        let imageWidth: CGFloat
+        let textHeight: CGFloat
+        let ascent: CGFloat
+        let descent: CGFloat
+        let ctLine: CTLine?
+    }
+
+    private let scrollContainerLayer = CALayer()
+    private let baseSweptLayer = CALayer()
+    private let unsungLayer = CALayer()
+    private let sungGlowLayer = CALayer()
+    private let sungLayer = CALayer()
+    private let sweepMaskGroup = CALayer()
+    private let sweepSolidLayer = CALayer()
+    private let sweepFeatherLayer = CAGradientLayer()
+
+    private let popTransformLayer = CALayer()
+    private let popContentLayer = CALayer()
+    private let popSpanMask = CALayer()
+    private let popUnsungLayer = CALayer()
+    private let popSungGlowLayer = CALayer()
+    private let popSungLayer = CALayer()
+    private let popSweepMaskGroup = CALayer()
+    private let popSweepSolidLayer = CALayer()
+    private let popSweepFeatherLayer = CAGradientLayer()
+    private let popBrightnessLayer = CALayer()
+
+    private let baseCutoutMask = CAShapeLayer()
+    private let caretLayer = CALayer()
+
+    private var currentRenderKey: RenderKey?
+    private var currentScheduleKey: KaraokeSweepSchedule.ScheduleKey?
+    private var currentMetrics = TextMetrics(
+        exactWidth: 0,
+        imageWidth: 1,
+        textHeight: 16,
+        ascent: 13,
+        descent: 3,
+        ctLine: nil
+    )
+    private var lastAppliedProps: KaraokeSweepView?
+    private var wasPlaying = false
+    private var resolvedSungCGColor: CGColor = NSColor.white.cgColor
+    private weak var observedState: LyricsState?
+    private var clockCancellable: AnyCancellable?
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    private var accessibilityLyricText: String {
+        lastAppliedProps?.text ?? ""
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        !accessibilityLyricText.isEmpty
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        accessibilityLyricText.isEmpty ? nil : .staticText
+    }
+
+    override func accessibilityLabel() -> String? {
+        accessibilityLyricText.isEmpty ? nil : accessibilityLyricText
+    }
+
+    override func accessibilityValue() -> Any? {
+        accessibilityLyricText.isEmpty ? nil : accessibilityLyricText
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        nil
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        setupLayers()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        guard let props = lastAppliedProps else { return }
+        let height = bounds.height > 0 ? bounds.height : props.containerHeight
+        updateStaticGeometry(height: height)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if let props = lastAppliedProps {
+            apply(props, forceRedraw: true)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if let props = lastAppliedProps {
+            apply(props, forceRedraw: true)
+        }
+    }
+
+    private func setupLayers() {
+        guard let root = layer else { return }
+        root.masksToBounds = false
+
+        scrollContainerLayer.anchorPoint = CGPoint(x: 0, y: 0)
+        scrollContainerLayer.masksToBounds = false
+        root.addSublayer(scrollContainerLayer)
+
+        baseSweptLayer.anchorPoint = CGPoint(x: 0, y: 0)
+        baseSweptLayer.masksToBounds = false
+        scrollContainerLayer.addSublayer(baseSweptLayer)
+
+        unsungLayer.contentsGravity = .left
+        baseSweptLayer.addSublayer(unsungLayer)
+
+        sungGlowLayer.anchorPoint = CGPoint(x: 0, y: 0)
+        sungGlowLayer.masksToBounds = false
+        sungGlowLayer.shadowOffset = .zero
+        baseSweptLayer.addSublayer(sungGlowLayer)
+
+        sungLayer.contentsGravity = .left
+        sungGlowLayer.addSublayer(sungLayer)
+
+        setupSweepMask(group: sweepMaskGroup, solid: sweepSolidLayer, feather: sweepFeatherLayer)
+
+        popTransformLayer.anchorPoint = CGPoint(x: 0, y: 0)
+        popTransformLayer.masksToBounds = false
+        popTransformLayer.shadowOffset = .zero
+        popTransformLayer.isHidden = true
+        scrollContainerLayer.addSublayer(popTransformLayer)
+
+        popContentLayer.anchorPoint = CGPoint(x: 0, y: 0)
+        popContentLayer.masksToBounds = false
+        popTransformLayer.addSublayer(popContentLayer)
+
+        popSpanMask.anchorPoint = CGPoint(x: 0, y: 0)
+        popSpanMask.backgroundColor = NSColor.white.cgColor
+        popContentLayer.mask = popSpanMask
+
+        popUnsungLayer.contentsGravity = .left
+        popContentLayer.addSublayer(popUnsungLayer)
+
+        popSungGlowLayer.anchorPoint = CGPoint(x: 0, y: 0)
+        popSungGlowLayer.masksToBounds = false
+        popSungGlowLayer.shadowOffset = .zero
+        popContentLayer.addSublayer(popSungGlowLayer)
+
+        popSungLayer.contentsGravity = .left
+        popSungGlowLayer.addSublayer(popSungLayer)
+
+        setupSweepMask(group: popSweepMaskGroup, solid: popSweepSolidLayer, feather: popSweepFeatherLayer)
+        popSungLayer.mask = popSweepMaskGroup
+
+        popBrightnessLayer.contentsGravity = .left
+        popBrightnessLayer.opacity = 0
+        popContentLayer.addSublayer(popBrightnessLayer)
+
+        baseCutoutMask.anchorPoint = CGPoint(x: 0, y: 0)
+        baseCutoutMask.fillRule = .evenOdd
+        baseCutoutMask.fillColor = NSColor.white.cgColor
+
+        caretLayer.anchorPoint = CGPoint(x: 0, y: 0.5)
+        caretLayer.cornerRadius = KaraokeLineView.caretWidth / 2
+        caretLayer.isHidden = true
+        scrollContainerLayer.addSublayer(caretLayer)
+    }
+
+    private func setupSweepMask(group: CALayer, solid: CALayer, feather: CAGradientLayer) {
+        group.anchorPoint = CGPoint(x: 0, y: 0)
+        solid.backgroundColor = NSColor.white.cgColor
+        feather.colors = [NSColor.white.cgColor, NSColor.clear.cgColor]
+        feather.startPoint = CGPoint(x: 0, y: 0.5)
+        feather.endPoint = CGPoint(x: 1, y: 0.5)
+        group.addSublayer(solid)
+        group.addSublayer(feather)
+    }
+
+    func apply(_ props: KaraokeSweepView, forceRedraw: Bool = false) {
+        lastAppliedProps = props
+        if observedState !== props.state {
+            observedState = props.state
+            clockCancellable = props.state.playbackClockDidChange.sink { [weak self] _ in
+                guard let self, let currentProps = self.lastAppliedProps else { return }
+                guard !currentProps.state.isPlaying
+                    || currentProps.line == nil
+                    || currentProps.line == currentProps.state.activeLine
+                else { return }
+                self.apply(currentProps.refreshingClock(from: currentProps.state))
+            }
+        }
+        let font = props.measureFont ?? NSFont.systemFont(ofSize: 13)
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let height = bounds.height > 0 ? bounds.height : max(1, props.containerHeight)
+
+        var resolvedUnsung: NSColor = .labelColor
+        var resolvedSung: NSColor = .labelColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolvedUnsung = NSColor(props.unsungColor).usingColorSpace(.sRGB) ?? NSColor(props.unsungColor)
+            resolvedSung = NSColor(props.sungColor).usingColorSpace(.sRGB) ?? NSColor(props.sungColor)
+        }
+        let unsungCG = resolvedUnsung.cgColor
+        let sungCG = resolvedSung.cgColor
+        resolvedSungCGColor = sungCG
+
+        let needsWhiteCopy = props.wordPopEnabled && props.karaokeEnabled
+        let renderKey = RenderKey(
+            text: props.text,
+            fontName: font.fontName,
+            fontSize: font.pointSize,
+            unsungRGBA: unsungCG,
+            sungRGBA: sungCG,
+            backingScale: scale,
+            appearanceName: effectiveAppearance.name.rawValue,
+            karaokeEnabled: props.karaokeEnabled,
+            needsWhiteCopy: needsWhiteCopy
+        )
+
+        let renderChanged = forceRedraw || renderKey != currentRenderKey
+        if renderChanged {
+            currentRenderKey = renderKey
+            rebuildTextImages(
+                props: props,
+                font: font,
+                unsungColor: resolvedUnsung,
+                sungColor: resolvedSung,
+                scale: scale
+            )
+            updateStaticGeometry(height: height)
+        }
+
+        let resolvedLine = props.line ?? LyricLine(id: -1, timestamp: 0, duration: nil, text: props.text)
+        let boundaries: [Double]? = props.line.flatMap { props.state.wordBoundaries(for: $0, font: font) }
+
+        let scheduleKey = KaraokeSweepSchedule.ScheduleKey(
+            line: resolvedLine,
+            nextTimestamp: props.nextTimestamp,
+            anchorPosition: props.anchorPosition,
+            anchorDate: props.anchorDate,
+            playbackRate: props.playbackRate,
+            offsetSeconds: props.offsetSeconds,
+            outputLatencyCompensation: props.outputLatencyCompensation,
+            isPlaying: props.isPlaying,
+            boundaries: boundaries,
+            textWidth: currentMetrics.exactWidth,
+            availableWidth: props.availableWidth,
+            karaokeEnabled: props.karaokeEnabled,
+            glowEnabled: props.glowEnabled,
+            wordPopEnabled: props.wordPopEnabled,
+            typingCaretEnabled: props.typingCaretEnabled,
+            lowCPUMode: props.lowCPUMode
+        )
+
+        let previousScheduleKey = currentScheduleKey
+        let scheduleChanged = renderChanged || scheduleKey != previousScheduleKey
+        guard scheduleChanged else { return }
+        currentScheduleKey = scheduleKey
+
+        let sameLineForPause = previousScheduleKey?.line.id == scheduleKey.line.id
+            && previousScheduleKey?.line.text == scheduleKey.line.text
+        if wasPlaying, !props.isPlaying, sameLineForPause {
+            freezeAtPresentation(props: props, height: height)
+            wasPlaying = false
+            return
+        }
+
+        wasPlaying = props.isPlaying
+        applySchedule(props: props, line: resolvedLine, boundaries: boundaries, height: height)
+    }
+
+    private func rebuildTextImages(
+        props: KaraokeSweepView,
+        font: NSFont,
+        unsungColor: NSColor,
+        sungColor: NSColor,
+        scale: CGFloat
+    ) {
+        let text = props.text
+        let needsWhiteCopy = props.wordPopEnabled && props.karaokeEnabled
+        let sungAttr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: sungColor])
+        let ctLine = CTLineCreateWithAttributedString(sungAttr)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let rawWidth = text.isEmpty ? 0 : CTLineGetTypographicBounds(ctLine, &ascent, &descent, &leading)
+        let imageWidth = ceil(max(1, rawWidth))
+        let textHeight = ceil(max(1, ascent + descent))
+
+        currentMetrics = TextMetrics(
+            exactWidth: CGFloat(max(0, rawWidth)),
+            imageWidth: imageWidth,
+            textHeight: textHeight,
+            ascent: ascent,
+            descent: descent,
+            ctLine: text.isEmpty ? nil : ctLine
+        )
+
+        let unsungAttr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: unsungColor])
+        let unsungImg = renderTextCGImage(unsungAttr, width: imageWidth, height: textHeight, descent: descent, scale: scale)
+        let sungImg = renderTextCGImage(sungAttr, width: imageWidth, height: textHeight, descent: descent, scale: scale)
+        let whiteImg: CGImage? = if needsWhiteCopy {
+            renderTextCGImage(
+                NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white]),
+                width: imageWidth,
+                height: textHeight,
+                descent: descent,
+                scale: scale
+            )
+        } else {
+            nil
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        unsungLayer.contents = unsungImg
+        sungLayer.contents = sungImg
+        unsungLayer.contentsScale = scale
+        sungLayer.contentsScale = scale
+
+        popUnsungLayer.contents = unsungImg
+        popSungLayer.contents = sungImg
+        popBrightnessLayer.contents = whiteImg
+        popUnsungLayer.contentsScale = scale
+        popSungLayer.contentsScale = scale
+        popBrightnessLayer.contentsScale = scale
+        CATransaction.commit()
+    }
+
+    private func renderTextCGImage(
+        _ attr: NSAttributedString,
+        width: CGFloat,
+        height: CGFloat,
+        descent: CGFloat,
+        scale: CGFloat
+    ) -> CGImage? {
+        let pxW = max(1, Int(ceil(width * scale)))
+        let pxH = max(1, Int(ceil(height * scale)))
+        guard let ctx = CGContext(
+            data: nil,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGImageByteOrderInfo.order32Host.rawValue
+        ) else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.textPosition = CGPoint(x: 0, y: descent)
+        let ctLine = CTLineCreateWithAttributedString(attr)
+        CTLineDraw(ctLine, ctx)
+        return ctx.makeImage()
+    }
+
+    private func updateStaticGeometry(height: CGFloat) {
+        let imageWidth = currentMetrics.imageWidth
+        let textHeight = currentMetrics.textHeight
+        let textY = (height - textHeight) / 2
+        let textFrame = CGRect(x: 0, y: textY, width: imageWidth, height: textHeight)
+        let containerBounds = CGRect(x: 0, y: 0, width: imageWidth, height: height)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        scrollContainerLayer.bounds = containerBounds
+        baseSweptLayer.bounds = containerBounds
+        baseSweptLayer.position = .zero
+        baseCutoutMask.bounds = containerBounds
+        baseCutoutMask.position = .zero
+
+        unsungLayer.frame = textFrame
+        sungGlowLayer.frame = containerBounds
+        sungLayer.frame = textFrame
+
+        popTransformLayer.bounds = containerBounds
+        popTransformLayer.position = .zero
+        popContentLayer.frame = containerBounds
+        popUnsungLayer.frame = textFrame
+        popSungGlowLayer.frame = containerBounds
+        popSungLayer.frame = textFrame
+        popBrightnessLayer.frame = textFrame
+
+        let featherWidth = KaraokeSweepView.sweepFeatherWidth(textWidth: currentMetrics.exactWidth)
+        let maskHeight = textHeight + 16
+        for (group, solid, feather) in [
+            (sweepMaskGroup, sweepSolidLayer, sweepFeatherLayer),
+            (popSweepMaskGroup, popSweepSolidLayer, popSweepFeatherLayer),
+        ] {
+            group.bounds = CGRect(x: 0, y: 0, width: 1, height: maskHeight)
+            group.position.y = -8
+            solid.frame = CGRect(x: -(imageWidth + featherWidth + 8), y: 0, width: imageWidth + 8, height: maskHeight)
+            feather.frame = CGRect(x: -featherWidth, y: 0, width: featherWidth, height: maskHeight)
+        }
+
+        let fontSize = lastAppliedProps?.measureFont?.pointSize ?? 13
+        let caretHeight = fontSize * 1.15
+        caretLayer.bounds = CGRect(x: 0, y: 0, width: KaraokeLineView.caretWidth, height: caretHeight)
+        caretLayer.position.y = height / 2
+
+        CATransaction.commit()
+    }
+
+    private func freezeAtPresentation(props: KaraokeSweepView, height _: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        if let p = sweepMaskGroup.presentation() {
+            sweepMaskGroup.position.x = p.position.x
+        }
+        if let p = popSweepMaskGroup.presentation() {
+            popSweepMaskGroup.position.x = p.position.x
+        }
+        if let p = scrollContainerLayer.presentation() {
+            scrollContainerLayer.position.x = p.position.x
+        }
+        if let p = caretLayer.presentation() {
+            caretLayer.position.x = p.position.x
+            caretLayer.opacity = p.opacity
+        }
+        if let p = popTransformLayer.presentation() {
+            popTransformLayer.transform = p.transform
+            popTransformLayer.shadowOpacity = p.shadowOpacity
+            popTransformLayer.shadowRadius = p.shadowRadius
+        }
+        if let p = popBrightnessLayer.presentation() {
+            popBrightnessLayer.opacity = p.opacity
+        }
+        if let p = popSpanMask.presentation() {
+            popSpanMask.position.x = p.position.x
+            popSpanMask.bounds = p.bounds
+        }
+        if let p = baseCutoutMask.presentation(), let path = p.path {
+            baseCutoutMask.path = path
+        }
+
+        removeAllLayerAnimations()
+        if !props.karaokeEnabled {
+            popTransformLayer.isHidden = true
+            caretLayer.isHidden = true
+            baseSweptLayer.mask = nil
+        }
+
+        CATransaction.commit()
+    }
+
+    private func removeAllLayerAnimations() {
+        sweepMaskGroup.removeAllAnimations()
+        popSweepMaskGroup.removeAllAnimations()
+        scrollContainerLayer.removeAllAnimations()
+        caretLayer.removeAllAnimations()
+        popTransformLayer.removeAllAnimations()
+        popSpanMask.removeAllAnimations()
+        popBrightnessLayer.removeAllAnimations()
+        baseCutoutMask.removeAllAnimations()
+    }
+
+    private func applySchedule(
+        props: KaraokeSweepView,
+        line: LyricLine,
+        boundaries: [Double]?,
+        height: CGFloat
+    ) {
+        let frameRange = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: props.lowCPUMode)
+        let exactWidth = currentMetrics.exactWidth
+
+        let scheduleDate = Date()
+        let scheduleCA = CACurrentMediaTime()
+        let beginTime = props.isPlaying ? (scheduleCA - KaraokeSweepView.displayLeadSeconds) : scheduleCA
+
+        let hasActiveLine = props.line != nil
+        let currentPos = hasActiveLine
+            ? LyricsState.displayPosition(
+                anchorPosition: props.anchorPosition,
+                anchorDate: props.anchorDate,
+                playbackRate: props.playbackRate,
+                isPlaying: props.isPlaying,
+                offsetSeconds: props.offsetSeconds,
+                outputLatencyCompensation: props.outputLatencyCompensation,
+                at: scheduleDate
+            )
+            : line.timestamp
+        let schedule = KaraokeSweepSchedule(
+            line: line,
+            nextTimestamp: props.nextTimestamp,
+            boundaries: boundaries,
+            currentPosition: currentPos,
+            playbackRate: props.playbackRate,
+            isPlaying: props.isPlaying && hasActiveLine
+        )
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        removeAllLayerAnimations()
+
+        // Glow applies only to sung glyphs via the masked sung container.
+        for glowLayer in [sungGlowLayer, popSungGlowLayer] {
+            if props.glowEnabled {
+                glowLayer.shadowColor = resolvedSungCGColor
+                glowLayer.shadowOpacity = 0.55
+                glowLayer.shadowRadius = 4
+            } else {
+                glowLayer.shadowOpacity = 0
+                glowLayer.shadowRadius = 0
+            }
+        }
+
+        // Karaoke disabled shows full sung text while still scrolling overflowing lines.
+        if props.karaokeEnabled {
+            unsungLayer.isHidden = false
+            sungLayer.mask = sweepMaskGroup
+            applySweepAnimation(
+                to: sweepMaskGroup,
+                schedule: schedule,
+                beginTime: beginTime,
+                frameRange: frameRange
+            )
+        } else {
+            unsungLayer.isHidden = true
+            sungLayer.mask = nil
+        }
+
+        // Overflow horizontal scroll.
+        let trailingInset = (props.typingCaretEnabled && props.karaokeEnabled) ? KaraokeLineView.caretWidth : 0
+        let scrollKeys = schedule.scrollOffsets(
+            textWidth: exactWidth,
+            availableWidth: props.availableWidth,
+            trailingInset: trailingInset
+        )
+        applyScrollAnimation(
+            scrollKeys: scrollKeys,
+            beginTime: beginTime,
+            frameRange: frameRange
+        )
+
+        // Typing caret.
+        if props.typingCaretEnabled, props.karaokeEnabled, exactWidth > 0 {
+            caretLayer.isHidden = false
+            caretLayer.backgroundColor = resolvedSungCGColor
+            applyCaretAnimation(
+                schedule: schedule,
+                beginTime: beginTime,
+                scheduleDate: scheduleDate,
+                isPlaying: props.isPlaying && hasActiveLine,
+                frameRange: frameRange
+            )
+        } else {
+            caretLayer.isHidden = true
+        }
+
+        // Word Pop.
+        if props.wordPopEnabled, props.karaokeEnabled, props.isPlaying, hasActiveLine, !schedule.wordPopEvents.isEmpty {
+            popTransformLayer.isHidden = false
+            popTransformLayer.shadowColor = resolvedSungCGColor
+            baseSweptLayer.mask = baseCutoutMask
+            applySweepAnimation(
+                to: popSweepMaskGroup,
+                schedule: schedule,
+                beginTime: beginTime,
+                frameRange: frameRange
+            )
+            applyWordPopAnimations(
+                events: schedule.wordPopEvents,
+                exactWidth: exactWidth,
+                height: height,
+                beginTime: beginTime,
+                frameRange: frameRange
+            )
+        } else {
+            popTransformLayer.isHidden = true
+            popTransformLayer.transform = CATransform3DIdentity
+            popTransformLayer.shadowOpacity = 0
+            popBrightnessLayer.opacity = 0
+            baseSweptLayer.mask = nil
+        }
+
+        CATransaction.commit()
+    }
+
+    private func applySweepAnimation(
+        to maskGroup: CALayer,
+        schedule: KaraokeSweepSchedule,
+        beginTime: CFTimeInterval,
+        frameRange: CAFrameRateRange
+    ) {
+        let exactWidth = currentMetrics.exactWidth
+        let featherWidth = KaraokeSweepView.sweepFeatherWidth(textWidth: exactWidth)
+        func edgeX(for progress: Double, finished: Bool) -> Double {
+            if finished || progress >= 1.0 - 1e-9 {
+                return Double(exactWidth + featherWidth)
+            }
+            return progress * Double(exactWidth)
+        }
+
+        let keys = schedule.keyframes
+        guard keys.count > 1, let totalDuration = keys.last?.time, totalDuration > 1e-6 else {
+            let p = keys.first?.progress ?? 0
+            maskGroup.position.x = CGFloat(edgeX(for: p, finished: p >= 1.0 - 1e-9))
+            return
+        }
+
+        var values: [NSNumber] = []
+        var keyTimes: [NSNumber] = []
+        values.reserveCapacity(keys.count + 1)
+        keyTimes.reserveCapacity(keys.count + 1)
+
+        for key in keys {
+            // Keep edge strictly <= progress * exactWidth until the final instant, then extend by featherWidth to light the end solid.
+            let x = key.progress * Double(exactWidth)
+            values.append(NSNumber(value: x))
+            keyTimes.append(NSNumber(value: min(1.0, max(0.0, key.time / totalDuration))))
+        }
+        if let last = keys.last, last.progress >= 1.0 - 1e-9 {
+            values.append(NSNumber(value: Double(exactWidth + featherWidth)))
+            keyTimes.append(NSNumber(value: 1.0))
+        }
+
+        let anim = CAKeyframeAnimation(keyPath: "position.x")
+        anim.values = values
+        anim.keyTimes = keyTimes
+        anim.duration = totalDuration
+        anim.beginTime = beginTime
+        anim.calculationMode = .linear
+        anim.isRemovedOnCompletion = false
+        anim.fillMode = .forwards
+        anim.preferredFrameRateRange = frameRange
+        maskGroup.position.x = CGFloat(values.last?.doubleValue ?? 0)
+        maskGroup.add(anim, forKey: "sweepMask")
+    }
+
+    private func applyScrollAnimation(
+        scrollKeys: [KaraokeSweepSchedule.OffsetKeyframe],
+        beginTime: CFTimeInterval,
+        frameRange: CAFrameRateRange
+    ) {
+        guard scrollKeys.count > 1, let totalDuration = scrollKeys.last?.time, totalDuration > 1e-6 else {
+            scrollContainerLayer.position.x = scrollKeys.first?.offset ?? 0
+            return
+        }
+
+        let values = scrollKeys.map { NSNumber(value: Double($0.offset)) }
+        let keyTimes = scrollKeys.map { NSNumber(value: min(1.0, max(0.0, $0.time / totalDuration))) }
+        let anim = CAKeyframeAnimation(keyPath: "position.x")
+        anim.values = values
+        anim.keyTimes = keyTimes
+        anim.duration = totalDuration
+        anim.beginTime = beginTime
+        anim.calculationMode = .linear
+        anim.isRemovedOnCompletion = false
+        anim.fillMode = .forwards
+        anim.preferredFrameRateRange = frameRange
+        scrollContainerLayer.position.x = scrollKeys.last?.offset ?? 0
+        scrollContainerLayer.add(anim, forKey: "scrollOffset")
+    }
+
+    private func applyCaretAnimation(
+        schedule: KaraokeSweepSchedule,
+        beginTime: CFTimeInterval,
+        scheduleDate: Date,
+        isPlaying: Bool,
+        frameRange: CAFrameRateRange
+    ) {
+        let exactWidth = currentMetrics.exactWidth
+        let xKeys = schedule.caretXKeyframes(textWidth: exactWidth)
+        if xKeys.count > 1, let totalDuration = xKeys.last?.time, totalDuration > 1e-6 {
+            let anim = CAKeyframeAnimation(keyPath: "position.x")
+            anim.values = xKeys.map { NSNumber(value: Double($0.offset)) }
+            anim.keyTimes = xKeys.map { NSNumber(value: min(1.0, max(0.0, $0.time / totalDuration))) }
+            anim.duration = totalDuration
+            anim.beginTime = beginTime
+            anim.calculationMode = .linear
+            anim.isRemovedOnCompletion = false
+            anim.fillMode = .forwards
+            anim.preferredFrameRateRange = frameRange
+            caretLayer.position.x = xKeys.last?.offset ?? 0
+            caretLayer.add(anim, forKey: "caretX")
+        } else {
+            caretLayer.position.x = xKeys.first?.offset ?? 0
+        }
+
+        guard isPlaying, !schedule.waitingIntervals.isEmpty else {
+            caretLayer.opacity = 1.0
+            return
+        }
+
+        let baseRefTime = scheduleDate.timeIntervalSinceReferenceDate
+        func blinkOpacity(at offset: Double) -> Double {
+            0.55 + 0.45 * cos((baseRefTime + offset) * 2.0 * .pi)
+        }
+
+        let finiteEnd = schedule.waitingIntervals.last?.start ?? 0
+        caretLayer.opacity = 1.0
+
+        if finiteEnd > 1e-6 {
+            var opValues: [NSNumber] = []
+            var opTimes: [NSNumber] = []
+            var cursor = 0.0
+            let blinkStep = 1.0 / 16.0
+
+            for interval in schedule.waitingIntervals {
+                let waitStart = min(finiteEnd, max(0, interval.start))
+                if waitStart > cursor + 1e-6 {
+                    // Solid while a word is sung.
+                    opValues.append(NSNumber(value: 1.0))
+                    opTimes.append(NSNumber(value: cursor / finiteEnd))
+                    opValues.append(NSNumber(value: 1.0))
+                    opTimes.append(NSNumber(value: waitStart / finiteEnd))
+                }
+                guard let end = interval.end else { break }
+                let waitEnd = min(finiteEnd, max(waitStart, end))
+                let span = waitEnd - waitStart
+                if span > 1e-6 {
+                    let steps = max(1, Int(ceil(span / blinkStep)))
+                    for s in 0...steps {
+                        let t = waitStart + span * Double(s) / Double(steps)
+                        opValues.append(NSNumber(value: blinkOpacity(at: t)))
+                        opTimes.append(NSNumber(value: min(1.0, t / finiteEnd)))
+                    }
+                }
+                cursor = waitEnd
+            }
+
+            if !opValues.isEmpty {
+                let finiteAnim = CAKeyframeAnimation(keyPath: "opacity")
+                finiteAnim.values = opValues
+                finiteAnim.keyTimes = opTimes
+                finiteAnim.duration = finiteEnd
+                finiteAnim.beginTime = beginTime
+                finiteAnim.calculationMode = .linear
+                finiteAnim.isRemovedOnCompletion = true
+                finiteAnim.preferredFrameRateRange = frameRange
+                caretLayer.add(finiteAnim, forKey: "caretBlinkFinite")
+            }
+        }
+
+        // Open-ended 1 Hz cosine blink once all words finish.
+        let tailSteps = 16
+        var tailValues: [NSNumber] = []
+        var tailTimes: [NSNumber] = []
+        for s in 0...tailSteps {
+            let u = Double(s) / Double(tailSteps)
+            tailValues.append(NSNumber(value: blinkOpacity(at: finiteEnd + u)))
+            tailTimes.append(NSNumber(value: u))
+        }
+        let tailAnim = CAKeyframeAnimation(keyPath: "opacity")
+        tailAnim.values = tailValues
+        tailAnim.keyTimes = tailTimes
+        tailAnim.duration = 1.0
+        tailAnim.beginTime = beginTime + finiteEnd
+        tailAnim.repeatCount = .infinity
+        tailAnim.calculationMode = .linear
+        tailAnim.preferredFrameRateRange = frameRange
+        caretLayer.add(tailAnim, forKey: "caretBlinkTail")
+    }
+
+    private func applyWordPopAnimations(
+        events: [KaraokeSweepSchedule.WordPopEvent],
+        exactWidth: CGFloat,
+        height: CGFloat,
+        beginTime: CFTimeInterval,
+        frameRange: CAFrameRateRange
+    ) {
+        guard let totalDuration = events.last?.endTime, totalDuration > 1e-6 else { return }
+
+        let outerRect = CGRect(x: -16, y: -16, width: currentMetrics.imageWidth + 32, height: height + 32)
+        let fullOuterPath = CGMutablePath()
+        fullOuterPath.addRect(outerRect)
+
+        func cutoutPath(startX: CGFloat, width: CGFloat) -> CGPath {
+            let p = CGMutablePath()
+            p.addRect(outerRect)
+            p.addRect(CGRect(x: startX, y: -16, width: width, height: height + 32))
+            return p
+        }
+
+        func popTransform(strength: Double, centerX: CGFloat) -> NSValue {
+            guard strength > 1e-6 else { return NSValue(caTransform3D: CATransform3DIdentity) }
+            let s = 1.0 + 0.08 * strength
+            let dy = 2.0 * strength
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, centerX, height / 2 + dy, 0)
+            t = CATransform3DScale(t, s, s, 1)
+            t = CATransform3DTranslate(t, -centerX, -(height / 2), 0)
+            return NSValue(caTransform3D: t)
+        }
+
+        struct MaskInterval {
+            let startTime: Double
+            let endTime: Double
+            let startX: CGFloat
+            let width: CGFloat
+        }
+
+        var maskIntervals: [MaskInterval] = []
+
+        var linTimes: [NSNumber] = []
+        var transforms: [NSValue] = []
+        var shadowOpacities: [NSNumber] = []
+        var shadowRadii: [NSNumber] = []
+        var brightnessOpacities: [NSNumber] = []
+
+        func appendLinear(time: Double, strength: Double, centerX: CGFloat) {
+            let kt = NSNumber(value: min(1.0, max(0.0, time / totalDuration)))
+            linTimes.append(kt)
+            transforms.append(popTransform(strength: strength, centerX: centerX))
+            shadowOpacities.append(NSNumber(value: Float(0.6 * strength)))
+            shadowRadii.append(NSNumber(value: 3.0 * strength))
+            brightnessOpacities.append(NSNumber(value: Float(0.18 * strength)))
+        }
+
+        if let first = events.first, first.startTime > 1e-6 {
+            maskIntervals.append(MaskInterval(startTime: 0, endTime: first.startTime, startX: 0, width: 0))
+            appendLinear(time: 0, strength: 0, centerX: 0)
+        }
+
+        for (idx, event) in events.enumerated() {
+            let startX = CGFloat(event.startFraction) * exactWidth
+            let endX = CGFloat(event.endFraction) * exactWidth
+            let wordWidth = max(0, endX - startX)
+            let centerX = (startX + endX) / 2
+
+            let nextStartsImmediately = (idx + 1 < events.count) && abs(events[idx + 1].startTime - event.endTime) <= 1e-5
+            let popStart = (idx == 0 && event.startTime <= 1e-6) ? 0.0 : event.startTime
+            let popEnd = nextStartsImmediately ? events[idx + 1].startTime : event.endTime
+            maskIntervals.append(MaskInterval(startTime: popStart, endTime: popEnd, startX: startX, width: wordWidth))
+
+            appendLinear(time: event.startTime, strength: event.initialStrength, centerX: centerX)
+
+            if event.peakTime > event.startTime + 1e-6, event.peakTime < event.endTime - 1e-6 {
+                appendLinear(time: event.peakTime, strength: event.peakStrength, centerX: centerX)
+            }
+
+            if event.finalStrength > 1e-4, nextStartsImmediately {
+                // Keep final strength up to the instant before the next word resets pivot/span.
+                let preEnd = max(event.startTime, event.endTime - 1e-5)
+                appendLinear(time: preEnd, strength: event.finalStrength, centerX: centerX)
+            } else {
+                appendLinear(time: event.endTime, strength: event.finalStrength, centerX: centerX)
+                if idx + 1 < events.count, !nextStartsImmediately {
+                    maskIntervals.append(MaskInterval(
+                        startTime: event.endTime,
+                        endTime: events[idx + 1].startTime,
+                        startX: 0,
+                        width: 0
+                    ))
+                }
+            }
+        }
+
+        // Terminal cleared interval so forwards fill restores the resting mask after the final pop.
+        maskIntervals.append(MaskInterval(startTime: totalDuration, endTime: totalDuration, startX: 0, width: 0))
+
+        func normalizedTime(_ time: Double) -> NSNumber {
+            NSNumber(value: min(1.0, max(0.0, time / totalDuration)))
+        }
+        var maskTimes = maskIntervals.map { normalizedTime($0.startTime) }
+        maskTimes.append(normalizedTime(maskIntervals.last?.endTime ?? totalDuration))
+        let maskXValues = maskIntervals.map { NSNumber(value: Double($0.startX)) }
+        let maskWValues = maskIntervals.map { NSNumber(value: Double($0.width)) }
+        let cutoutPaths: [CGPath] = maskIntervals.map {
+            $0.width > 0 ? cutoutPath(startX: $0.startX, width: $0.width) : fullOuterPath
+        }
+
+        let maskHeight = height + 16
+        popSpanMask.bounds = CGRect(x: 0, y: 0, width: 0, height: maskHeight)
+        popSpanMask.position = CGPoint(x: 0, y: -8)
+
+        let maskXAnim = CAKeyframeAnimation(keyPath: "position.x")
+        maskXAnim.values = maskXValues
+        maskXAnim.keyTimes = maskTimes
+        maskXAnim.duration = totalDuration
+        maskXAnim.beginTime = beginTime
+        maskXAnim.calculationMode = .discrete
+        maskXAnim.isRemovedOnCompletion = false
+        maskXAnim.fillMode = .forwards
+        popSpanMask.add(maskXAnim, forKey: "popSpanX")
+
+        let maskWAnim = CAKeyframeAnimation(keyPath: "bounds.size.width")
+        maskWAnim.values = maskWValues
+        maskWAnim.keyTimes = maskTimes
+        maskWAnim.duration = totalDuration
+        maskWAnim.beginTime = beginTime
+        maskWAnim.calculationMode = .discrete
+        maskWAnim.isRemovedOnCompletion = false
+        maskWAnim.fillMode = .forwards
+        popSpanMask.add(maskWAnim, forKey: "popSpanW")
+
+        baseCutoutMask.path = fullOuterPath
+        let cutoutAnim = CAKeyframeAnimation(keyPath: "path")
+        cutoutAnim.values = cutoutPaths
+        cutoutAnim.keyTimes = maskTimes
+        cutoutAnim.duration = totalDuration
+        cutoutAnim.beginTime = beginTime
+        cutoutAnim.calculationMode = .discrete
+        cutoutAnim.isRemovedOnCompletion = false
+        cutoutAnim.fillMode = .forwards
+        baseCutoutMask.add(cutoutAnim, forKey: "baseCutout")
+
+        func addLinearAnim(
+            to target: CALayer,
+            keyPath: String,
+            values: [Any],
+            key: String
+        ) {
+            let anim = CAKeyframeAnimation(keyPath: keyPath)
+            anim.values = values
+            anim.keyTimes = linTimes
+            anim.duration = totalDuration
+            anim.beginTime = beginTime
+            anim.calculationMode = .linear
+            anim.isRemovedOnCompletion = false
+            anim.fillMode = .forwards
+            anim.preferredFrameRateRange = frameRange
+            target.add(anim, forKey: key)
+        }
+
+        popTransformLayer.transform = CATransform3DIdentity
+        popTransformLayer.shadowOpacity = 0
+        popTransformLayer.shadowRadius = 0
+        popBrightnessLayer.opacity = 0
+
+        addLinearAnim(to: popTransformLayer, keyPath: "transform", values: transforms, key: "popTransform")
+        addLinearAnim(to: popTransformLayer, keyPath: "shadowOpacity", values: shadowOpacities, key: "popShadowOpacity")
+        addLinearAnim(to: popTransformLayer, keyPath: "shadowRadius", values: shadowRadii, key: "popShadowRadius")
+        addLinearAnim(to: popBrightnessLayer, keyPath: "opacity", values: brightnessOpacities, key: "popBrightness")
+    }
+}
