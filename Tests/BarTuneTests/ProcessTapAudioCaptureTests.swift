@@ -1050,7 +1050,21 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
             WordTimestamp(timestamp: 1.4, duration: 0.4, text: "world"),
         ]
         let cached = watchdogTrack(id: "browser:already-synced")
-        manager.handleTrackLoaded(track: cached, rawLines: [LyricLine(id: 0, timestamp: 1, text: "Hello world", words: words)])
+        let cachedLines = [LyricLine(id: 0, timestamp: 1, text: "Hello world", words: words)]
+        AudioSyncedLyricsCache(directory: tempDir).save(AudioSyncedLyricsRecord(
+            trackId: cached.id,
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0,
+            alignedLineCount: 1,
+            sourceLineCount: 1,
+            lines: cachedLines,
+            lockedLineIDs: [0],
+            attemptedLineIDs: [],
+            lockedAtPlayStart: 0,
+            newlyLockedLineIDs: [0]
+        ))
+        manager.handleTrackLoaded(track: cached, rawLines: cachedLines)
         await manager.flushCacheOperations()
         XCTAssertEqual(state.audioSyncStatus, .cached(.lyricsAlignment))
         XCTAssertEqual(permission(), .denied)

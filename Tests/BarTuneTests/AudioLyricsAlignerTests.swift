@@ -679,46 +679,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(result.lines[0].words.map(\.text).joined(), text)
     }
 
-    @MainActor
-    func testSkipsLiveSyncWhenTrackAlreadyHasWordLevelTimestamps() async throws {
-        let suiteName = "bartune.test.wordsyncskip.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
-
-        let state = LyricsState(userDefaults: ud)
-        state.audioSyncEngine = .lyricsAlignment
-
-        let cache = AudioSyncedLyricsCache(directory: tempDir)
-        let track = TrackInfo(
-            id: "spotify:track:yrc-already-synced",
-            title: "YRC Track",
-            artist: "Artist",
-            album: "Album",
-            duration: 180,
-            artworkURL: nil
-        )
-        let yrcLines = [
-            LyricLine(
-                id: 0,
-                timestamp: 1.0,
-                duration: 2.0,
-                text: "Hello world",
-                words: [
-                    WordTimestamp(timestamp: 1.0, duration: 0.9, text: "Hello "),
-                    WordTimestamp(timestamp: 1.9, duration: 1.1, text: "world"),
-                ]
-            ),
-        ]
-
-        state.setTrack(track, lyrics: yrcLines)
-        let manager = AudioSyncManager(state: state, cache: cache)
-        manager.handleTrackLoaded(track: track, rawLines: yrcLines)
-        await manager.flushCacheOperations()
-
-        XCTAssertFalse(manager.isLiveSyncActive)
-        XCTAssertEqual(state.audioSyncStatus, .cached(.lyricsAlignment))
-    }
-
     func testTargetBundleIdentifiersMapToActiveMediaPlayer() {
         XCTAssertEqual(AudioSyncManager.targetBundleIdentifiers(for: "spotify:track:123"), ["com.spotify.client"])
         XCTAssertEqual(AudioSyncManager.targetBundleIdentifiers(for: "music:abc"), ["com.apple.Music"])
@@ -2042,5 +2002,266 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertNotNil(cache.load(trackId: "track-a"), "Stale-then-loaded track-a should survive LRU pruning")
         XCTAssertNil(cache.load(trackId: "track-b"), "Oldest untouched track-b should be pruned")
         XCTAssertNotNil(cache.load(trackId: "track-c"))
+    }
+
+    func testHasCorruptedWordTimingClassifier() {
+        let clean = LyricLine(id: 0, timestamp: 10.0, duration: 1.6, text: "Lay awake at night", words: [
+            WordTimestamp(timestamp: 10.0, duration: 0.28, text: "Lay "),
+            WordTimestamp(timestamp: 10.28, duration: 0.42, text: "awake "),
+            WordTimestamp(timestamp: 10.70, duration: 0.22, text: "at "),
+            WordTimestamp(timestamp: 11.10, duration: 0.50, text: "night"),
+        ])
+        XCTAssertFalse(LyricsAudioAligner.hasCorruptedWordTiming(clean, nextLineTimestamp: 12.0))
+
+        // Identical durations spanning most of the line (3 of 4 words).
+        let identicalFill = LyricLine(id: 1, timestamp: 12.0, duration: 3.88, text: "I won't let go", words: [
+            WordTimestamp(timestamp: 12.0, duration: 0.97, text: "I "),
+            WordTimestamp(timestamp: 12.97, duration: 0.97, text: "won't "),
+            WordTimestamp(timestamp: 13.94, duration: 0.97, text: "let "),
+            WordTimestamp(timestamp: 14.91, duration: 0.50, text: "go"),
+        ])
+        XCTAssertTrue(LyricsAudioAligner.hasCorruptedWordTiming(identicalFill, nextLineTimestamp: 16.5))
+
+        // Only 2 consecutive matching words out of 5 does not span most of the line.
+        let minorityPair = LyricLine(id: 2, timestamp: 17.0, duration: 2.0, text: "One two three four five", words: [
+            WordTimestamp(timestamp: 17.0, duration: 0.30, text: "One "),
+            WordTimestamp(timestamp: 17.3, duration: 0.30, text: "two "),
+            WordTimestamp(timestamp: 17.6, duration: 0.45, text: "three "),
+            WordTimestamp(timestamp: 18.05, duration: 0.55, text: "four "),
+            WordTimestamp(timestamp: 18.6, duration: 0.40, text: "five"),
+        ])
+        XCTAssertFalse(LyricsAudioAligner.hasCorruptedWordTiming(minorityPair, nextLineTimestamp: 19.5))
+
+        // Intra-line gap >= 2.5 s is flagged; < 2.5 s is allowed.
+        let shortGap = LyricLine(id: 3, timestamp: 20.0, duration: 3.1, text: "Daily reminder", words: [
+            WordTimestamp(timestamp: 20.0, duration: 0.4, text: "Daily "),
+            WordTimestamp(timestamp: 22.8, duration: 0.3, text: "reminder"),
+        ])
+        XCTAssertFalse(LyricsAudioAligner.hasCorruptedWordTiming(shortGap, nextLineTimestamp: 24.0))
+
+        let longGap = LyricLine(id: 4, timestamp: 20.0, duration: 3.4, text: "Daily reminder", words: [
+            WordTimestamp(timestamp: 20.0, duration: 0.4, text: "Daily "),
+            WordTimestamp(timestamp: 22.9, duration: 0.5, text: "reminder"),
+        ])
+        XCTAssertTrue(LyricsAudioAligner.hasCorruptedWordTiming(longGap, nextLineTimestamp: 25.0))
+
+        // Words running past next line's start.
+        XCTAssertTrue(LyricsAudioAligner.hasCorruptedWordTiming(clean, nextLineTimestamp: 11.4))
+
+        // Non-monotonic word timestamps.
+        let backward = LyricLine(id: 5, timestamp: 30.0, duration: 1.0, text: "Out order", words: [
+            WordTimestamp(timestamp: 30.5, duration: 0.3, text: "Out "),
+            WordTimestamp(timestamp: 30.2, duration: 0.4, text: "order"),
+        ])
+        XCTAssertTrue(LyricsAudioAligner.hasCorruptedWordTiming(backward, nextLineTimestamp: 32.0))
+    }
+
+    func testPreservingTrustworthyProviderTimings() {
+        let providerClean = LyricLine(id: 0, timestamp: 10.0, duration: 1.4, text: "Clean line", words: [
+            WordTimestamp(timestamp: 10.0, duration: 0.5, text: "Clean "),
+            WordTimestamp(timestamp: 10.5, duration: 0.9, text: "line"),
+        ])
+        let providerCorrupt = LyricLine(id: 1, timestamp: 15.0, duration: 4.5, text: "Broken gap", words: [
+            WordTimestamp(timestamp: 15.0, duration: 0.5, text: "Broken "),
+            WordTimestamp(timestamp: 19.0, duration: 0.5, text: "gap"),
+        ])
+        let providerShiftedLock = LyricLine(id: 2, timestamp: 22.0, duration: 1.4, text: "Shifted lock", words: [
+            WordTimestamp(timestamp: 22.0, duration: 0.5, text: "Shifted "),
+            WordTimestamp(timestamp: 22.5, duration: 0.9, text: "lock"),
+        ])
+
+        let alignedClean = LyricLine(id: 0, timestamp: 10.08, duration: 1.2, text: "Clean line", words: [
+            WordTimestamp(timestamp: 10.08, duration: 0.4, text: "Clean "),
+            WordTimestamp(timestamp: 10.48, duration: 0.8, text: "line"),
+        ])
+        let alignedCorrupt = LyricLine(id: 1, timestamp: 15.1, duration: 1.0, text: "Broken gap", words: [
+            WordTimestamp(timestamp: 15.1, duration: 0.4, text: "Broken "),
+            WordTimestamp(timestamp: 15.5, duration: 0.6, text: "gap"),
+        ])
+        let alignedShiftedLock = LyricLine(id: 2, timestamp: 22.45, duration: 1.1, text: "Shifted lock", words: [
+            WordTimestamp(timestamp: 22.45, duration: 0.4, text: "Shifted "),
+            WordTimestamp(timestamp: 22.85, duration: 0.7, text: "lock"),
+        ])
+
+        let result = LyricsAudioAligner.preservingTrustworthyProviderTimings(
+            in: [alignedClean, alignedCorrupt, alignedShiftedLock],
+            sourceLines: [providerClean, providerCorrupt, providerShiftedLock],
+            matchedLineIDs: [0, 1, 2],
+            lockedLineIDs: [0, 2],
+            lockedStartTolerance: 0.25
+        )
+
+        XCTAssertEqual(result[0], providerClean, "Trustworthy locked line within tolerance must keep provider timing")
+        XCTAssertEqual(result[1], alignedCorrupt, "Corrupted line must take audio-sync timing")
+        XCTAssertEqual(result[2], alignedShiftedLock, "Locked line disagreeing by > tolerance must take audio-sync timing")
+    }
+
+    func testWordTimedFallbackDurationDoesNotDelayFollowingLines() {
+        let lines = [
+            LyricLine(id: 0, timestamp: 10.0, duration: 1.2, text: "Opening line", words: [
+                WordTimestamp(timestamp: 10.0, duration: 0.5, text: "Opening "),
+                WordTimestamp(timestamp: 10.5, duration: 0.7, text: "line"),
+            ]),
+            LyricLine(id: 1, timestamp: 216.94, duration: 9.57, text: "hear their voice", words: [
+                WordTimestamp(timestamp: 216.94, duration: 0.4, text: "hear "),
+                WordTimestamp(timestamp: 217.34, duration: 0.5, text: "their "),
+                WordTimestamp(timestamp: 217.84, duration: 8.67, text: "voice"),
+            ]),
+            LyricLine(id: 2, timestamp: 218.88, duration: 1.90, text: "sharing their memories", words: [
+                WordTimestamp(timestamp: 218.88, duration: 0.6, text: "sharing "),
+                WordTimestamp(timestamp: 219.48, duration: 0.5, text: "their "),
+                WordTimestamp(timestamp: 219.98, duration: 0.80, text: "memories"),
+            ]),
+            LyricLine(id: 3, timestamp: 220.78, duration: 4.87, text: "sacred secrets from past time", words: [
+                WordTimestamp(timestamp: 220.78, duration: 0.7, text: "sacred "),
+                WordTimestamp(timestamp: 221.48, duration: 0.8, text: "secrets "),
+                WordTimestamp(timestamp: 222.28, duration: 0.6, text: "from "),
+                WordTimestamp(timestamp: 222.88, duration: 0.8, text: "past "),
+                WordTimestamp(timestamp: 223.68, duration: 1.97, text: "time"),
+            ]),
+        ]
+        let earlyHeard = [
+            RecognizedAudioWord(text: "opening", startTime: 10.8, duration: 0.4, confidence: 0.95, sourceLineId: 0),
+            RecognizedAudioWord(text: "line", startTime: 11.3, duration: 0.5, confidence: 0.95, sourceLineId: 0),
+        ]
+
+        let result = LyricsAudioAligner.align(lines: lines, recognizedWords: earlyHeard, regroupsCJKWords: false)
+
+        XCTAssertEqual(result.lines[1].timestamp, 216.94, accuracy: 0.001)
+        XCTAssertEqual(result.lines[2].timestamp, 218.88, accuracy: 0.001)
+        XCTAssertEqual(result.lines[3].timestamp, 220.78, accuracy: 0.001)
+        XCTAssertEqual(result.lines[2].words, lines[2].words)
+        XCTAssertEqual(result.lines[3].words, lines[3].words)
+    }
+
+    func testPreservingTrustworthyProviderTimingsReplacesGloballyShiftedTrack() {
+        let source = (0..<5).map { idx in
+            let start = 10.0 + Double(idx) * 5.0
+            return LyricLine(id: idx, timestamp: start, duration: 1.4, text: "Line \(idx)", words: [
+                WordTimestamp(timestamp: start, duration: 0.5, text: "Line "),
+                WordTimestamp(timestamp: start + 0.5, duration: 0.9, text: "\(idx)"),
+            ])
+        }
+        // First 4 locked lines agree on a -0.35 s offset (> 0.20 s track offset threshold);
+        // line 4 is unlocked and unmatched, so it shifts by medianOffset too.
+        let aligned = (0..<4).map { idx in
+            let start = 10.0 + Double(idx) * 5.0 - 0.35
+            return LyricLine(id: idx, timestamp: start, duration: 1.2, text: "Line \(idx)", words: [
+                WordTimestamp(timestamp: start, duration: 0.4, text: "Line "),
+                WordTimestamp(timestamp: start + 0.4, duration: 0.8, text: "\(idx)"),
+            ])
+        } + [source[4]]
+
+        let result = LyricsAudioAligner.preservingTrustworthyProviderTimings(
+            in: aligned,
+            sourceLines: source,
+            matchedLineIDs: [0, 1, 2, 3],
+            lockedLineIDs: [0, 1, 2, 3],
+            medianOffset: -0.35
+        )
+
+        XCTAssertEqual(result[0], aligned[0])
+        XCTAssertEqual(result[3], aligned[3])
+        XCTAssertEqual(result[4].timestamp, 29.65, accuracy: 0.001)
+        XCTAssertEqual(result[4].words.first?.timestamp ?? -1, 29.65, accuracy: 0.001)
+    }
+
+    func testPreservingTrustworthyProviderTimingsDoesNotShiftLaterLockedOnset() {
+        let source = [
+            LyricLine(id: 0, timestamp: 10.0, duration: 0.9, text: "Alpha beta", words: [
+                WordTimestamp(timestamp: 10.0, duration: 0.4, text: "Alpha "),
+                WordTimestamp(timestamp: 10.4, duration: 0.5, text: "beta"),
+            ]),
+            LyricLine(id: 1, timestamp: 11.0, duration: 1.0, text: "Gamma delta", words: [
+                WordTimestamp(timestamp: 11.0, duration: 0.5, text: "Gamma "),
+                WordTimestamp(timestamp: 11.5, duration: 0.5, text: "delta"),
+            ]),
+        ]
+        // Audio aligns unlocked line 0 at 8.0 s and locks line 1 at 9.0 s; keeping source line 0
+        // at 10.0 s would push locked line 1 to 10.15 s via minAllowed.
+        let alignedConflicting = [
+            LyricLine(id: 0, timestamp: 8.0, duration: 0.8, text: "Alpha beta", words: [
+                WordTimestamp(timestamp: 8.0, duration: 0.4, text: "Alpha "),
+                WordTimestamp(timestamp: 8.4, duration: 0.4, text: "beta"),
+            ]),
+            LyricLine(id: 1, timestamp: 9.0, duration: 1.0, text: "Gamma delta", words: [
+                WordTimestamp(timestamp: 9.0, duration: 0.5, text: "Gamma "),
+                WordTimestamp(timestamp: 9.5, duration: 0.5, text: "delta"),
+            ]),
+        ]
+
+        let resultConflicting = LyricsAudioAligner.preservingTrustworthyProviderTimings(
+            in: alignedConflicting,
+            sourceLines: source,
+            matchedLineIDs: [0, 1],
+            lockedLineIDs: [1]
+        )
+
+        XCTAssertEqual(resultConflicting[0], alignedConflicting[0])
+        XCTAssertEqual(resultConflicting[1].timestamp, 9.0, accuracy: 0.001)
+
+        // Without a conflicting locked boundary, line 0 keeps its provider timing.
+        let alignedNonConflicting = [
+            alignedConflicting[0],
+            source[1],
+        ]
+        let resultNonConflicting = LyricsAudioAligner.preservingTrustworthyProviderTimings(
+            in: alignedNonConflicting,
+            sourceLines: source,
+            matchedLineIDs: [0, 1],
+            lockedLineIDs: [1]
+        )
+        XCTAssertEqual(resultNonConflicting[0], source[0])
+        XCTAssertEqual(resultNonConflicting[1], source[1])
+    }
+
+    func testPreservingTrustworthyProviderTimingsTrimsOverlappingTailAtCorrectedSuccessor() {
+        let source = [
+            LyricLine(id: 0, timestamp: 10.0, duration: 5.5, text: "Held note line", words: [
+                WordTimestamp(timestamp: 10.0, duration: 1.2, text: "Held "),
+                WordTimestamp(timestamp: 11.2, duration: 1.6, text: "note "),
+                WordTimestamp(timestamp: 12.8, duration: 2.7, text: "line"),
+            ]),
+            LyricLine(id: 1, timestamp: 16.0, duration: 1.2, text: "Next line", words: [
+                WordTimestamp(timestamp: 16.0, duration: 0.6, text: "Next "),
+                WordTimestamp(timestamp: 16.6, duration: 0.6, text: "line"),
+            ]),
+        ]
+        let aligned = [
+            LyricLine(id: 0, timestamp: 9.9, duration: 1.9, text: "Held note line", words: [
+                WordTimestamp(timestamp: 9.9, duration: 0.6, text: "Held "),
+                WordTimestamp(timestamp: 10.5, duration: 0.6, text: "note "),
+                WordTimestamp(timestamp: 11.1, duration: 0.7, text: "line"),
+            ]),
+            LyricLine(id: 1, timestamp: 12.0, duration: 1.2, text: "Next line", words: [
+                WordTimestamp(timestamp: 12.0, duration: 0.6, text: "Next "),
+                WordTimestamp(timestamp: 12.6, duration: 0.6, text: "line"),
+            ]),
+        ]
+
+        let result = LyricsAudioAligner.preservingTrustworthyProviderTimings(
+            in: aligned,
+            sourceLines: source,
+            matchedLineIDs: [0, 1],
+            lockedLineIDs: [1]
+        )
+
+        XCTAssertEqual(result[0].timestamp, 10.0, accuracy: 0.001)
+        XCTAssertEqual(result[0].duration ?? -1, 2.0, accuracy: 0.001)
+        let lastWordEnd = result[0].words.last.map { $0.timestamp + ($0.duration ?? 0) } ?? -1
+        XCTAssertLessThanOrEqual(lastWordEnd, result[1].timestamp + 0.0001)
+        XCTAssertEqual(result[0].words.first, source[0].words.first)
+        XCTAssertEqual(result[1], aligned[1])
+
+        // When the successor does not overlap, preserved provider timing stays untouched.
+        let nonOverlapping = [aligned[0], source[1]]
+        let unchanged = LyricsAudioAligner.preservingTrustworthyProviderTimings(
+            in: nonOverlapping,
+            sourceLines: source,
+            matchedLineIDs: [0, 1],
+            lockedLineIDs: [1]
+        )
+        XCTAssertEqual(unchanged[0], source[0])
+        XCTAssertEqual(unchanged[1], source[1])
     }
 }

@@ -136,6 +136,7 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
     let syncedAt: Date
     let medianOffset: Double?
     let alignedLineCount: Int
+    let alignedLineIDs: [Int]?
     let sourceLineCount: Int?
     let lines: [LyricLine]
     /// Words heard so far, so a later play can add to a partial sync instead of starting over.
@@ -156,6 +157,7 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         syncedAt: Date,
         medianOffset: Double?,
         alignedLineCount: Int,
+        alignedLineIDs: [Int]? = nil,
         sourceLineCount: Int? = nil,
         lines: [LyricLine],
         heardWords: [RecognizedAudioWord]? = nil,
@@ -170,6 +172,7 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         self.syncedAt = syncedAt
         self.medianOffset = medianOffset
         self.alignedLineCount = alignedLineCount
+        self.alignedLineIDs = alignedLineIDs
         self.sourceLineCount = sourceLineCount
         self.lines = lines
         self.heardWords = heardWords
@@ -266,6 +269,7 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
             syncedAt: syncedAt,
             medianOffset: medianOffset,
             alignedLineCount: alignedLineCount,
+            alignedLineIDs: alignedLineIDs?.compactMap { idMap[$0] },
             sourceLineCount: sourceLineCount,
             lines: remappedLines,
             heardWords: remappedWords,
@@ -820,6 +824,7 @@ enum LyricsAudioAligner {
         let shift = medianOffset ?? 0.0
         var recentOwnedOffset = ownedMedian ?? shift
         let firstLyricIndex = lines.indices.first { !isEmptyLine(lines[$0]) && !structuralRows[$0] }
+        let hasWordTimedTrack = lines.contains { $0.words.count > 1 }
         let localPadding = min(searchWindow, regroupsCJKWords ? (medianOffset != nil ? 1.5 : 2.0) : 3.0)
         let maxLineShift = regroupsCJKWords ? 2.5 : 3.5
         // Before corroboration, a confident tagged onset can land in the coarse search's outer range.
@@ -989,7 +994,11 @@ enum LyricsAudioAligner {
                 lastConsumedWordStart = max(lastConsumedWordStart, maxMatchedStart)
                 if !regroupsCJKWords {
                     // Keep the full tail until the next lyric's actual onset or fallback is known.
-                    let boundary = nextAnyTs.map { predictedFallbackStart(at: $0, medianOffset: medianOffset) }
+                    let boundary = nextAnyTs.map { nextTimestamp in
+                        !hasWordTimedTrack || lines[lineIdx + 1].words.isEmpty
+                            ? predictedFallbackStart(at: nextTimestamp, medianOffset: medianOffset)
+                            : nextTimestamp
+                    }
                     let fallbackEnd = boundary.flatMap { best.end > $0 + localPadding ? max(best.start + 0.3, $0) : nil }
                     previousMatch = (fallbackEnd, recentOwnedOffset)
                 }
@@ -1006,7 +1015,9 @@ enum LyricsAudioAligner {
                 continue lineLoop
             }
 
-            let baseStart = predictedFallbackStart(at: line.timestamp, medianOffset: medianOffset)
+            let baseStart = !hasWordTimedTrack || line.words.isEmpty
+                ? predictedFallbackStart(at: line.timestamp, medianOffset: medianOffset)
+                : line.timestamp
             let canTrimPreviousMatch = isNonEmpty && previousMatch != nil && previousMatch?.fallbackEnd == nil
             let fallbackEnd = previousMatch?.fallbackEnd ?? previousLineEnd
             if let match = previousMatch, match.fallbackEnd != nil, let previousIndex = trimmablePreviousIndex,
@@ -1047,7 +1058,7 @@ enum LyricsAudioAligner {
                 previousMatch = nil
                 previousEmittedTimestamp = fallbackStart
                 previousBlankTimestamp = nil
-                previousLineEnd = fallbackStart + max(0.25, line.duration ?? 0.25)
+                previousLineEnd = fallbackStart + (!hasWordTimedTrack || line.words.isEmpty ? max(0.25, line.duration ?? 0.25) : 0.25)
             } else {
                 previousBlankTimestamp = fallbackStart
             }
@@ -1395,5 +1406,208 @@ enum LyricsAudioAligner {
         return groups.indices.compactMap { index in
             ForcedAlignmentText.containsLead(displays[index], withBackingVocalsRemoved: lead[index]) ? groups[index] : nil
         }
+    }
+
+    static let identicalWordDurationTolerance = 0.005
+    static let maxTrustworthyIntraLineGap = 2.5
+    static let nextLineOverlapTolerance = 0.05
+    static let defaultLockedStartTolerance = 0.25
+    static let defaultTrackOffsetTolerance = 0.20
+    static let minLockedLinesForTrackOffset = 4
+
+    /// True when a provider word-timed line shows corruption signs: invalid/non-monotonic times,
+    /// a run of >=2 consecutive words with identical durations spanning most of the line,
+    /// an intra-line gap >= `maxTrustworthyIntraLineGap` (2.5 s), or words running past `nextLineTimestamp`.
+    static func hasCorruptedWordTiming(_ line: LyricLine, nextLineTimestamp: Double?) -> Bool {
+        guard !line.words.isEmpty else { return false }
+        for word in line.words {
+            let dur = word.duration ?? 0
+            if !word.timestamp.isFinite || word.timestamp < 0 || !dur.isFinite || dur < 0 {
+                return true
+            }
+        }
+        for (prev, next) in zip(line.words, line.words.dropFirst()) {
+            if next.timestamp < prev.timestamp { return true }
+            let prevEnd = prev.timestamp + (prev.duration ?? 0)
+            if next.timestamp - prevEnd >= maxTrustworthyIntraLineGap { return true }
+        }
+        if line.words.count >= 2 {
+            let durations = line.words.compactMap(\.duration)
+            if durations.count == line.words.count {
+                var run = 1
+                var maxRun = 1
+                for idx in 1..<durations.count {
+                    if durations[idx] > 0,
+                       abs(durations[idx] - durations[idx - 1]) <= identicalWordDurationTolerance {
+                        run += 1
+                        maxRun = max(maxRun, run)
+                    } else {
+                        run = 1
+                    }
+                }
+                if maxRun >= 2, maxRun * 2 > line.words.count {
+                    return true
+                }
+            }
+        }
+        if let nextLineTimestamp,
+           let last = line.words.last,
+           last.timestamp + (last.duration ?? 0) > nextLineTimestamp + nextLineOverlapTolerance {
+            return true
+        }
+        return false
+    }
+
+    /// Keeps provider timing on word-timed lines that look trustworthy, replacing corrupted lines,
+    /// locked lines disagreeing by more than `lockedStartTolerance`, and (when `minLockedLinesForTrackOffset`
+    /// locked lines show a median offset beyond `trackOffsetTolerance`) globally offset-shifted lines.
+    static func preservingTrustworthyProviderTimings(
+        in lines: [LyricLine],
+        sourceLines: [LyricLine],
+        matchedLineIDs: Set<Int>,
+        lockedLineIDs: Set<Int>,
+        medianOffset: Double? = nil,
+        lockedStartTolerance: Double? = defaultLockedStartTolerance,
+        trackOffsetTolerance: Double? = defaultTrackOffsetTolerance
+    ) -> [LyricLine] {
+        guard sourceLines.contains(where: { $0.words.count > 1 }) else { return lines }
+        let sourceByID = Dictionary(uniqueKeysWithValues: sourceLines.map { ($0.id, $0) })
+        var nextNonEmptySourceTimestamp: [Double?] = Array(repeating: nil, count: lines.count)
+        var upcoming: Double?
+        for idx in lines.indices.reversed() {
+            let source = sourceByID[lines[idx].id] ?? lines[idx]
+            nextNonEmptySourceTimestamp[idx] = upcoming
+            if !isEmptyLine(source), !ForcedAlignmentText.isStructuralTag(source.text) {
+                upcoming = source.timestamp
+            }
+        }
+
+        let corruptedByID: [Int: Bool] = Dictionary(uniqueKeysWithValues: lines.indices.compactMap { idx in
+            let line = lines[idx]
+            guard let source = sourceByID[line.id], !source.words.isEmpty else { return nil }
+            return (line.id, hasCorruptedWordTiming(source, nextLineTimestamp: nextNonEmptySourceTimestamp[idx]))
+        })
+        let lockedDiffs: [Double] = lines.compactMap { line in
+            guard lockedLineIDs.contains(line.id),
+                  matchedLineIDs.contains(line.id),
+                  let source = sourceByID[line.id],
+                  !source.words.isEmpty,
+                  corruptedByID[line.id] != true
+            else { return nil }
+            return (line.words.first?.timestamp ?? line.timestamp) - (source.words.first?.timestamp ?? source.timestamp)
+        }
+        let lockedMedianOffset = LyricsForcedAligner.median(lockedDiffs)
+        let hasTrackOffset: Bool = if let trackOffsetTolerance,
+                                      lockedDiffs.count >= minLockedLinesForTrackOffset,
+                                      let lockedMedianOffset {
+            abs(lockedMedianOffset) > trackOffsetTolerance
+        } else {
+            false
+        }
+        let fallbackShift = hasTrackOffset ? (medianOffset ?? lockedMedianOffset) : nil
+
+        var nextLockedAfter: [(timestamp: Double, minGap: Double)?] = Array(repeating: nil, count: lines.count)
+        var nextLocked: (timestamp: Double, nonEmptySteps: Int)?
+        for idx in lines.indices.reversed() {
+            let line = lines[idx]
+            let isNonEmpty = !isEmptyLine(line) && !ForcedAlignmentText.isStructuralTag(line.text)
+            if let locked = nextLocked {
+                nextLockedAfter[idx] = (locked.timestamp, isNonEmpty ? Double(locked.nonEmptySteps) * 0.15 : 0)
+            }
+            if isNonEmpty {
+                if lockedLineIDs.contains(line.id) {
+                    nextLocked = (line.timestamp, 1)
+                } else if var locked = nextLocked {
+                    locked.nonEmptySteps += 1
+                    nextLocked = locked
+                }
+            }
+        }
+
+        var output: [LyricLine] = []
+        output.reserveCapacity(lines.count)
+        var keptSourceIDs = Set<Int>()
+        var prevNonEmptyTimestamp: Double?
+        var prevTimestamp: Double?
+
+        func reconcilePreviousBoundaryIfNeeded(before targetStart: Double, isNonEmpty: Bool) {
+            guard isNonEmpty,
+                  let prevNonEmpty = output.last(where: { !isEmptyLine($0) && !ForcedAlignmentText.isStructuralTag($0.text) })
+            else { return }
+            let prevEnd = max(
+                prevNonEmpty.duration.map { prevNonEmpty.timestamp + $0 } ?? prevNonEmpty.timestamp,
+                prevNonEmpty.words.last.map { $0.timestamp + ($0.duration ?? 0) } ?? prevNonEmpty.timestamp
+            )
+            // Keep existing untouched spans between kept lines unless the preceding tail actually overlaps this successor.
+            if !keptSourceIDs.contains(prevNonEmpty.id) || prevEnd > targetStart {
+                reconcilePrecedingBoundary(in: &output, before: output.count, targetStart: targetStart, ignoringStructuralTags: true)
+            }
+        }
+
+        for (idx, line) in lines.enumerated() {
+            guard let source = sourceByID[line.id], !source.words.isEmpty else {
+                var emitted = line
+                if let prevTimestamp, emitted.timestamp < prevTimestamp {
+                    emitted = shifted(emitted, to: prevTimestamp)
+                }
+                let isNonEmpty = !isEmptyLine(emitted) && !ForcedAlignmentText.isStructuralTag(emitted.text)
+                reconcilePreviousBoundaryIfNeeded(before: emitted.timestamp, isNonEmpty: isNonEmpty)
+                output.append(emitted)
+                prevTimestamp = emitted.timestamp
+                if isNonEmpty {
+                    prevNonEmptyTimestamp = emitted.timestamp
+                }
+                continue
+            }
+
+            let corrupted = corruptedByID[line.id] == true
+            let matched = matchedLineIDs.contains(line.id)
+            let lockedDisagrees: Bool = if let tolerance = lockedStartTolerance,
+                                           lockedLineIDs.contains(line.id),
+                                           matched {
+                abs((line.words.first?.timestamp ?? line.timestamp) - (source.words.first?.timestamp ?? source.timestamp)) > tolerance
+            } else {
+                false
+            }
+            let fitsAfterPrevious = (prevNonEmptyTimestamp.map { source.timestamp >= $0 + 0.15 } ?? true)
+                && (prevTimestamp.map { source.timestamp >= $0 } ?? true)
+            let fitsBeforeNextLocked = nextLockedAfter[idx].map { source.timestamp + $0.minGap < $0.timestamp } ?? true
+
+            if !corrupted, !lockedDisagrees, !(hasTrackOffset && (matched || fallbackShift != nil)), fitsAfterPrevious, fitsBeforeNextLocked {
+                let isNonEmpty = !isEmptyLine(source) && !ForcedAlignmentText.isStructuralTag(source.text)
+                reconcilePreviousBoundaryIfNeeded(before: source.timestamp, isNonEmpty: isNonEmpty)
+                output.append(source)
+                keptSourceIDs.insert(source.id)
+                prevTimestamp = source.timestamp
+                if isNonEmpty {
+                    prevNonEmptyTimestamp = source.timestamp
+                }
+            } else {
+                var candidate = line
+                if !matched, !corrupted, let fallbackShift {
+                    let target = max(0, source.timestamp + fallbackShift)
+                    candidate = shifted(source, to: target)
+                }
+                let isNonEmpty = !isEmptyLine(candidate) && !ForcedAlignmentText.isStructuralTag(candidate.text)
+                let minAllowed = max(prevTimestamp ?? 0, isNonEmpty ? (prevNonEmptyTimestamp.map { $0 + 0.15 } ?? 0) : 0)
+                let emitted = candidate.timestamp < minAllowed ? shifted(candidate, to: minAllowed) : candidate
+                reconcilePreviousBoundaryIfNeeded(before: emitted.timestamp, isNonEmpty: isNonEmpty)
+                output.append(emitted)
+                prevTimestamp = emitted.timestamp
+                if isNonEmpty {
+                    prevNonEmptyTimestamp = emitted.timestamp
+                }
+            }
+        }
+        return output
+    }
+
+    private static func shifted(_ line: LyricLine, to targetTimestamp: Double) -> LyricLine {
+        let delta = targetTimestamp - line.timestamp
+        guard abs(delta) >= 1e-6 else { return line }
+        let words = line.words.map {
+            WordTimestamp(timestamp: max(0, $0.timestamp + delta), duration: $0.duration, text: $0.text)
+        }
+        return LyricLine(id: line.id, timestamp: targetTimestamp, duration: line.duration, text: line.text, words: words)
     }
 }
