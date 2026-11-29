@@ -72,7 +72,7 @@ BarTune runs as a lightweight menu bar utility (`LSUIElement`) with a 7-pane nat
 
 | Tab | Options |
 | :--- | :--- |
-| **General** | Launch at Login, Media Sources (Browser Music and Ordinary YouTube Videos toggles, Automation permission status for Spotify, Apple Music and supported browsers; footer notes what is sent to NetEase and LRCLIB), Hover Behavior (*Cursor Spotlight* + width slider, or *Hide Entire Bar*) |
+| **General** | Launch at Login, Media Sources (Browser Music and Ordinary YouTube Videos toggles, Automation permission status for Spotify, Apple Music and supported browsers, and a **What leaves your Mac** disclosure for NetEase and LRCLIB), Hover Behavior (*Cursor Spotlight* + width slider, or *Hide Entire Bar*) |
 | **Appearance** | Live Preview, Theme (*System*, *Album Accent*, *Album Tint*; Sung Text Color presets & custom), Bar (Background Opacity, Corner Radius, Show Track Title), Text (Font, Weight, Size), Visualizer (Show & Animate, Style *Bars / Wave / Dots / Vinyl / Note*, Color, Width) |
 | **Animation** | Karaoke Sweep Highlight with Sung Text Glow, Word Pop and Typing Caret (disabled while the sweep is off), Line Transition (*Subtle*, *Slide*, *Blur Fade*, *Pop*, *Push*, *None*; Speed, Start Early), Smoothness (*Low CPU 15fps* vs *High Precision* at 30, 60 or 120 fps, capped to what the display can show) |
 | **Lyrics** | Translation & Target Language, Romanization (*Japanese / Korean / Chinese*), Timing (offset for the current track, output latency compensation), **Edit Lyric Timing…** |

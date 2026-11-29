@@ -3,6 +3,7 @@ import XCTest
 
 final class SettingsDisclosureTests: XCTestCase {
     func testBrowserMediaDisclosureIdentifiesExternalLyricsRecipientsAndFields() {
+        XCTAssertEqual(SettingsView.privacyDisclosureTitle, "What leaves your Mac")
         let disclosure = SettingsView.browserMediaDisclosure.lowercased()
         XCTAssertTrue(disclosure.contains("netease"))
         XCTAssertTrue(disclosure.contains("music.163.com"))
@@ -13,6 +14,7 @@ final class SettingsDisclosureTests: XCTestCase {
         XCTAssertTrue(disclosure.contains("album"))
         XCTAssertTrue(disclosure.contains("duration"))
         XCTAssertTrue(disclosure.contains("youtube.com/watch"))
+        XCTAssertTrue(disclosure.contains("allow javascript from apple events"))
     }
 
     func testTranslationDisclosureIdentifiesGoogleTranslateAndSentFields() {
@@ -21,5 +23,41 @@ final class SettingsDisclosureTests: XCTestCase {
         XCTAssertTrue(disclosure.contains("translate.googleapis.com"))
         XCTAssertTrue(disclosure.contains("lyric"))
         XCTAssertTrue(disclosure.contains("target language"))
+    }
+
+    func testDestructiveDialogsIdentifyWhatIsDeleted() {
+        let aligner = SettingsView.removeAlignmentModelMessage(sizeDescription: "274 MB").lowercased()
+        XCTAssertTrue(aligner.contains("permanently deletes"))
+        XCTAssertTrue(aligner.contains("alignment model"))
+        XCTAssertTrue(aligner.contains("274 mb"))
+
+        let separator = SettingsView.removeVocalSeparatorMessage.lowercased()
+        XCTAssertTrue(separator.contains("permanently deletes"))
+        XCTAssertTrue(separator.contains("vocal isolation model"))
+
+        let offline = SettingsView.clearOfflineCacheMessage(cachedSongCount: 3, syncedSongCount: 2).lowercased()
+        XCTAssertTrue(offline.contains("permanently delete"))
+        XCTAssertTrue(offline.contains("3 cached songs"))
+        XCTAssertTrue(offline.contains("2 audio-synced tracks"))
+        XCTAssertTrue(offline.contains("custom lyrics and downloaded models are kept"))
+
+        let audioSync = SettingsView.clearAudioSyncCacheMessage(syncedSongCount: 4).lowercased()
+        XCTAssertTrue(audioSync.contains("permanently delete"))
+        XCTAssertTrue(audioSync.contains("4 audio-synced tracks"))
+        XCTAssertTrue(audioSync.contains("fetched lyrics, translations, and custom lyrics are kept"))
+
+        let limit = SettingsView.lowerCacheLimitMessage(limitTitle: "250 songs", removalCount: 5).lowercased()
+        XCTAssertTrue(limit.contains("permanently delete"))
+        XCTAssertTrue(limit.contains("5 oldest cached songs"))
+        XCTAssertTrue(limit.contains("250 songs"))
+
+        let song = SettingsView.removeCachedSongMessage(title: "Midnight City", artist: "M83").lowercased()
+        XCTAssertTrue(song.contains("permanently delete"))
+        XCTAssertTrue(song.contains("cached lyrics"))
+        XCTAssertTrue(song.contains("audio sync data"))
+        XCTAssertTrue(song.contains("midnight city — m83"))
+
+        let singularSong = SettingsView.removeCachedSongMessage(title: "Solo", artist: "").lowercased()
+        XCTAssertTrue(singularSong.contains("\"solo\""))
     }
 }

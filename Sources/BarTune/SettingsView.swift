@@ -158,6 +158,8 @@ final class VocalSeparatorStatusModel: ObservableObject {
 }
 
 struct SettingsView: View {
+    static let privacyDisclosureTitle = "What leaves your Mac"
+
     static let browserMediaDisclosure =
         "Reads playback from Chrome, Arc, Brave, Edge, or Safari when Spotify and Apple Music are idle "
             + "(requires \"Allow JavaScript from Apple Events\" in your browser). Ordinary youtube.com/watch pages "
@@ -168,6 +170,39 @@ struct SettingsView: View {
     static let translationDisclosure =
         "When uncached, lyric text lines and your selected target language are sent to Google Translate "
             + "(translate.googleapis.com). Translations are cached locally for instant repeat playback."
+
+    static let removeVocalSeparatorMessage =
+        "This permanently deletes the downloaded vocal isolation model from disk."
+
+    static func removeAlignmentModelMessage(
+        sizeDescription: String = LyricsAlignerModel.downloadSizeDescription
+    ) -> String {
+        "This permanently deletes the downloaded alignment model "
+            + "(\(sizeDescription)) from disk. "
+            + "Audio sync will stop working until you download it again."
+    }
+
+    static func clearOfflineCacheMessage(cachedSongCount: Int, syncedSongCount: Int) -> String {
+        "This will permanently delete all \(cachedSongCount) cached "
+            + "\(cachedSongCount == 1 ? "song" : "songs") and \(syncedSongCount) audio-synced "
+            + "\(syncedSongCount == 1 ? "track" : "tracks") from disk. Custom lyrics and downloaded models are kept."
+    }
+
+    static func clearAudioSyncCacheMessage(syncedSongCount: Int) -> String {
+        "This will permanently delete \(syncedSongCount) audio-synced "
+            + "\(syncedSongCount == 1 ? "track" : "tracks") from disk. "
+            + "Fetched lyrics, translations, and custom lyrics are kept."
+    }
+
+    static func lowerCacheLimitMessage(limitTitle: String, removalCount: Int) -> String {
+        "Lowering the limit to \(limitTitle) will permanently delete the \(removalCount) "
+            + "oldest cached \(removalCount == 1 ? "song" : "songs") from disk."
+    }
+
+    static func removeCachedSongMessage(title: String, artist: String) -> String {
+        let label = artist.isEmpty ? title : "\(title) — \(artist)"
+        return "This will permanently delete the cached lyrics and audio sync data for \"\(label)\"."
+    }
 
     @ObservedObject var state: LyricsState
     let cacheRemover: OfflineCacheRemover
@@ -194,6 +229,8 @@ struct SettingsView: View {
     @State private var isRemovingVocalSeparator: Bool = false
     @State private var vocalSeparatorError: String?
     @State private var showRemoveVocalSeparatorConfirmation: Bool = false
+    @State private var isMediaPrivacyExpanded: Bool = false
+    @State private var isTranslationPrivacyExpanded: Bool = false
     @State private var isAudioSyncAdvancedExpanded: Bool = false
     @State private var isAboutDiagnosticsExpanded: Bool = false
     /// Held unobserved so samples re-render only `AppPerformanceContent`; averages survive tab switches.
@@ -307,8 +344,13 @@ struct SettingsView: View {
 
             Section {
                 Toggle("Browser Music (YouTube Music, Spotify Web, SoundCloud, Apple Music Web)", isOn: $state.browserMusicEnabled)
+                    .help(
+                        "Reads playback from Chrome, Arc, Brave, Edge, or Safari when Spotify and Apple Music are idle. "
+                            + "Requires \"Allow JavaScript from Apple Events\" in your browser."
+                    )
                 Toggle("Include Ordinary YouTube Videos (youtube.com/watch)", isOn: $state.browserYouTubeVideosEnabled)
                     .disabled(!state.browserMusicEnabled)
+                    .help("Includes youtube.com/watch pages, including non-music videos, when Browser Music is enabled.")
 
                 HStack {
                     Text("Automation Permissions")
@@ -328,10 +370,19 @@ struct SettingsView: View {
                         settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
                     )
                 }
+
+                DisclosureGroup(isExpanded: $isMediaPrivacyExpanded) {
+                    Text(Self.browserMediaDisclosure)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } label: {
+                    Button(Self.privacyDisclosureTitle) { isMediaPrivacyExpanded.toggle() }
+                        .buttonStyle(.plain)
+                }
             } header: {
                 Text("Media Sources")
             } footer: {
-                Text(Self.browserMediaDisclosure)
+                Text("Browser playback stays local; uncached lyrics fetch online.")
             }
 
             Section {
@@ -341,6 +392,7 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .help(HoverMode.allCases.map { "\($0.title): \($0.description)" }.joined(separator: "\n"))
 
                 if state.hoverMode == .spotlight {
                     VStack(alignment: .leading, spacing: 4) {
@@ -354,12 +406,17 @@ struct SettingsView: View {
                         Slider(value: $state.spotlightWidth, in: 36...180, step: 4)
                             .accessibilityLabel(SettingsAccessibility.spotlightWidthLabel)
                             .accessibilityValue(SettingsAccessibility.pointsValue(state.spotlightWidth))
+                            .help("Width of the clear area revealed around your cursor.")
                     }
                 }
             } header: {
                 Text("Hover Behavior")
             } footer: {
-                Text(state.hoverMode.description)
+                Text(
+                    state.hoverMode == .spotlight
+                        ? "Peeks only the menu item under your cursor."
+                        : "Fades out the bar to show app menus."
+                )
             }
         }
         .formStyle(.grouped)
@@ -378,13 +435,14 @@ struct SettingsView: View {
                 .padding(.vertical, 4)
             }
 
-            Section {
+            Section("Theme") {
                 Picker("Theme", selection: $state.themeMode) {
                     ForEach(ThemeMode.allCases) { mode in
                         Text(mode.title).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
+                .help(ThemeMode.allCases.map { "\($0.title): \($0.description)" }.joined(separator: "\n"))
 
                 if let colors = state.albumColors {
                     HStack {
@@ -419,10 +477,6 @@ struct SettingsView: View {
                         supportsOpacity: false
                     )
                 }
-            } header: {
-                Text("Theme")
-            } footer: {
-                Text(state.themeMode.description)
             }
 
             Section("Bar") {
@@ -485,6 +539,7 @@ struct SettingsView: View {
 
             Section {
                 Toggle("Show Visualizer", isOn: $state.showEqualizer)
+                    .help("Lightweight animated indicator that requires no audio recording permission.")
 
                 if state.showEqualizer {
                     Toggle("Animate Visualizer", isOn: $state.animateVisualizer)
@@ -518,7 +573,7 @@ struct SettingsView: View {
             } header: {
                 Text("Visualizer")
             } footer: {
-                Text("Lightweight animated indicator that requires no audio recording permission.")
+                Text("Needs no audio recording permission.")
             }
         }
         .formStyle(.grouped)
@@ -528,9 +583,11 @@ struct SettingsView: View {
         Form {
             Section {
                 Toggle("Karaoke Sweep Highlight", isOn: $state.karaokeAnimationEnabled)
+                    .help("Highlights lyrics smoothly as they are sung. Required for Glow, Word Pop, and Typing Caret.")
 
                 Group {
                     Toggle("Sung Text Glow", isOn: $state.karaokeGlowEnabled)
+                        .help("Adds a soft glow behind sung lyric text.")
                     Toggle("Word Pop", isOn: $state.wordPopEnabled)
                         .help("Each word lifts and brightens as the sweep reaches it (word-timed lyrics only).")
                     Toggle("Typing Caret", isOn: $state.typingCaretEnabled)
@@ -541,15 +598,16 @@ struct SettingsView: View {
             } header: {
                 Text("Karaoke Sweep")
             } footer: {
-                Text("Highlights lyrics smoothly as they are sung. Glow, Word Pop, and Typing Caret require Karaoke Sweep Highlight.")
+                Text("Highlights lyrics smoothly as they are sung.")
             }
 
-            Section {
+            Section("Line Transition") {
                 Picker("Style", selection: $state.lineTransitionStyle) {
                     ForEach(LineTransitionStyle.allCases) { style in
                         Text(style.title).tag(style)
                     }
                 }
+                .help("Controls how each lyric line enters and leaves the menu bar.")
                 if state.lineTransitionStyle != .none {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -566,10 +624,6 @@ struct SettingsView: View {
                     Toggle("Start Early", isOn: $state.lineTransitionStartsEarly)
                         .help("Show the next line one transition early, so it is in place when the singing starts.")
                 }
-            } header: {
-                Text("Line Transition")
-            } footer: {
-                Text("Controls how each lyric line enters and leaves the menu bar.")
             }
 
             Section {
@@ -578,6 +632,10 @@ struct SettingsView: View {
                     Text("High Precision").tag(false)
                 }
                 .pickerStyle(.segmented)
+                .help(
+                    "Low CPU uses a 15 fps sweep and slower line ticks while staying in sync. "
+                        + "High Precision lets you choose up to 120 fps."
+                )
 
                 if !state.lowCPUMode {
                     Picker("Sweep Frame Rate", selection: supportedSweepFrameRate) {
@@ -586,6 +644,10 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .help(
+                        "Higher frame rates sweep more smoothly but make macOS redraw the menu bar more often. "
+                            + "Rates above your display's refresh rate are hidden."
+                    )
                 }
             } header: {
                 Text("Smoothness")
@@ -606,11 +668,11 @@ struct SettingsView: View {
 
     private var smoothnessFooter: String {
         if state.lowCPUMode {
-            return "15fps karaoke sweep and a slower line-change tick for lower CPU usage while keeping lyrics in sync."
+            return "Uses 15 fps and slower ticks to save CPU."
         }
-        var text = "Higher frame rates sweep more smoothly but make macOS redraw the menu bar more often."
+        var text = "Higher frame rates look smoother but use more CPU."
         if !SweepFrameRate.fps120.isSupported(displayMaxFPS: overlayDisplayMaxFPS) {
-            text += " This display refreshes at up to \(overlayDisplayMaxFPS) Hz, so faster rates are hidden."
+            text += " Limited to \(overlayDisplayMaxFPS) Hz on this display."
         }
         return text
     }
@@ -619,6 +681,7 @@ struct SettingsView: View {
         Form {
             Section {
                 Toggle("Translate Lyrics", isOn: $state.translateLyrics)
+                    .help("Translates uncached lyric lines via Google Translate and caches results locally.")
 
                 if state.translateLyrics {
                     Picker("Target Language", selection: $state.translationLanguage) {
@@ -627,10 +690,19 @@ struct SettingsView: View {
                         }
                     }
                 }
+
+                DisclosureGroup(isExpanded: $isTranslationPrivacyExpanded) {
+                    Text(Self.translationDisclosure)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } label: {
+                    Button(Self.privacyDisclosureTitle) { isTranslationPrivacyExpanded.toggle() }
+                        .buttonStyle(.plain)
+                }
             } header: {
                 Text("Translation")
             } footer: {
-                Text(Self.translationDisclosure)
+                Text("Translates uncached lyrics online and caches them locally.")
             }
 
             Section("Romanization") {
@@ -650,6 +722,7 @@ struct SettingsView: View {
                         .labelsHidden()
                         .accessibilityLabel("\(SettingsAccessibility.timingOffsetLabel) for this track")
                         .accessibilityValue(SettingsAccessibility.timingOffsetValue(state.offsetSeconds))
+                        .help("Shifts lyric timing for this track and saves automatically.")
                     Button("Reset") {
                         state.offsetSeconds = 0.0
                     }
@@ -659,6 +732,10 @@ struct SettingsView: View {
 
                 HStack {
                     Toggle("Compensate Output Latency", isOn: $state.compensateOutputLatency)
+                        .help(
+                            "Delays the karaoke display by the latency macOS reports for outputs like "
+                                + "Bluetooth or AirPlay, without changing saved lyric timestamps."
+                        )
                     Spacer()
                     Text("\(Int((state.outputLatencySeconds * 1000).rounded())) ms")
                         .monospacedDigit()
@@ -667,11 +744,7 @@ struct SettingsView: View {
             } header: {
                 Text("Timing")
             } footer: {
-                Text(
-                    "Timing offsets are saved automatically for this track. Compensate Output Latency delays the "
-                        + "karaoke display by the latency macOS reports for audio outputs like Bluetooth or AirPlay, "
-                        + "without changing saved lyric timestamps."
-                )
+                Text("Offsets save per track; latency compensation shifts display only.")
             }
 
             Section {
@@ -681,11 +754,12 @@ struct SettingsView: View {
                     Button("Edit Lyric Timing…") {
                         onOpenLyricTimingEditor()
                     }
+                    .help("Tap-to-time lines and words by hand and save a custom version for any song.")
                 }
             } header: {
                 Text("Custom Timing")
             } footer: {
-                Text("Tap-to-time lines and words by hand and save a custom version for any song.")
+                Text("Time lines and words manually for any song.")
             }
         }
         .formStyle(.grouped)
@@ -721,6 +795,10 @@ struct SettingsView: View {
         return Form {
             Section {
                 Toggle("Sync lyrics to the song's audio", isOn: audioSyncEnabledBinding)
+                    .help(
+                        "Listens to playback audio to keep lyrics locked in time with the song. "
+                            + "Requires audio capture permission and the Alignment Model below."
+                    )
 
                 HStack(spacing: 8) {
                     Text(audioPermission.title)
@@ -767,29 +845,29 @@ struct SettingsView: View {
                             state.onResyncCurrentTrack?()
                         }
                         .disabled(!state.hasLyrics || !state.audioSyncStatus.allowsResync)
+                        .help("Clears cached audio sync for this track and re-aligns it.")
                     }
                 }
             } header: {
                 Text("Audio Sync")
             } footer: {
-                Text(
-                    "Listens to playback audio to keep lyrics locked in time with the song. "
-                        + "Requires audio capture permission and the Alignment Model below."
-                )
+                Text("Aligns lyrics to playback audio using the model below.")
             }
 
             if state.audioSyncEngine != .off {
                 Section {
                     Toggle("Per-syllable highlighting", isOn: $state.syllableTiming)
+                        .help(
+                            "Sweeps each syllable on its own note instead of whole words (Korean, Chinese, and "
+                                + "Latin-script lyrics; Japanese stays word by word). "
+                                + "Applies to songs synced from now on; re-sync a song to update it."
+                        )
                     Toggle("Show Sync Badge in Lyrics Bar", isOn: $state.showSyncBadge)
+                        .help("Shows a sync indicator badge in the menu bar when audio sync is active.")
                 } header: {
                     Text("Display & Highlighting")
                 } footer: {
-                    Text(
-                        "Sweeps each syllable on its own note instead of whole words (Korean, Chinese and "
-                            + "Latin-script lyrics; Japanese stays word by word). "
-                            + "Applies to songs synced from now on; re-sync a song to update it."
-                    )
+                    Text("Sweeps syllables individually; re-sync a song to update it.")
                 }
             }
 
@@ -799,10 +877,7 @@ struct SettingsView: View {
             } header: {
                 Text("Models")
             } footer: {
-                Text(
-                    "The alignment model is required for audio sync. Vocal isolation is optional (macOS 14 or later); "
-                        + "download the vocal isolation model first to choose Automatic or On for Isolate Vocals."
-                )
+                Text("Alignment model is required; vocal isolation is optional.")
             }
 
             Section {
@@ -848,6 +923,7 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(lyricsAlignerInstalled ? Color.secondary : Color.orange)
         }
+        .help("Required on-device Core ML model for audio sync.")
 
         if lyricsAlignerInstalled {
             Button("Remove Model", role: .destructive) {
@@ -861,11 +937,7 @@ struct SettingsView: View {
                     removeLyricsAligner()
                 }
             } message: {
-                Text(
-                    "This permanently deletes the downloaded alignment model "
-                        + "(\(LyricsAlignerModel.downloadSizeDescription)) from disk. "
-                        + "Audio sync will stop working until you download it again."
-                )
+                Text(Self.removeAlignmentModelMessage())
             }
         } else {
             HStack {
@@ -905,8 +977,12 @@ struct SettingsView: View {
             state.vocalIsolationMode == .off
                 && !SettingsControlsPolicy.canSelectVocalIsolationMode(.on, vocalModelInstalled: installed, isBusy: isBusy)
         )
+        .help(
+            "Off aligns against the full mix. Automatic separates lead vocals on tracks that lock poorly. "
+                + "On always separates vocals first. Requires the optional model on macOS 14 or later."
+        )
 
-        Text(vocalIsolationDescription(installed: installed))
+        Text(vocalIsolationDescription)
             .font(.caption)
             .foregroundStyle(.secondary)
 
@@ -917,6 +993,7 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(installed ? Color.secondary : Color.orange)
         }
+        .help("Optional model for macOS 14 or later. Download it first to choose Automatic or On for Isolate Vocals.")
 
         if vocalSeparatorStatus.status != .missing {
             Button("Remove Model", role: .destructive) {
@@ -930,7 +1007,7 @@ struct SettingsView: View {
                     removeVocalSeparator()
                 }
             } message: {
-                Text("This permanently deletes the downloaded vocal isolation model from disk.")
+                Text(Self.removeVocalSeparatorMessage)
             }
         }
         if !installed {
@@ -997,6 +1074,10 @@ struct SettingsView: View {
                         Text(option.title).tag(option)
                     }
                 }
+                .help(
+                    "Fetched lyrics are stored locally so repeat plays load instantly and work offline. "
+                        + "When a limit is set, oldest entries are pruned automatically once reached."
+                )
                 .onChange(of: state.lyricsCacheLimit) { _ in
                     refreshCacheStats()
                 }
@@ -1030,6 +1111,10 @@ struct SettingsView: View {
                     }
                     .disabled(syncedSongCount == 0)
                     .accessibilityLabel("Clear Audio Sync Cache")
+                    .help(
+                        "Deletes cached audio-synced timings from disk. "
+                            + "Fetched lyrics, translations, and custom lyrics are kept."
+                    )
 
                     Spacer()
 
@@ -1041,11 +1126,15 @@ struct SettingsView: View {
                     }
                     .disabled(cachedSongCount == 0 && syncedSongCount == 0)
                     .accessibilityLabel("Clear Offline Cache")
+                    .help(
+                        "Deletes all cached lyrics and audio sync data from disk. "
+                            + "Custom lyrics and downloaded models are kept."
+                    )
                 }
             } header: {
                 Text("Clear Cached Data")
             } footer: {
-                Text("Clearing cached data deletes files from disk. Custom lyrics and downloaded models are kept.")
+                Text("Deletes cached files from disk; keeps custom lyrics and models.")
             }
 
             Section("Cached Songs (\(filteredCachedSongs.count))") {
@@ -1140,11 +1229,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(
-                "This will permanently delete all \(cachedSongCount) cached "
-                    + "\(cachedSongCount == 1 ? "song" : "songs") and \(syncedSongCount) audio-synced "
-                    + "\(syncedSongCount == 1 ? "track" : "tracks") from disk. Custom lyrics and downloaded models are kept."
-            )
+            Text(Self.clearOfflineCacheMessage(cachedSongCount: cachedSongCount, syncedSongCount: syncedSongCount))
         }
         .alert("Clear Audio Sync Cache?", isPresented: $showClearAudioSyncConfirmation) {
             Button("Clear Audio Sync Cache", role: .destructive) {
@@ -1157,11 +1242,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(
-                "This will permanently delete \(syncedSongCount) audio-synced "
-                    + "\(syncedSongCount == 1 ? "track" : "tracks") from disk. "
-                    + "Fetched lyrics, translations, and custom lyrics are kept."
-            )
+            Text(Self.clearAudioSyncCacheMessage(syncedSongCount: syncedSongCount))
         }
         .alert(
             "Lower Cache Limit?",
@@ -1181,10 +1262,7 @@ struct SettingsView: View {
                 state.cancelCacheLimitChange()
             }
         } message: { change in
-            Text(
-                "Lowering the limit to \(change.limit.title) will permanently delete the \(change.removalCount) "
-                    + "oldest cached \(change.removalCount == 1 ? "song" : "songs") from disk."
-            )
+            Text(Self.lowerCacheLimitMessage(limitTitle: change.limit.title, removalCount: change.removalCount))
         }
         .alert(
             "Remove Cached Song?",
@@ -1202,8 +1280,7 @@ struct SettingsView: View {
                 songPendingDeletion = nil
             }
         } message: { song in
-            let label = song.artist.isEmpty ? song.title : "\(song.title) — \(song.artist)"
-            Text("This will permanently delete the cached lyrics and audio sync data for \"\(label)\".")
+            Text(Self.removeCachedSongMessage(title: song.title, artist: song.artist))
         }
     }
 
@@ -1446,10 +1523,9 @@ struct SettingsView: View {
 
     private var cacheFooterText: String {
         if state.lyricsCacheLimit == .unlimited {
-            return "Fetched lyrics are stored locally with no limit so repeat plays load instantly and work offline."
+            return "Lyrics cache locally with no limit for offline play."
         }
-        return "Fetched lyrics are stored locally so repeat plays load instantly and work offline. "
-            + "Oldest entries are pruned automatically once the \(state.lyricsCacheLimit.title) limit is reached."
+        return "Caches locally; prunes oldest past \(state.lyricsCacheLimit.title)."
     }
 
     private var formattedCacheSize: String {
@@ -1520,20 +1596,14 @@ struct SettingsView: View {
         }
     }
 
-    private func vocalIsolationDescription(installed: Bool) -> String {
+    private var vocalIsolationDescription: String {
         switch state.vocalIsolationMode {
         case .off:
             return "Aligns against the full audio mix."
         case .automatic:
-            if installed {
-                return "Separates lead vocals automatically for tracks that lock poorly."
-            }
-            return "Separates lead vocals automatically for tracks that lock poorly once the model below is installed (macOS 14 or later)."
+            return "Isolates vocals only for tracks that lock poorly."
         case .on:
-            if installed {
-                return "Always separates lead vocals from instruments before alignment."
-            }
-            return "Separates lead vocals from instruments before alignment once the model below is installed (macOS 14 or later)."
+            return "Always isolates vocals before alignment."
         }
     }
 
