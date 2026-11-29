@@ -952,4 +952,21 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertNil(view.accessibilityValue())
         XCTAssertNil(view.accessibilityChildren())
     }
+
+    func testElapsedTimeFormatterFormatsSecondsAndClampsNegative() {
+        XCTAssertEqual(ElapsedTimeFormatter.format(0), "0:00")
+        XCTAssertEqual(ElapsedTimeFormatter.format(0.9), "0:00")
+        XCTAssertEqual(ElapsedTimeFormatter.format(59), "0:59")
+        XCTAssertEqual(ElapsedTimeFormatter.format(60), "1:00")
+        XCTAssertEqual(ElapsedTimeFormatter.format(83), "1:23")
+        XCTAssertEqual(ElapsedTimeFormatter.format(3599), "59:59")
+        XCTAssertEqual(ElapsedTimeFormatter.format(3600), "1:00:00")
+        XCTAssertEqual(ElapsedTimeFormatter.format(3661), "1:01:01")
+        XCTAssertEqual(ElapsedTimeFormatter.format(7325), "2:02:05")
+        XCTAssertEqual(ElapsedTimeFormatter.format(-1), "0:00")
+        XCTAssertEqual(ElapsedTimeFormatter.format(-120), "0:00")
+        XCTAssertEqual(ElapsedTimeFormatter.format(.nan), "0:00")
+        XCTAssertEqual(ElapsedTimeFormatter.format(.infinity), "0:00")
+        XCTAssertEqual(ElapsedTimeFormatter.format(-.infinity), "0:00")
+    }
 }

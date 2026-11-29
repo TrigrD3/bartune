@@ -415,6 +415,7 @@ final class LyricsState: ObservableObject {
         static let karaokeGlowEnabled = "bartune.karaokeGlowEnabled"
         static let barCornerRadius = "bartune.barCornerRadius"
         static let showTrackTitle = "bartune.showTrackTitle"
+        static let showElapsedTime = "bartune.showElapsedTime"
     }
 
     private static let maxStoredOffsets = 500
@@ -723,6 +724,10 @@ final class LyricsState: ObservableObject {
         didSet { userDefaults.set(showTrackTitle, forKey: Keys.showTrackTitle) }
     }
 
+    @Published var showElapsedTime: Bool {
+        didSet { userDefaults.set(showElapsedTime, forKey: Keys.showElapsedTime) }
+    }
+
     @Published var lyricsCacheLimit: LyricsCacheLimit {
         didSet { userDefaults.set(lyricsCacheLimit.rawValue, forKey: LyricsDiskCache.limitDefaultsKey) }
     }
@@ -939,6 +944,7 @@ final class LyricsState: ObservableObject {
         self.karaokeGlowEnabled = ud.object(forKey: Keys.karaokeGlowEnabled) as? Bool ?? false
         self.barCornerRadius = ud.object(forKey: Keys.barCornerRadius) as? Double ?? 6.0
         self.showTrackTitle = ud.object(forKey: Keys.showTrackTitle) as? Bool ?? true
+        self.showElapsedTime = ud.object(forKey: Keys.showElapsedTime) as? Bool ?? true
         let storedLimit = LyricsDiskCache.configuredMaxEntries(from: ud)
         self.lyricsCacheLimit = LyricsCacheLimit(rawValue: storedLimit) ?? .songs1000
         self.trackOffsets = ud.dictionary(forKey: Keys.trackOffsets) as? [String: Double] ?? [:]

@@ -424,6 +424,7 @@ final class LyricsStateTests: XCTestCase {
             "bartune.karaokeGlowEnabled",
             "bartune.barCornerRadius",
             "bartune.showTrackTitle",
+            "bartune.showElapsedTime",
         ]
         let sentinel = "__bartune_test_sentinel__"
         var originalStandard: [String: Any] = [:]
@@ -479,6 +480,7 @@ final class LyricsStateTests: XCTestCase {
         state.karaokeGlowEnabled = true
         state.barCornerRadius = 11.0
         state.showTrackTitle = false
+        state.showElapsedTime = false
 
         for key in trackedKeys {
             XCTAssertEqual(
@@ -518,6 +520,7 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertTrue(reloaded.karaokeGlowEnabled)
         XCTAssertEqual(reloaded.barCornerRadius, 11.0, accuracy: 0.01)
         XCTAssertFalse(reloaded.showTrackTitle)
+        XCTAssertFalse(reloaded.showElapsedTime)
     }
 
     func testVocalIsolationModePersistsNonDefaultValuesAndMigratesLegacyBool() throws {
