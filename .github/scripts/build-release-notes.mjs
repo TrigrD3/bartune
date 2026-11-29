@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Builds human-readable GitHub Release notes for a BarTune stable release by combining
- * each merged PR's plain-language `## Summary` (falling back to `## What changed and why`
- * or the commit body) with an Install/Upgrade guide, the full list of merged PRs, and the
+ * each merged PR's `## Release note` or plain-language `## Summary` (falling back to
+ * `## What changed and why` or the commit body) with an Install/Upgrade guide, the full list of merged PRs, and the
  * compare link from the previous stable `v*` tag.
  */
 import { execFileSync } from 'node:child_process';
@@ -54,6 +54,16 @@ export function extractMarkdownSection(body, heading) {
  * Extracts a concise, user-facing description from a PR body or commit body.
  */
 export function extractReleaseSummary({ body, commitBody } = {}) {
+  // An explicit release note wins: maintainers edit it on a merged PR when a later PR made the Summary stale.
+  const fromReleaseNote = extractMarkdownSection(body, 'Release note');
+  if (fromReleaseNote) {
+    return fromReleaseNote
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join(' ');
+  }
+
   const fromSummary = extractMarkdownSection(body, 'Summary');
   if (fromSummary) return collapseParagraphs(fromSummary);
 
@@ -120,6 +130,24 @@ export function isVersionBumpEntry(title) {
 
 export function isIgnoredForRelease(labels = []) {
   return labels.some((label) => String(label).toLowerCase() === 'ignore-for-release');
+}
+
+const STALE_CHECK_IGNORED_RE = /(^|\/)Tests\/|\.md$/;
+const STALE_SURVIVAL_RATIO = 0.5;
+
+/**
+ * Lists PR entries most of whose added source lines (tests and Markdown ignored) no longer exist
+ * at the release ref: a later PR in the same release rewrote them, so the note may be stale.
+ */
+export function findPossiblyStaleNotes(entries) {
+  return entries
+    .filter((entry) => entry.number && !isIgnoredForRelease(entry.labels) && !isVersionBumpEntry(entry.title))
+    .filter((entry) => entry.addedLines > 0 && entry.survivingLines / entry.addedLines < STALE_SURVIVAL_RATIO)
+    .map(({ number, addedLines, survivingLines }) => ({ number, addedLines, survivingLines }));
+}
+
+export function formatStaleNoteWarning({ number, addedLines, survivingLines }) {
+  return `::warning title=Release note may be stale::Only ${survivingLines} of the ${addedLines} source lines #${number} added survive in this release, so a later PR rewrote it. Check its note, and add a "## Release note" section to #${number} to correct it.`;
 }
 
 /**
@@ -213,6 +241,50 @@ export function findPreviousStableTag(currentTag, currentRef = 'HEAD') {
   return tags[0] || '';
 }
 
+/** Source lines a commit added, per file (tests, Markdown and binary files ignored). */
+function listAddedSourceLines(sha) {
+  const added = new Map();
+  for (const line of git(['show', '--numstat', '--format=', sha]).split('\n')) {
+    const [count, , file] = line.split('\t');
+    if (!file || count === '-' || STALE_CHECK_IGNORED_RE.test(file)) continue;
+    added.set(file, (added.get(file) || 0) + Number(count));
+  }
+  return added;
+}
+
+/** Sets each entry's addedLines and survivingLines (its added lines git blame still attributes to it at currentRef). */
+function measureLineSurvival(entries, currentRef) {
+  const entryBySha = new Map();
+  const files = new Set();
+  for (const entry of entries) {
+    entry.addedLines = 0;
+    entry.survivingLines = 0;
+    for (const commit of entry.commits) {
+      entryBySha.set(commit.sha, entry);
+      for (const [file, count] of commit.added) {
+        entry.addedLines += count;
+        files.add(file);
+      }
+    }
+  }
+  for (const file of files) {
+    let blame;
+    try {
+      blame = execFileSync('git', ['blame', '--line-porcelain', currentRef, '--', file], {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      continue; // Deleted by currentRef: none of its lines survive.
+    }
+    for (const match of blame.matchAll(/^([0-9a-f]{40}) \d+ \d+/gm)) {
+      const entry = entryBySha.get(match[1]);
+      if (entry) entry.survivingLines += 1;
+    }
+  }
+}
+
 function listCommitsSince(previousTag, currentRef) {
   const range = previousTag ? `${previousTag}..${currentRef}` : currentRef;
   const format = '%H%x1f%s%x1f%b%x1e';
@@ -248,16 +320,20 @@ async function fetchAssociatedPRs(repo, sha, token) {
 
 async function collectReleaseEntries({ repo, previousTag, currentRef, token }) {
   const commits = listCommitsSince(previousTag, currentRef);
-  const seenPRs = new Set();
+  const entriesByPR = new Map();
   const entries = [];
 
   for (const commit of commits) {
+    const commitStats = { sha: commit.sha, added: listAddedSourceLines(commit.sha) };
     const prs = await fetchAssociatedPRs(repo, commit.sha, token);
     const mergedPR = prs.find((pr) => pr && pr.merged_at);
     if (mergedPR) {
-      if (seenPRs.has(mergedPR.number)) continue;
-      seenPRs.add(mergedPR.number);
-      entries.push({
+      const existing = entriesByPR.get(mergedPR.number);
+      if (existing) {
+        existing.commits.push(commitStats);
+        continue;
+      }
+      const entry = {
         number: mergedPR.number,
         title: mergedPR.title,
         body: mergedPR.body || '',
@@ -265,7 +341,10 @@ async function collectReleaseEntries({ repo, previousTag, currentRef, token }) {
         labels: Array.isArray(mergedPR.labels) ? mergedPR.labels.map((l) => l.name).filter(Boolean) : [],
         sha: commit.sha,
         commitBody: commit.commitBody,
-      });
+        commits: [commitStats],
+      };
+      entriesByPR.set(mergedPR.number, entry);
+      entries.push(entry);
     } else {
       entries.push({
         number: null,
@@ -275,9 +354,11 @@ async function collectReleaseEntries({ repo, previousTag, currentRef, token }) {
         labels: [],
         sha: commit.sha,
         commitBody: commit.commitBody,
+        commits: [commitStats],
       });
     }
   }
+  measureLineSurvival(entries, currentRef);
   return entries;
 }
 
@@ -305,6 +386,10 @@ async function main() {
 
   const entries = await collectReleaseEntries({ repo, previousTag, currentRef, token });
   const markdown = renderReleaseNotes({ version, tag, previousTag, repo, entries });
+
+  // Workflow commands go to stdout, unless stdout carries the notes themselves.
+  const warn = outputPath ? console.log : console.error;
+  for (const stale of findPossiblyStaleNotes(entries)) warn(formatStaleNoteWarning(stale));
 
   if (outputPath) {
     fs.writeFileSync(outputPath, markdown, 'utf8');

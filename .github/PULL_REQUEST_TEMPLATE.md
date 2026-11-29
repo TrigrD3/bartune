@@ -1,6 +1,7 @@
 ## Summary
 
-<!-- Plain-language overview for reviewers and release notes: what does this PR do for users or maintainers? -->
+<!-- Plain-language overview for reviewers and release notes: what does this PR do for users or maintainers?
+An optional "## Release note" section, if added, replaces this in the release notes. -->
 
 ## What changed and why
 
