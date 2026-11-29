@@ -11,6 +11,115 @@ final class LyricsStateTests: XCTestCase {
         return (LyricsState(userDefaults: ud), ud, suiteName)
     }
 
+    func testResyncAudioMenuItemFollowsResyncAvailabilityAndTriggersResync() throws {
+        let (state, ud, suiteName) = try makeIsolatedState()
+        defer { ud.removePersistentDomain(forName: suiteName) }
+        let appDelegate = AppDelegate(state: state)
+        let action = NSSelectorFromString("resyncAudio")
+        let item = NSMenuItem(title: "Re-sync Audio", action: action, keyEquivalent: "")
+        item.target = appDelegate
+
+        state.audioSyncEngine = .lyricsAlignment
+        state.setTrack(nil, lyrics: [])
+        state.audioSyncStatus = .idle
+        XCTAssertFalse(appDelegate.validateMenuItem(item), "No lyrics: nothing to re-sync")
+
+        // No fetched lyrics, only lines restored from saved audio sync: re-sync has nothing to align.
+        let cachedOnlyTrack = TrackInfo(id: "cached-only", title: "Cached", artist: "Only", album: "", duration: 200, artworkURL: nil)
+        state.setTrack(cachedOnlyTrack, lyrics: [])
+        state.applyAudioSyncedLines([LyricLine(id: 0, timestamp: 1, text: "Restored line")])
+        state.audioSyncStatus = .cached(.lyricsAlignment)
+        XCTAssertTrue(state.hasLyrics)
+        XCTAssertFalse(appDelegate.validateMenuItem(item), "Saved sync without fetched lyrics cannot be re-synced")
+
+        state.setTrack(nil, lyrics: [LyricLine(id: 0, timestamp: 1, text: "Fetched line")])
+        XCTAssertTrue(appDelegate.validateMenuItem(item))
+
+        state.audioSyncEngine = .off
+        XCTAssertFalse(appDelegate.validateMenuItem(item), "Audio sync is turned off")
+        state.audioSyncEngine = .lyricsAlignment
+
+        state.audioSyncStatus = .offForTrack(.custom)
+        XCTAssertFalse(appDelegate.validateMenuItem(item), "Audio sync is off for this song")
+
+        var resyncCount = 0
+        state.onResyncCurrentTrack = { resyncCount += 1 }
+        var confirmMessages: [String] = []
+        appDelegate.confirmResyncAudio = { message in
+            confirmMessages.append(message)
+            return true
+        }
+        appDelegate.perform(action)
+        XCTAssertTrue(confirmMessages.isEmpty, "No current track: confirmation should not run")
+        XCTAssertEqual(resyncCount, 0)
+
+        let firstTrack = TrackInfo(
+            id: "track-1",
+            title: "Midnight City",
+            artist: "M83",
+            album: "Hurry Up, We're Dreaming",
+            duration: 243,
+            artworkURL: nil
+        )
+        let firstLyrics = [LyricLine(id: 0, timestamp: 1, text: "Waiting in a car")]
+        state.setTrack(firstTrack, lyrics: firstLyrics)
+
+        appDelegate.confirmResyncAudio = { message in
+            confirmMessages.append(message)
+            return false
+        }
+        appDelegate.perform(action)
+        XCTAssertEqual(resyncCount, 0, "Cancelling the confirmation keeps the saved sync")
+        XCTAssertEqual(confirmMessages.count, 1)
+        XCTAssertTrue(confirmMessages[0].contains("Midnight City – M83"))
+
+        appDelegate.confirmResyncAudio = { message in
+            confirmMessages.append(message)
+            return true
+        }
+        appDelegate.perform(action)
+        XCTAssertEqual(resyncCount, 1)
+        XCTAssertEqual(confirmMessages.count, 2)
+        XCTAssertTrue(confirmMessages[1].contains("Midnight City – M83"))
+
+        let otherTrack = TrackInfo(
+            id: "track-2",
+            title: "Outro",
+            artist: "M83",
+            album: "Hurry Up, We're Dreaming",
+            duration: 247,
+            artworkURL: nil
+        )
+        let otherLyrics = [LyricLine(id: 0, timestamp: 2, text: "I'm the king of my own land")]
+        appDelegate.confirmResyncAudio = { message in
+            confirmMessages.append(message)
+            state.setTrack(otherTrack, lyrics: otherLyrics)
+            return true
+        }
+        appDelegate.perform(action)
+        XCTAssertEqual(resyncCount, 1, "Track changed before confirmation returned: must not re-sync the new song")
+        XCTAssertEqual(confirmMessages.count, 3)
+        XCTAssertTrue(confirmMessages[2].contains("Midnight City – M83"))
+
+        SettingsView.resyncAudioIfTrackMatches(pendingTrackId: otherTrack.id, in: state)
+        XCTAssertEqual(resyncCount, 2, "Matching pending track id should re-sync")
+
+        SettingsView.resyncAudioIfTrackMatches(pendingTrackId: firstTrack.id, in: state)
+        XCTAssertEqual(resyncCount, 2, "Mismatched pending track id should not re-sync")
+
+        let namedMessage = SettingsView.resyncAudioConfirmationMessage(title: "Midnight City", artist: "M83")
+        XCTAssertEqual(
+            namedMessage,
+            "This deletes the saved audio sync for \"Midnight City – M83\" and aligns it again as it plays. Fetched and custom lyrics are kept."
+        )
+
+        let soloMessage = SettingsView.resyncAudioConfirmationMessage(title: "Solo", artist: "")
+        XCTAssertEqual(
+            soloMessage,
+            "This deletes the saved audio sync for \"Solo\" and aligns it again as it plays. Fetched and custom lyrics are kept."
+        )
+    }
+
     func testOutputLatencyDelaysDisplayWithoutChangingTrackPosition() throws {
         let (state, ud, suiteName) = try makeIsolatedState()
         defer { ud.removePersistentDomain(forName: suiteName) }

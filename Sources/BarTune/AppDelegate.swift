@@ -3,7 +3,7 @@ import Combine
 import os
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Interpolated track clock vs player position on every poll; `scripts/playback-clock-report.py` summarizes it.
     private static let clockLogger = Logger(subsystem: "com.arya.BarTune", category: "playback-clock")
     private let state: LyricsState
@@ -308,6 +308,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let resetItem = NSMenuItem(title: "Reset Offset", action: #selector(resetOffset), keyEquivalent: "")
         resetItem.target = self
         menu.addItem(resetItem)
+
+        let resyncItem = NSMenuItem(title: "Re-sync Audio…", action: #selector(resyncAudio), keyEquivalent: "")
+        resyncItem.target = self
+        resyncItem.toolTip = "Clears cached audio sync for this track and re-aligns it."
+        menu.addItem(resyncItem)
 
         let editTimingItem = NSMenuItem(title: "Edit Lyric Timing…", action: #selector(openLyricTimingEditor), keyEquivalent: "")
         editTimingItem.target = self
@@ -675,6 +680,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func resetOffset() {
         state.offsetSeconds = 0.0
+    }
+
+    /// Asks before discarding the pending track's saved audio sync; tests replace it.
+    var confirmResyncAudio: (String) -> Bool = { message in
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Re-sync Audio?"
+        alert.informativeText = message
+        alert.addButton(withTitle: "Re-sync")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    @objc private func resyncAudio() {
+        guard let pendingTrack = state.currentTrack else { return }
+        let message = SettingsView.resyncAudioConfirmationMessage(
+            title: pendingTrack.title,
+            artist: pendingTrack.artist
+        )
+        guard confirmResyncAudio(message) else { return }
+        SettingsView.resyncAudioIfTrackMatches(pendingTrackId: pendingTrack.id, in: state)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(resyncAudio) {
+            return state.canResyncCurrentTrack
+        }
+        return true
     }
 
     @objc private func openLyricTimingEditor() {
