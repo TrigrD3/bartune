@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem('color-scheme');
+      if (saved === 'light' || saved === 'dark') {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch {}
+  </script>
+  <title>BarTune | Live Karaoke Lyrics in Your macOS Menu Bar</title>
+  <meta name="description" content="BarTune renders real-time karaoke lyrics in the unused macOS menu bar space left of the MacBook notch. Supports Spotify, Apple Music, YouTube Music, offline romanization, and on-device audio alignment.">
+  <link rel="canonical" href="https://trigrd3.github.io/bartune/">
+  <link rel="icon" type="image/png" href="logo.png">
+
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://trigrd3.github.io/bartune/">
+  <meta property="og:title" content="BarTune | Live Karaoke Lyrics in Your macOS Menu Bar">
+  <meta property="og:description" content="Real-time karaoke lyrics tucked cleanly to the left of your MacBook notch. Built natively in Swift for macOS 13+.">
+  <meta property="og:image" content="https://trigrd3.github.io/bartune/logo.png">
+
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="BarTune | Live Karaoke Lyrics in Your macOS Menu Bar">
+  <meta name="twitter:description" content="Real-time karaoke lyrics tucked cleanly to the left of your MacBook notch. Built natively in Swift for macOS 13+.">
+  <meta name="twitter:image" content="https://trigrd3.github.io/bartune/logo.png">
+
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "BarTune",
+      "operatingSystem": "macOS 13.0+",
+      "applicationCategory": "UtilitiesApplication",
+      "softwareVersion": "0.10.0",
+      "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+      "description": "Native Swift macOS menu-bar utility that displays synchronized karaoke lyrics to the left of the MacBook notch for Spotify, Apple Music, and web players.",
+      "url": "https://trigrd3.github.io/bartune/",
+      "downloadUrl": "https://github.com/TrigrD3/bartune/releases/latest",
+      "codeRepository": "https://github.com/TrigrD3/bartune",
+      "author": {
+        "@type": "Person",
+        "name": "Muhammad Jatmika Aryaputra",
+        "alternateName": "TrigrD3",
+        "url": "https://github.com/TrigrD3"
+      }
+    }
+  </script>
+
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand" id="top">
+        <img src="logo.png" alt="" width="36" height="36" class="brand-icon">
+        <span class="brand-name">BarTune</span>
+      </a>
+
+      <div class="header-actions">
+        <nav aria-label="Primary" class="primary-nav" id="primary-nav">
+          <ul>
+            <li><a href="#preview">Preview</a></li>
+            <li><a href="#capabilities">Capabilities</a></li>
+            <li><a href="#install">Install</a></li>
+            <li><a href="#permissions">Permissions</a></li>
+            <li><a href="https://github.com/TrigrD3/bartune" rel="noopener">GitHub</a></li>
+          </ul>
+        </nav>
+
+        <button type="button" class="theme-toggle" id="theme-toggle">
+          <span class="theme-option theme-option-light">
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <span class="visually-hidden">Switch to light theme</span>
+          </span>
+          <span class="theme-option theme-option-dark">
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+            </svg>
+            <span class="visually-hidden">Switch to dark theme</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="menu-toggle"
+          id="menu-toggle"
+          aria-expanded="false"
+          aria-controls="mobile-nav"
+        >
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <nav aria-label="Mobile" class="mobile-nav" id="mobile-nav" hidden>
+      <ul>
+        <li><a href="#preview">Preview</a></li>
+        <li><a href="#capabilities">Capabilities</a></li>
+        <li><a href="#install">Install</a></li>
+        <li><a href="#permissions">Permissions</a></li>
+        <li><a href="https://github.com/TrigrD3/bartune" rel="noopener">GitHub</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1 id="main-content" tabindex="-1">Karaoke lyrics tucked beside your MacBook notch.</h1>
+          <p class="hero-lead">
+            BarTune lives inside the unused menu bar space to the left of the notch (<code>NSScreen.auxiliaryTopLeftArea</code>). It sweeps word-level lyrics in sync with your music without floating over your editor, browser, or terminal.
+          </p>
+          <div class="hero-cta">
+            <a href="#install" class="btn btn-primary">Install via Homebrew</a>
+            <a href="https://github.com/TrigrD3/bartune/releases/latest" class="btn btn-secondary" rel="noopener">Download Latest DMG</a>
+          </div>
+          <p class="hero-meta">
+            Release v0.10.0 &middot; Native Swift 5.9+ &middot; macOS 13.0+ &middot; GPLv3 &middot; Zero accounts or API keys
+          </p>
+        </div>
+
+        <figure class="notch-stage" id="preview">
+          <div class="mac-bezel">
+            <div class="bezel-bar" aria-hidden="true">
+              <span class="bezel-lyric">
+                <span class="bezel-bars"><i></i><i></i><i></i></span>
+                <span class="bezel-sung">Live lyrics stay left of the notch</span>
+              </span>
+              <span class="bezel-notch"></span>
+              <span class="bezel-status">BarTune</span>
+            </div>
+            <video
+              controls
+              playsinline
+              preload="metadata"
+              width="1920"
+              height="1080"
+              aria-label="BarTune 1080p 60fps demo video showing real-time karaoke lyrics beside the MacBook notch"
+            >
+              <source src="preview.mp4" type="video/mp4">
+              Your browser cannot play HTML5 video. Watch <a href="preview.mp4">preview.mp4</a> directly.
+            </video>
+          </div>
+          <figcaption>
+            Real-time capture of BarTune running on macOS. Also available as a direct <a href="preview.mp4">1080p MP4 download</a> or <a href="preview.gif">GIF preview</a>.
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="capabilities" id="capabilities">
+      <div class="container cap-layout">
+        <div class="cap-intro">
+          <h2>Built for the menu bar, not over your windows.</h2>
+          <p>
+            Desktop lyric overlays usually block app chrome or demand a floating panel. BarTune stays strictly inside the top-left menu bar area and steps aside when your cursor approaches app menus.
+          </p>
+          <dl class="spec-list">
+            <div class="spec-row">
+              <dt>Desktop players</dt>
+              <dd>Spotify, Apple Music</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Web players</dt>
+              <dd>YouTube Music, Spotify Web, SoundCloud, Apple Music Web, and opt-in YouTube</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Supported browsers</dt>
+              <dd>Chrome, Arc, Brave, Edge, Safari</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Lyric sources</dt>
+              <dd>NetEase YRC word sync, LRCLIB fallback, and Custom per-track timings</dd>
+            </div>
+          </dl>
+        </div>
+
+        <ol class="cap-list">
+          <li class="cap-item">
+            <span class="cap-index" aria-hidden="true">01</span>
+            <div>
+              <h3>Menu bar geometry and hover reveal</h3>
+              <p>
+                Renders inside <code>NSScreen.auxiliaryTopLeftArea</code> with GPU-interpolated sweep glow, word pop, typing caret, 5 visualizer styles (Bars, Wave, Dots, Vinyl, Note), and album-art themes. Pick <strong>Cursor Spotlight</strong> to peek only the menu item under your pointer, or <strong>Hide Entire Bar</strong> to reveal the full menu bar on hover.
+              </p>
+            </div>
+          </li>
+          <li class="cap-item">
+            <span class="cap-index" aria-hidden="true">02</span>
+            <div>
+              <h3>On-device Lyrics Alignment and vocal isolation</h3>
+              <p>
+                On Apple silicon, optional <strong>Lyrics Alignment</strong> aligns fetched lyrics directly to playing audio on the Neural Engine using a Core ML conversion of Meta's MMS forced-aligner (274 MB download, CC BY-NC 4.0). Captured vocal loudness and harmonicity keep held notes lit until the singer lets go and lock vocal onsets. macOS 14+ also supports optional Open-Unmix UMX-HQ vocal isolation.
+              </p>
+            </div>
+          </li>
+          <li class="cap-item">
+            <span class="cap-index" aria-hidden="true">03</span>
+            <div>
+              <h3>Manual Lyric Timing Editor</h3>
+              <p>
+                Open <strong>Edit Lyric Timing</strong> from the menu bar or Settings to tap-to-time lines and words by hand, drag word boundaries across the captured vocal waveform, loop a line or track with transport controls, preview Romaji, and save a Custom lyric source per song.
+              </p>
+            </div>
+          </li>
+          <li class="cap-item">
+            <span class="cap-index" aria-hidden="true">04</span>
+            <div>
+              <h3>Offline romanization, translations, and inspectable cache</h3>
+              <p>
+                Convert lyrics offline for Japanese (Romaji), Korean (Romanized, with syllable timing), and Chinese (Pinyin), or cache lyric translations locally. Inspect every cached track in <strong>Storage</strong>, reveal files in Finder, remove single songs, or clear audio sync timings separately from fetched and custom lyrics.
+              </p>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="install-section" id="install">
+      <div class="container">
+        <div class="section-head">
+          <h2>Install BarTune</h2>
+          <p>Install the signed cask via Homebrew on Apple silicon, grab the DMG from GitHub Releases, or build from source on Intel and Apple silicon Macs.</p>
+        </div>
+
+        <div class="install-grid">
+          <article class="install-panel install-panel-primary">
+            <div class="panel-header">
+              <h3>Homebrew (Recommended)</h3>
+              <span class="panel-note">macOS 13.0+ &middot; Apple Silicon</span>
+            </div>
+            <p>Installs the release cask and receives updates through <code>brew upgrade</code>.</p>
+            <div class="code-box">
+              <pre role="region" aria-label="Homebrew install command" tabindex="0"><code id="brew-cmd">brew install --cask TrigrD3/tap/bartune</code></pre>
+              <span class="copy">
+                <button
+                  type="button"
+                  class="copy-button"
+                  command="--copy"
+                  commandfor="brew-cmd"
+                  aria-label="Copy Homebrew install command"
+                >
+                  <svg class="icon-copy" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                  <svg class="icon-check" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M20 6 9 17l-5-5"></path>
+                  </svg>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <p class="panel-footnote">
+              Prefer a manual install? Download the SHA-256-verified DMG from <a href="https://github.com/TrigrD3/bartune/releases/latest" rel="noopener">GitHub Releases</a>. Non-Homebrew installs also support one-click <strong>Install &amp; Relaunch</strong> in <strong>About</strong>.
+            </p>
+          </article>
+
+          <article class="install-panel">
+            <div class="panel-header">
+              <h3>Build from Source</h3>
+              <span class="panel-note">macOS 13.0+ &middot; Swift 5.9+</span>
+            </div>
+            <p>Works on both Apple silicon and Intel Macs with Xcode or Xcode Command Line Tools.</p>
+            <div class="code-box">
+              <pre role="region" aria-label="Build from source commands" tabindex="0"><code id="source-cmd">git clone https://github.com/TrigrD3/bartune.git
+cd bartune
+chmod +x build.sh
+./build.sh --install
+open -a BarTune</code></pre>
+              <span class="copy">
+                <button
+                  type="button"
+                  class="copy-button"
+                  command="--copy"
+                  commandfor="source-cmd"
+                  aria-label="Copy build from source commands"
+                >
+                  <svg class="icon-copy" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                  <svg class="icon-check" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M20 6 9 17l-5-5"></path>
+                  </svg>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="permissions-section" id="permissions">
+      <div class="container perm-grid">
+        <div class="perm-intro">
+          <h2>Permissions and Settings</h2>
+          <p>
+            BarTune is a menu-bar-only utility (<code>LSUIElement</code>) with a 7-pane Settings window (<code>⌘,</code>). It requests only the macOS grants required for the sources you enable.
+          </p>
+        </div>
+
+        <div class="disclosure-list">
+          <details open>
+            <summary>Automation access for Spotify, Apple Music, and browsers</summary>
+            <div class="disclosure-body">
+              <p>
+                On first launch, macOS asks for Automation permission so BarTune can read the current track and playback position from your active player. Manage this anytime under <strong>System Settings &rarr; Privacy &amp; Security &rarr; Automation</strong>.
+              </p>
+            </div>
+          </details>
+
+          <details>
+            <summary>Browser JavaScript from Apple Events (optional)</summary>
+            <div class="disclosure-body">
+              <p>To read YouTube Music, Spotify Web, SoundCloud, or Apple Music Web from a browser tab, enable JavaScript from Apple Events once:</p>
+              <ul>
+                <li><strong>Chrome, Arc, Brave, Edge:</strong> View &rarr; Developer &rarr; Allow JavaScript from Apple Events</li>
+                <li><strong>Safari:</strong> Safari &rarr; Settings &rarr; Advanced &rarr; Show features for web developers, then Develop &rarr; Allow JavaScript from Apple Events</li>
+              </ul>
+            </div>
+          </details>
+
+          <details>
+            <summary>Screen &amp; System Audio Recording (optional, Audio Sync only)</summary>
+            <div class="disclosure-body">
+              <p>
+                Needed only if you turn on <strong>Sync lyrics to the song's audio</strong> in Settings &rarr; Audio Sync. BarTune captures system playback audio via Core Audio Process Taps (macOS 14.2+) or ScreenCaptureKit (macOS 13 to 14.1) and never accesses your microphone.
+              </p>
+            </div>
+          </details>
+
+          <details>
+            <summary>7-pane Settings overview (⌘,)</summary>
+            <div class="disclosure-body">
+              <p>
+                Settings spans <strong>General</strong>, <strong>Appearance</strong>, <strong>Animation</strong>, <strong>Lyrics</strong>, <strong>Audio Sync</strong>, <strong>Storage</strong>, and <strong>About</strong> (with Stable or Latest from main update channels and live CPU/memory diagnostics).
+              </p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-brand">
+        <strong>BarTune</strong> by <a href="https://github.com/TrigrD3" rel="noopener">Muhammad Jatmika Aryaputra (TrigrD3)</a>
+      </p>
+      <nav aria-label="Footer" class="footer-nav">
+        <ul>
+          <li><a href="https://github.com/TrigrD3/bartune" rel="noopener">Repository</a></li>
+          <li><a href="https://github.com/TrigrD3/bartune/releases" rel="noopener">Releases</a></li>
+          <li><a href="https://github.com/TrigrD3/bartune/blob/main/CONTRIBUTING.md" rel="noopener">Contributing</a></li>
+          <li><a href="https://github.com/TrigrD3/bartune/issues" rel="noopener">Issues</a></li>
+          <li><a href="https://github.com/TrigrD3/bartune/blob/main/LICENSE" rel="noopener">GPLv3 License</a></li>
+        </ul>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
