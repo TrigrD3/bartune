@@ -97,15 +97,386 @@ final class LyricsOverlayViewTests: XCTestCase {
     }
 
     func testPreferredFrameRateRangeMatchesSmoothnessMode() {
-        let lowCPU = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: true)
+        let lowCPU = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: true, frameRate: .fps120, displayMaxFPS: 120)
         XCTAssertEqual(lowCPU.minimum, 10)
         XCTAssertEqual(lowCPU.preferred, 15)
         XCTAssertEqual(lowCPU.maximum, 30)
 
-        let highPrecision = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: false)
-        XCTAssertEqual(highPrecision.minimum, 30)
-        XCTAssertEqual(highPrecision.preferred, 60)
-        XCTAssertEqual(highPrecision.maximum, 120)
+        let capped30 = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: false, frameRate: .fps30, displayMaxFPS: 120)
+        XCTAssertEqual(capped30.preferred, 30)
+        XCTAssertEqual(capped30.maximum, 30)
+
+        let promotion120 = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: false, frameRate: .fps120, displayMaxFPS: 120)
+        XCTAssertEqual(promotion120.minimum, 30)
+        XCTAssertEqual(promotion120.preferred, 120)
+        XCTAssertEqual(promotion120.maximum, 120)
+    }
+
+    func testSweepFrameRateIsClampedToWhatTheDisplayCanShow() {
+        // 60 Hz: 30 and 60 are offered; 120 is hidden and clamped to 60.
+        let onSixtyHertz = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: false, frameRate: .fps120, displayMaxFPS: 60)
+        XCTAssertEqual(onSixtyHertz.preferred, 60)
+        XCTAssertEqual(onSixtyHertz.maximum, 60)
+        XCTAssertTrue(SweepFrameRate.fps30.isSupported(displayMaxFPS: 60))
+        XCTAssertTrue(SweepFrameRate.fps60.isSupported(displayMaxFPS: 60))
+        XCTAssertFalse(SweepFrameRate.fps120.isSupported(displayMaxFPS: 60))
+        XCTAssertEqual(SweepFrameRate.fps120.clamped(toDisplayMaxFPS: 60), .fps60)
+        XCTAssertEqual(SweepFrameRate.fps60.effectiveFPS(displayMaxFPS: 60), 60)
+
+        // 120 Hz: all three options are offered and run un-clamped.
+        XCTAssertTrue(SweepFrameRate.fps120.isSupported(displayMaxFPS: 120))
+        XCTAssertEqual(SweepFrameRate.fps120.effectiveFPS(displayMaxFPS: 120), 120)
+        XCTAssertEqual(SweepFrameRate.fps60.effectiveFPS(displayMaxFPS: 120), 60)
+        XCTAssertEqual(SweepFrameRate.fps30.clamped(toDisplayMaxFPS: 120), .fps30)
+
+        // 50 Hz: 30 and the smallest option above 50 (.fps60) are offered; runtime caps to 50 Hz.
+        XCTAssertTrue(SweepFrameRate.fps30.isSupported(displayMaxFPS: 50))
+        XCTAssertTrue(SweepFrameRate.fps60.isSupported(displayMaxFPS: 50))
+        XCTAssertFalse(SweepFrameRate.fps120.isSupported(displayMaxFPS: 50))
+        XCTAssertEqual(SweepFrameRate.fps60.clamped(toDisplayMaxFPS: 50), .fps60)
+        XCTAssertEqual(SweepFrameRate.fps120.clamped(toDisplayMaxFPS: 50), .fps60)
+        XCTAssertEqual(SweepFrameRate.fps60.effectiveFPS(displayMaxFPS: 50), 50)
+        XCTAssertEqual(SweepFrameRate.fps60.title(displayMaxFPS: 50), "50 fps")
+        XCTAssertEqual(SweepFrameRate.fps30.effectiveFPS(displayMaxFPS: 50), 30)
+        let onFiftyHertz = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: false, frameRate: .fps60, displayMaxFPS: 50)
+        XCTAssertEqual(onFiftyHertz.preferred, 50)
+        XCTAssertEqual(onFiftyHertz.maximum, 50)
+
+        // 48 Hz: 30 and .fps60 are offered; runtime caps to 48 Hz.
+        XCTAssertTrue(SweepFrameRate.fps60.isSupported(displayMaxFPS: 48))
+        XCTAssertFalse(SweepFrameRate.fps120.isSupported(displayMaxFPS: 48))
+        XCTAssertEqual(SweepFrameRate.fps60.effectiveFPS(displayMaxFPS: 48), 48)
+        XCTAssertEqual(SweepFrameRate.fps60.title(displayMaxFPS: 48), "48 fps")
+        let onFortyEightHertz = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: false, frameRate: .fps60, displayMaxFPS: 48)
+        XCTAssertEqual(onFortyEightHertz.preferred, 48)
+        XCTAssertEqual(onFortyEightHertz.maximum, 48)
+
+        // Displays slower than 30 Hz keep the 30 fps option offered (capped to the display's rate).
+        XCTAssertTrue(SweepFrameRate.fps30.isSupported(displayMaxFPS: 24))
+        XCTAssertFalse(SweepFrameRate.fps60.isSupported(displayMaxFPS: 24))
+        XCTAssertEqual(SweepFrameRate.fps60.clamped(toDisplayMaxFPS: 24), .fps30)
+        XCTAssertEqual(SweepFrameRate.fps30.effectiveFPS(displayMaxFPS: 24), 24)
+        XCTAssertEqual(SweepFrameRate.fps60.effectiveFPS(displayMaxFPS: 24), 24)
+        XCTAssertEqual(SweepFrameRate.fps30.title(displayMaxFPS: 24), "24 fps")
+        let onTwentyFourHertz = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: false, frameRate: .fps60, displayMaxFPS: 24)
+        XCTAssertEqual(onTwentyFourHertz.minimum, 24)
+        XCTAssertEqual(onTwentyFourHertz.preferred, 24)
+        XCTAssertEqual(onTwentyFourHertz.maximum, 24)
+
+        // Unknown/zero display limits fall back to 60 fps.
+        for unknownLimit in [0, -1] {
+            XCTAssertTrue(SweepFrameRate.fps30.isSupported(displayMaxFPS: unknownLimit))
+            XCTAssertTrue(SweepFrameRate.fps60.isSupported(displayMaxFPS: unknownLimit))
+            XCTAssertFalse(SweepFrameRate.fps120.isSupported(displayMaxFPS: unknownLimit))
+            XCTAssertEqual(SweepFrameRate.fps120.clamped(toDisplayMaxFPS: unknownLimit), .fps60)
+            XCTAssertEqual(SweepFrameRate.fps30.effectiveFPS(displayMaxFPS: unknownLimit), 30)
+            XCTAssertEqual(SweepFrameRate.fps60.effectiveFPS(displayMaxFPS: unknownLimit), 60)
+            XCTAssertEqual(SweepFrameRate.fps120.effectiveFPS(displayMaxFPS: unknownLimit), 60)
+        }
+    }
+
+    func testKaraokeLineViewAndNSViewHonorNonDefaultSweepFrameRate() throws {
+        let suiteName = "com.arya.bartune.tests.fps30view.\(UUID().uuidString)"
+        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { ud.removePersistentDomain(forName: suiteName) }
+
+        let state = LyricsState(userDefaults: ud)
+        let track = TrackInfo(id: "fps30:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)
+        let line = LyricLine(
+            id: 0,
+            timestamp: 10.0,
+            duration: 4.0,
+            text: "Hello world",
+            words: [
+                WordTimestamp(timestamp: 10.0, duration: 1.5, text: "Hello "),
+                WordTimestamp(timestamp: 11.5, duration: 2.5, text: "world"),
+            ]
+        )
+        state.setTrack(track, lyrics: [line])
+        state.updatePlayback(isPlaying: true, position: 10.2)
+
+        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let lineView = KaraokeLineView(
+            text: line.text,
+            state: state,
+            font: .system(size: 13, weight: .semibold),
+            measureFont: font,
+            unsungColor: .gray,
+            sungColor: .white,
+            karaokeEnabled: true,
+            isPlaying: true,
+            lowCPUMode: false,
+            sweepFrameRate: .fps30
+        )
+        let props = lineView.sweepView(for: CGSize(width: 220, height: 24))
+        XCTAssertEqual(props.sweepFrameRate, .fps30)
+
+        let nsView = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        nsView.displayMaxFPSOverride = 120
+        nsView.apply(props)
+
+        let scrollLayer = try XCTUnwrap(nsView.layer?.sublayers?.first)
+        let sweepAnims = scrollLayer.sublayers?
+            .flatMap { $0.sublayers ?? [] }
+            .flatMap { $0.sublayers ?? [] }
+            .compactMap(\.mask)
+            .compactMap { $0.animation(forKey: "sweepMask") as? CAKeyframeAnimation } ?? []
+        XCTAssertEqual(sweepAnims.count, 1)
+        XCTAssertEqual(sweepAnims.first?.preferredFrameRateRange.preferred, 30)
+        XCTAssertEqual(sweepAnims.first?.preferredFrameRateRange.maximum, 30)
+    }
+
+    func testKaraokeSweepNSViewReschedulesOnScreenChange() throws {
+        let suiteName = "com.arya.bartune.tests.screenchange.\(UUID().uuidString)"
+        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { ud.removePersistentDomain(forName: suiteName) }
+
+        let state = LyricsState(userDefaults: ud)
+        let track = TrackInfo(id: "screen:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)
+        let line = LyricLine(
+            id: 0,
+            timestamp: 10.0,
+            duration: 4.0,
+            text: "Hello world",
+            words: [
+                WordTimestamp(timestamp: 10.0, duration: 1.5, text: "Hello "),
+                WordTimestamp(timestamp: 11.5, duration: 2.5, text: "world"),
+            ]
+        )
+        state.setTrack(track, lyrics: [line])
+        state.updatePlayback(isPlaying: true, position: 10.2)
+
+        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 24),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = view
+        view.displayMaxFPSOverride = 120
+
+        let props = KaraokeSweepView(
+            text: line.text,
+            state: state,
+            line: line,
+            nextTimestamp: 14.5,
+            anchorPosition: state.playbackAnchorPosition,
+            anchorDate: state.playbackAnchorDate,
+            playbackRate: state.playbackRate,
+            offsetSeconds: state.offsetSeconds,
+            outputLatencyCompensation: state.activeOutputLatencyCompensation,
+            clockRevision: state.playbackClockRevision,
+            measureFont: font,
+            unsungColor: .gray,
+            sungColor: .white,
+            karaokeEnabled: true,
+            isPlaying: true,
+            lowCPUMode: false,
+            sweepFrameRate: .fps120,
+            glowEnabled: false,
+            wordPopEnabled: false,
+            typingCaretEnabled: false,
+            availableWidth: 220,
+            containerHeight: 24
+        )
+        view.apply(props)
+
+        func currentSweepRange() throws -> CAFrameRateRange {
+            let scrollLayer = try XCTUnwrap(view.layer?.sublayers?.first)
+            let anim = try XCTUnwrap(
+                scrollLayer.sublayers?
+                    .flatMap { $0.sublayers ?? [] }
+                    .flatMap { $0.sublayers ?? [] }
+                    .compactMap(\.mask)
+                    .compactMap { $0.animation(forKey: "sweepMask") as? CAKeyframeAnimation }
+                    .first
+            )
+            return anim.preferredFrameRateRange
+        }
+
+        let range120 = try currentSweepRange()
+        XCTAssertEqual(range120.preferred, 120)
+        XCTAssertEqual(range120.maximum, 120)
+
+        view.displayMaxFPSOverride = 60
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        let range60 = try currentSweepRange()
+        XCTAssertEqual(range60.preferred, 60)
+        XCTAssertEqual(range60.maximum, 60)
+
+        view.displayMaxFPSOverride = 50
+        NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: window)
+        let range50 = try currentSweepRange()
+        XCTAssertEqual(range50.preferred, 50)
+        XCTAssertEqual(range50.maximum, 50)
+    }
+
+    func testDisplayLeadSecondsMatchesEffectiveRate() throws {
+        XCTAssertEqual(
+            KaraokeSweepView.displayLeadSeconds(lowCPUMode: true, frameRate: .fps120, displayMaxFPS: 120),
+            1.0 / 15.0,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            KaraokeSweepView.displayLeadSeconds(lowCPUMode: false, frameRate: .fps30, displayMaxFPS: 120),
+            1.0 / 30.0,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            KaraokeSweepView.displayLeadSeconds(lowCPUMode: false, frameRate: .fps60, displayMaxFPS: 50),
+            1.0 / 50.0,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            KaraokeSweepView.displayLeadSeconds(lowCPUMode: false, frameRate: .fps120, displayMaxFPS: 60),
+            1.0 / 60.0,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            KaraokeSweepView.displayLeadSeconds(lowCPUMode: false, frameRate: .fps120, displayMaxFPS: 120),
+            1.0 / 120.0,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            KaraokeSweepView.displayLeadSeconds(lowCPUMode: false, frameRate: .fps30, displayMaxFPS: 24),
+            1.0 / 24.0,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            KaraokeSweepView.displayLeadSeconds(lowCPUMode: false, frameRate: .fps60, displayMaxFPS: 24),
+            1.0 / 24.0,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            KaraokeSweepView.displayLeadSeconds(lowCPUMode: false, frameRate: .fps120, displayMaxFPS: 0),
+            1.0 / 60.0,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            KaraokeSweepView.displayLeadSeconds(lowCPUMode: false, frameRate: .fps30, displayMaxFPS: 0),
+            1.0 / 30.0,
+            accuracy: 1e-9
+        )
+
+        let suiteName = "com.arya.bartune.tests.lead.\(UUID().uuidString)"
+        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { ud.removePersistentDomain(forName: suiteName) }
+
+        let state = LyricsState(userDefaults: ud)
+        let track = TrackInfo(id: "lead:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)
+        let line = LyricLine(
+            id: 0,
+            timestamp: 10.0,
+            duration: 4.0,
+            text: "Hello world",
+            words: [
+                WordTimestamp(timestamp: 10.0, duration: 1.5, text: "Hello "),
+                WordTimestamp(timestamp: 11.5, duration: 2.5, text: "world"),
+            ]
+        )
+        state.setTrack(track, lyrics: [line])
+        state.updatePlayback(isPlaying: true, position: 10.2)
+
+        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        view.displayMaxFPSOverride = 120
+
+        func sweepBeginTime(lowCPUMode: Bool, frameRate: SweepFrameRate) throws -> CFTimeInterval {
+            view.apply(KaraokeSweepView(
+                text: line.text,
+                state: state,
+                line: line,
+                nextTimestamp: 14.5,
+                anchorPosition: state.playbackAnchorPosition,
+                anchorDate: state.playbackAnchorDate,
+                playbackRate: state.playbackRate,
+                offsetSeconds: state.offsetSeconds,
+                outputLatencyCompensation: state.activeOutputLatencyCompensation,
+                clockRevision: state.playbackClockRevision,
+                measureFont: font,
+                unsungColor: .gray,
+                sungColor: .white,
+                karaokeEnabled: true,
+                isPlaying: true,
+                lowCPUMode: lowCPUMode,
+                sweepFrameRate: frameRate,
+                glowEnabled: false,
+                wordPopEnabled: false,
+                typingCaretEnabled: false,
+                availableWidth: 220,
+                containerHeight: 24
+            ))
+            let scrollLayer = try XCTUnwrap(view.layer?.sublayers?.first)
+            let anim = try XCTUnwrap(
+                scrollLayer.sublayers?
+                    .flatMap { $0.sublayers ?? [] }
+                    .flatMap { $0.sublayers ?? [] }
+                    .compactMap(\.mask)
+                    .compactMap { $0.animation(forKey: "sweepMask") as? CAKeyframeAnimation }
+                    .first
+            )
+            return anim.beginTime
+        }
+
+        let beforeLowCPU = CACurrentMediaTime()
+        let lowCPUBegin = try sweepBeginTime(lowCPUMode: true, frameRate: .fps120)
+        let afterLowCPU = CACurrentMediaTime()
+        let lowCPULead = 1.0 / 15.0
+        XCTAssertGreaterThanOrEqual(lowCPUBegin, beforeLowCPU - lowCPULead - 1e-4)
+        XCTAssertLessThanOrEqual(lowCPUBegin, afterLowCPU - lowCPULead + 1e-4)
+
+        let before120 = CACurrentMediaTime()
+        let fastBegin = try sweepBeginTime(lowCPUMode: false, frameRate: .fps120)
+        let after120 = CACurrentMediaTime()
+        let fastLead = 1.0 / 120.0
+        XCTAssertGreaterThanOrEqual(fastBegin, before120 - fastLead - 1e-4)
+        XCTAssertLessThanOrEqual(fastBegin, after120 - fastLead + 1e-4)
+    }
+
+    func testRefreshingClockKeepsNonDefaultSweepFrameRate() throws {
+        let suiteName = "com.arya.bartune.tests.refreshclock.\(UUID().uuidString)"
+        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { ud.removePersistentDomain(forName: suiteName) }
+        let state = LyricsState(userDefaults: ud)
+
+        let props = KaraokeSweepView(
+            text: "line",
+            state: state,
+            line: nil,
+            nextTimestamp: 0,
+            anchorPosition: 0,
+            anchorDate: Date(),
+            playbackRate: 1,
+            offsetSeconds: 0,
+            outputLatencyCompensation: 0,
+            clockRevision: 0,
+            measureFont: nil,
+            unsungColor: .gray,
+            sungColor: .white,
+            karaokeEnabled: true,
+            isPlaying: true,
+            lowCPUMode: false,
+            sweepFrameRate: .fps30,
+            glowEnabled: false,
+            wordPopEnabled: false,
+            typingCaretEnabled: false,
+            availableWidth: 200,
+            containerHeight: 24
+        )
+
+        XCTAssertEqual(props.refreshingClock(from: state).sweepFrameRate, .fps30)
+    }
+
+    func testSweepFrameRatePersistsAcrossLaunches() throws {
+        let suiteName = "com.arya.bartune.tests.framerate.\(UUID().uuidString)"
+        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { ud.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(LyricsState(userDefaults: ud).sweepFrameRate, .fps60)
+        LyricsState(userDefaults: ud).sweepFrameRate = .fps30
+        XCTAssertEqual(LyricsState(userDefaults: ud).sweepFrameRate, .fps30)
     }
 
     func testPlaybackClockRevisionIgnoresDeadbandPollsAndBumpsOnReanchor() throws {
@@ -169,6 +540,7 @@ final class LyricsOverlayViewTests: XCTestCase {
 
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        view.displayMaxFPSOverride = 60
 
         func makeProps(isPlaying: Bool) -> KaraokeSweepView {
             KaraokeSweepView(
@@ -240,11 +612,9 @@ final class LyricsOverlayViewTests: XCTestCase {
         state.setTrack(track, lyrics: [line])
         state.updatePlayback(isPlaying: true, position: 10.2)
 
-        var statePlayingAtNotification: Bool?
-        var activeLineAtNotification: LyricLine?
+        var observedAtNotifications: [(isPlaying: Bool, activeLine: LyricLine?)] = []
         let cancellable = state.playbackClockDidChange.sink { _ in
-            statePlayingAtNotification = state.isPlaying
-            activeLineAtNotification = state.activeLine
+            observedAtNotifications.append((state.isPlaying, state.activeLine))
         }
         defer { cancellable.cancel() }
 
@@ -286,8 +656,9 @@ final class LyricsOverlayViewTests: XCTestCase {
         // Trigger pause via state.updatePlayback without re-applying SwiftUI props first:
         // playbackClockDidChange must fire after state settles and freeze rather than restarting.
         state.updatePlayback(isPlaying: false, position: 11.0)
-        XCTAssertEqual(statePlayingAtNotification, false)
-        XCTAssertNil(activeLineAtNotification)
+        XCTAssertEqual(observedAtNotifications.count, 1)
+        XCTAssertFalse(try XCTUnwrap(observedAtNotifications.first?.isPlaying))
+        XCTAssertNil(observedAtNotifications.first?.activeLine)
 
         let sweepAnimsAfter = scrollLayer.sublayers?
             .flatMap { $0.sublayers ?? [] }

@@ -8,9 +8,6 @@ import SwiftUI
 /// typing caret, and word-pop keyframes on the render server rather than rebuilding SwiftUI
 /// views on a per-frame timer.
 struct KaraokeSweepView: NSViewRepresentable {
-    /// One 60 Hz display frame of lead so Core Animation's next composite lands on the singing beat rather than one frame behind.
-    static let displayLeadSeconds: TimeInterval = 1.0 / 60.0
-
     let text: String
     let state: LyricsState
     let line: LyricLine?
@@ -27,16 +24,40 @@ struct KaraokeSweepView: NSViewRepresentable {
     let karaokeEnabled: Bool
     let isPlaying: Bool
     let lowCPUMode: Bool
+    var sweepFrameRate: SweepFrameRate = .fps60
     let glowEnabled: Bool
     let wordPopEnabled: Bool
     let typingCaretEnabled: Bool
     let availableWidth: CGFloat
     let containerHeight: CGFloat
 
-    static func preferredFrameRateRange(lowCPUMode: Bool) -> CAFrameRateRange {
-        lowCPUMode
-            ? CAFrameRateRange(minimum: 10, maximum: 30, preferred: 15)
-            : CAFrameRateRange(minimum: 30, maximum: 120, preferred: 60)
+    static func effectiveSweepFPS(
+        lowCPUMode: Bool,
+        frameRate: SweepFrameRate,
+        displayMaxFPS: Int
+    ) -> Int {
+        lowCPUMode ? 15 : frameRate.effectiveFPS(displayMaxFPS: displayMaxFPS)
+    }
+
+    /// One frame of the effective sweep rate so Core Animation's next composite lands on the beat rather than one frame behind.
+    static func displayLeadSeconds(
+        lowCPUMode: Bool,
+        frameRate: SweepFrameRate,
+        displayMaxFPS: Int
+    ) -> TimeInterval {
+        1.0 / Double(effectiveSweepFPS(lowCPUMode: lowCPUMode, frameRate: frameRate, displayMaxFPS: displayMaxFPS))
+    }
+
+    static func preferredFrameRateRange(
+        lowCPUMode: Bool,
+        frameRate: SweepFrameRate,
+        displayMaxFPS: Int
+    ) -> CAFrameRateRange {
+        if lowCPUMode {
+            return CAFrameRateRange(minimum: 10, maximum: 30, preferred: 15)
+        }
+        let fps = Float(frameRate.effectiveFPS(displayMaxFPS: displayMaxFPS))
+        return CAFrameRateRange(minimum: min(30, fps), maximum: fps, preferred: fps)
     }
 
     static func sweepFeatherWidth(textWidth: CGFloat) -> CGFloat {
@@ -73,6 +94,7 @@ struct KaraokeSweepView: NSViewRepresentable {
             karaokeEnabled: karaokeEnabled,
             isPlaying: isPlaying && state.isPlaying,
             lowCPUMode: lowCPUMode,
+            sweepFrameRate: sweepFrameRate,
             glowEnabled: glowEnabled,
             wordPopEnabled: wordPopEnabled,
             typingCaretEnabled: typingCaretEnabled,
@@ -130,6 +152,13 @@ final class KaraokeSweepNSView: NSView {
 
     private var currentRenderKey: RenderKey?
     private var currentScheduleKey: KaraokeSweepSchedule.ScheduleKey?
+
+    /// Test seam; nil uses `OverlayWindowController.overlayDisplayMaxFPS(screen: window?.screen)`.
+    var displayMaxFPSOverride: Int?
+
+    private var displayMaxFPS: Int {
+        displayMaxFPSOverride ?? OverlayWindowController.overlayDisplayMaxFPS(screen: window?.screen)
+    }
     private var currentMetrics = TextMetrics(
         exactWidth: 0,
         imageWidth: 1,
@@ -143,6 +172,8 @@ final class KaraokeSweepNSView: NSView {
     private var resolvedSungCGColor: CGColor = NSColor.white.cgColor
     private weak var observedState: LyricsState?
     private var clockCancellable: AnyCancellable?
+    private var screenParamsCancellable: AnyCancellable?
+    private var windowScreenCancellable: AnyCancellable?
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
@@ -177,11 +208,36 @@ final class KaraokeSweepNSView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         setupLayers()
+        screenParamsCancellable = NotificationCenter.default.publisher(
+            for: NSApplication.didChangeScreenParametersNotification
+        )
+        .sink { [weak self] _ in
+            self?.handleScreenChange()
+        }
     }
 
     @available(*, unavailable)
     required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        windowScreenCancellable = window.map { win in
+            NotificationCenter.default.publisher(
+                for: NSWindow.didChangeScreenNotification,
+                object: win
+            )
+            .sink { [weak self] _ in
+                self?.handleScreenChange()
+            }
+        }
+        handleScreenChange()
+    }
+
+    func handleScreenChange() {
+        guard let props = lastAppliedProps else { return }
+        apply(props)
     }
 
     override func layout() {
@@ -354,7 +410,9 @@ final class KaraokeSweepNSView: NSView {
             glowEnabled: props.glowEnabled,
             wordPopEnabled: props.wordPopEnabled,
             typingCaretEnabled: props.typingCaretEnabled,
-            lowCPUMode: props.lowCPUMode
+            lowCPUMode: props.lowCPUMode,
+            sweepFrameRate: props.sweepFrameRate,
+            displayMaxFPS: displayMaxFPS
         )
 
         let previousScheduleKey = currentScheduleKey
@@ -565,20 +623,31 @@ final class KaraokeSweepNSView: NSView {
         boundaries: [Double]?,
         height: CGFloat
     ) {
-        let frameRange = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: props.lowCPUMode)
+        let frameRange = KaraokeSweepView.preferredFrameRateRange(
+            lowCPUMode: props.lowCPUMode,
+            frameRate: props.sweepFrameRate,
+            displayMaxFPS: displayMaxFPS
+        )
         let exactWidth = currentMetrics.exactWidth
 
         let scheduleDate = Date()
         let scheduleCA = CACurrentMediaTime()
-        let beginTime = props.isPlaying ? (scheduleCA - KaraokeSweepView.displayLeadSeconds) : scheduleCA
+        let leadSeconds = KaraokeSweepView.displayLeadSeconds(
+            lowCPUMode: props.lowCPUMode,
+            frameRate: props.sweepFrameRate,
+            displayMaxFPS: displayMaxFPS
+        )
+        let beginTime = props.isPlaying ? (scheduleCA - leadSeconds) : scheduleCA
 
         let hasActiveLine = props.line != nil
         let currentPos = hasActiveLine
             ? LyricsState.displayPosition(
-                anchorPosition: props.anchorPosition,
-                anchorDate: props.anchorDate,
-                playbackRate: props.playbackRate,
-                isPlaying: props.isPlaying,
+                clock: LyricsState.PlaybackClockSnapshot(
+                    anchorPosition: props.anchorPosition,
+                    anchorDate: props.anchorDate,
+                    rate: props.playbackRate,
+                    isPlaying: props.isPlaying
+                ),
                 offsetSeconds: props.offsetSeconds,
                 outputLatencyCompensation: props.outputLatencyCompensation,
                 at: scheduleDate
