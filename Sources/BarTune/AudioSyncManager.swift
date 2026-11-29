@@ -1254,7 +1254,7 @@ final class AudioSyncManager {
                 state.applyAudioSyncedLines(cached.lines)
                 cachedAlignedLineCount = cached.alignedLineCount
                 if fillsIn {
-                    let aligned = Self.alignedLineIDs(in: cached.lines)
+                    let aligned = cached.alignedLineIDs.map(Set.init) ?? Self.alignedLineIDs(in: cached.lines)
                     anchoredLines = Dictionary(
                         cached.lines.filter { locked.contains($0.id) }.map { ($0.id, $0) },
                         uniquingKeysWith: { _, latest in latest }
@@ -1288,11 +1288,6 @@ final class AudioSyncManager {
 
         guard !rawLines.isEmpty else {
             state.audioSyncStatus = .idle
-            return
-        }
-
-        if Self.hasPreexistingWordSync(rawLines) {
-            state.audioSyncStatus = .cached(engine)
             return
         }
 
@@ -1367,13 +1362,6 @@ final class AudioSyncManager {
                 self.handleCaptureFailure(error, generation: generation, captureGeneration: captureGeneration)
             }
         }
-    }
-
-    static func hasPreexistingWordSync(_ lines: [LyricLine]) -> Bool {
-        let nonEmpty = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !nonEmpty.isEmpty else { return false }
-        let wordSyncedCount = nonEmpty.filter { $0.words.count > 1 }.count
-        return wordSyncedCount * 2 >= nonEmpty.count
     }
 
     /// Maps a BarTune track to the exact media player bundle ID(s) for isolated ScreenCaptureKit audio capture.
@@ -2204,7 +2192,23 @@ final class AudioSyncManager {
     /// accepted in this Lyrics Alignment session so later audio-level shifts cannot drop them.
     private func currentAlignment() -> AudioAlignmentResult {
         let fresh = alignHeardWords()
-        return recoveringRepeatedLines(keepingLockedAndAccepted(fresh), fresh: fresh)
+        let recovered = recoveringRepeatedLines(keepingLockedAndAccepted(fresh), fresh: fresh)
+        let displayLines = LyricsAudioAligner.preservingTrustworthyProviderTimings(
+            in: recovered.lines,
+            sourceLines: baseLines,
+            matchedLineIDs: Set(recovered.matchedLineIDs),
+            lockedLineIDs: lockedLineIDs,
+            medianOffset: recovered.medianOffset
+        )
+        guard displayLines != recovered.lines else { return recovered }
+        return AudioAlignmentResult(
+            lines: displayLines,
+            matchedLineCount: recovered.matchedLineCount,
+            matchedWordCount: recovered.matchedWordCount,
+            medianOffset: recovered.medianOffset,
+            matchedLineIDs: recovered.matchedLineIDs,
+            clampedRunawayLineIDs: recovered.clampedRunawayLineIDs
+        )
     }
 
     private func recoveringRepeatedLines(_ result: AudioAlignmentResult, fresh: AudioAlignmentResult) -> AudioAlignmentResult {
@@ -2269,6 +2273,7 @@ final class AudioSyncManager {
         let lockedIDs = Set(anchoredLines.keys).union(lockedThisPlay.keys)
         let resultMatched = Set(result.matchedLineIDs)
         let baseByID = Dictionary(uniqueKeysWithValues: baseLines.map { ($0.id, $0) })
+        let hasWordTimedTrack = baseLines.contains { $0.words.count > 1 }
 
         var lines: [LyricLine] = []
         lines.reserveCapacity(result.lines.count)
@@ -2408,7 +2413,9 @@ final class AudioSyncManager {
                     // Fresh fallback rows may have been pushed by timing that the merge replaced.
                     let source = baseByID[line.id]
                     let fallbackStart = source.map {
-                        LyricsAudioAligner.predictedFallbackStart(at: $0.timestamp, medianOffset: result.medianOffset)
+                        !hasWordTimedTrack || $0.words.isEmpty
+                            ? LyricsAudioAligner.predictedFallbackStart(at: $0.timestamp, medianOffset: result.medianOffset)
+                            : $0.timestamp
                     } ?? line.timestamp
                     let targetStart: Double
                     if let upper = maxStart {
@@ -2445,7 +2452,8 @@ final class AudioSyncManager {
                         LyricsAudioAligner.reconcilePrecedingBoundary(in: &lines, before: idx, targetStart: placed.timestamp, ignoringStructuralTags: true)
                     }
                     prevEmittedTimestamp = placed.timestamp
-                    let placedEnd = placed.timestamp + max(0.25, placed.duration ?? 0.25)
+                    let placedSpan = !hasWordTimedTrack || placed.words.isEmpty ? max(0.25, placed.duration ?? 0.25) : 0.25
+                    let placedEnd = placed.timestamp + placedSpan
                     prevLineEnd = nextMatchedIdx.map { min(lines[$0].timestamp, placedEnd) } ?? placedEnd
                     prevBlankTimestamp = nil
                     previousWasMatched = false
@@ -2954,6 +2962,23 @@ final class AudioSyncManager {
         // and temporarily lowered `matchedLineCount`, while still refusing to downgrade legacy caches
         // whose lines weren't tracked in `acceptedSessionLines`.
         let matchedIDs = Set(result.matchedLineIDs)
+        let displayLines = LyricsAudioAligner.preservingTrustworthyProviderTimings(
+            in: result.lines,
+            sourceLines: baseLines,
+            matchedLineIDs: matchedIDs,
+            lockedLineIDs: lockedIDs,
+            medianOffset: result.medianOffset
+        )
+        if displayLines != result.lines {
+            result = AudioAlignmentResult(
+                lines: displayLines,
+                matchedLineCount: result.matchedLineCount,
+                matchedWordCount: result.matchedWordCount,
+                medianOffset: result.medianOffset,
+                matchedLineIDs: result.matchedLineIDs,
+                clampedRunawayLineIDs: result.clampedRunawayLineIDs
+            )
+        }
         let displacedAcceptedCount = acceptedSessionLines.keys.filter { !matchedIDs.contains($0) }.count
         let droppedPreviouslyAccepted = acceptedSessionLines.keys.contains {
             newAttempts.contains($0) && !matchedIDs.contains($0)
@@ -2998,6 +3023,7 @@ final class AudioSyncManager {
                 syncedAt: Date(),
                 medianOffset: result.medianOffset,
                 alignedLineCount: result.matchedLineCount,
+                alignedLineIDs: result.matchedLineIDs,
                 sourceLineCount: sourceCount,
                 lines: result.lines,
                 heardWords: refinedWords,
@@ -3131,6 +3157,7 @@ final class AudioSyncManager {
             syncedAt: Date(),
             medianOffset: result.medianOffset,
             alignedLineCount: result.matchedLineCount,
+            alignedLineIDs: result.matchedLineIDs,
             sourceLineCount: sourceCount,
             lines: result.lines,
             heardWords: refinedHeardWords(),

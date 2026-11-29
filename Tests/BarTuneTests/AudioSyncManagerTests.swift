@@ -4707,11 +4707,24 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertTrue(firstTimerArmed)
 
         clock.advance(by: .seconds(59))
-        let wordSynced = LyricLine(id: 0, timestamp: 0, text: "Already timed", words: [
+        let cachedLines = [LyricLine(id: 0, timestamp: 0, text: "Already synced", words: [
             WordTimestamp(timestamp: 0, duration: 1, text: "Already "),
-            WordTimestamp(timestamp: 1, duration: 1, text: "timed"),
-        ])
-        manager.handleTrackLoaded(track: track2, rawLines: [wordSynced])
+            WordTimestamp(timestamp: 1, duration: 1, text: "synced"),
+        ])]
+        cache.save(AudioSyncedLyricsRecord(
+            trackId: track2.id,
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0,
+            alignedLineCount: 1,
+            sourceLineCount: 1,
+            lines: cachedLines,
+            lockedLineIDs: [0],
+            attemptedLineIDs: [],
+            lockedAtPlayStart: 0,
+            newlyLockedLineIDs: [0]
+        ))
+        manager.handleTrackLoaded(track: track2, rawLines: cachedLines)
         await manager.flushCacheOperations()
         XCTAssertEqual(state.audioSyncStatus, .cached(.lyricsAlignment))
         XCTAssertTrue(clock.hasPendingWaiter)
@@ -4730,6 +4743,132 @@ final class AudioSyncManagerTests: XCTestCase {
         clock.advance(by: .seconds(60))
         let released = await waitUntil { releaseCount.withLock { $0 == 1 } }
         XCTAssertTrue(released)
+    }
+
+    @MainActor
+    func testWordTimedLyricsStartLiveSyncOnNormalLoad() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        let capture = FakeAudioCapture()
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: makeDependencies(capture: capture))
+        defer { manager.stop() }
+
+        let wordTimedLines = [
+            LyricLine(id: 0, timestamp: 10.0, duration: 1.8, text: "Daily reminder", words: [
+                WordTimestamp(timestamp: 10.0, duration: 0.9, text: "Daily "),
+                WordTimestamp(timestamp: 10.9, duration: 0.9, text: "reminder"),
+            ]),
+            LyricLine(id: 1, timestamp: 15.0, duration: 2.0, text: "Laughter and cider", words: [
+                WordTimestamp(timestamp: 15.0, duration: 1.0, text: "Laughter "),
+                WordTimestamp(timestamp: 16.0, duration: 1.0, text: "and "),
+                WordTimestamp(timestamp: 17.0, duration: 1.0, text: "cider"),
+            ]),
+        ]
+
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: wordTimedLines)
+        let started = await waitUntil { capture.startCount == 1 }
+        XCTAssertTrue(started)
+        XCTAssertTrue(manager.isLiveSyncActive)
+        XCTAssertEqual(state.audioSyncStatus, .syncing(engine: .lyricsAlignment, alignedLines: 0, totalLines: wordTimedLines.count))
+    }
+
+    @MainActor
+    func testPartialResumeWithWordTimedSourceUsesOnlyAudioAlignedLineIDs() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        let track = sampleTrack()
+        let source = [
+            LyricLine(id: 0, timestamp: 10.0, duration: 1.0, text: "Alpha beta", words: [
+                WordTimestamp(timestamp: 10.0, duration: 0.5, text: "Alpha "),
+                WordTimestamp(timestamp: 10.5, duration: 0.5, text: "beta"),
+            ]),
+            LyricLine(id: 1, timestamp: 15.0, duration: 1.0, text: "Gamma delta", words: [
+                WordTimestamp(timestamp: 15.0, duration: 0.5, text: "Gamma "),
+                WordTimestamp(timestamp: 15.5, duration: 0.5, text: "delta"),
+            ]),
+        ]
+        let alignedFirst = LyricLine(id: 0, timestamp: 10.3, duration: 0.8, text: "Alpha beta", words: [
+            WordTimestamp(timestamp: 10.3, duration: 0.4, text: "Alpha "),
+            WordTimestamp(timestamp: 10.7, duration: 0.4, text: "beta"),
+        ])
+        cache.save(AudioSyncedLyricsRecord(
+            trackId: track.id,
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0.3,
+            alignedLineCount: 1,
+            alignedLineIDs: [0],
+            sourceLineCount: 2,
+            lines: [alignedFirst, source[1]],
+            lockedLineIDs: [],
+            attemptedLineIDs: [],
+            lockedAtPlayStart: 0
+        ))
+
+        let capture = FakeAudioCapture()
+        let launchedPriorIDs = LockedBox<[Int]?>(nil)
+        var deps = makeDependencies(capture: capture)
+        deps.launchLyricsAlignerWithPriors = { _, _, priorLines in
+            launchedPriorIDs.withLock { $0 = priorLines.keys.sorted() }
+            return FakeChunkEngine { _ in [] }
+        }
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: track, rawLines: source)
+        let started = await waitUntil { capture.startCount == 1 }
+        XCTAssertTrue(started)
+        XCTAssertEqual(launchedPriorIDs.withLock { $0 }, [0])
+    }
+
+    @MainActor
+    func testAudioSyncManagerPreservesTrustworthyProviderTimingAndReplacesCorruptedLine() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10
+        state.playbackAnchorDate = Date()
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        let capture = FakeAudioCapture()
+        let source = [
+            LyricLine(id: 0, timestamp: 10.0, duration: 1.4, text: "Alpha beta", words: [
+                WordTimestamp(timestamp: 10.0, duration: 0.5, text: "Alpha "),
+                WordTimestamp(timestamp: 10.5, duration: 0.9, text: "beta"),
+            ]),
+            LyricLine(id: 1, timestamp: 15.0, duration: 4.5, text: "Gamma delta", words: [
+                WordTimestamp(timestamp: 15.0, duration: 0.5, text: "Gamma "),
+                WordTimestamp(timestamp: 19.0, duration: 0.5, text: "delta"),
+            ]),
+        ]
+        var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1)
+        deps.launchLyricsAligner = { _, _ in
+            FakeChunkEngine(attempted: [0, 1], confident: [0, 1]) { _ in
+                [
+                    RecognizedAudioWord(text: "Alpha", startTime: 10.08, duration: 0.35, confidence: 0.9, sourceLineId: 0),
+                    RecognizedAudioWord(text: "beta", startTime: 10.45, duration: 0.45, confidence: 0.9, sourceLineId: 0),
+                    RecognizedAudioWord(text: "Gamma", startTime: 15.10, duration: 0.35, confidence: 0.9, sourceLineId: 1),
+                    RecognizedAudioWord(text: "delta", startTime: 15.50, duration: 0.45, confidence: 0.9, sourceLineId: 1),
+                ]
+            }
+        }
+        let track = sampleTrack()
+        state.setTrack(track, lyrics: source)
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: track, rawLines: source)
+        let started = await waitUntil { capture.startCount == 1 }
+        XCTAssertTrue(started)
+
+        capture.emit(samples: [Float](repeating: 0.1, count: 100), sampleRate: 100)
+        let applied = await waitUntil { state.rawLyricLines.count > 1 && (state.rawLyricLines[1].words.last?.timestamp ?? 99) < 16.0 }
+        XCTAssertTrue(applied)
+        XCTAssertEqual(state.rawLyricLines[0], source[0], "Trustworthy provider line within tolerance must stay intact")
+        XCTAssertEqual(state.rawLyricLines[1].words.map(\.timestamp), [15.10, 15.50])
     }
 
     @MainActor
