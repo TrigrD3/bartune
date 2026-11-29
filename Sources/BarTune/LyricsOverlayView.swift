@@ -315,13 +315,23 @@ struct LyricsOverlayView: View {
                 )
 
                 if state.showTrackTitle, !state.trackSummary.isEmpty, state.trackSummary != "Not Playing" {
-                    MarqueeTrackLabelView(
-                        text: state.trackSummary,
-                        color: activeUnsungColor,
-                        maxWidth: 116,
-                        isPlaying: state.isEnabled && state.isPlaying,
-                        lowCPUMode: state.lowCPUMode
-                    )
+                    HStack(spacing: 5) {
+                        MarqueeTrackLabelView(
+                            text: state.trackSummary,
+                            color: activeUnsungColor,
+                            maxWidth: 116,
+                            isPlaying: state.isEnabled && state.isPlaying,
+                            lowCPUMode: state.lowCPUMode
+                        )
+
+                        if state.showElapsedTime {
+                            ElapsedTimeLabelView(
+                                state: state,
+                                color: activeUnsungColor,
+                                isPlaying: state.isEnabled && state.isPlaying
+                            )
+                        }
+                    }
                     .layoutPriority(1)
                     .transition(.opacity)
                 }
@@ -509,6 +519,41 @@ private struct MarqueeTrackLabelView: View {
             .font(.system(size: 10.5, weight: .regular))
             .foregroundStyle(color)
             .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+enum ElapsedTimeFormatter {
+    static func format(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
+        let totalSeconds = Int(min(seconds, Double(Int.max / 2)))
+        let hours = totalSeconds / 3600
+        let minutes = (totalSeconds % 3600) / 60
+        let secs = totalSeconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%d:%02d", minutes, secs)
+    }
+}
+
+private struct ElapsedTimeLabelView: View {
+    let state: LyricsState
+    let color: Color
+    let isPlaying: Bool
+
+    @State private var clockRevision: UInt64 = 0
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0, paused: !isPlaying)) { timeline in
+            Text(ElapsedTimeFormatter.format(state.currentPlaybackPosition(at: timeline.date)))
+                .font(.system(size: 10.5, weight: .regular).monospacedDigit())
+                .foregroundStyle(color)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .id(clockRevision)
+        .onReceive(state.playbackClockDidChange) { revision in
+            clockRevision = revision
+        }
     }
 }
 

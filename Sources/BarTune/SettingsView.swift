@@ -529,6 +529,9 @@ struct SettingsView: View {
                 }
 
                 Toggle("Show Track Title in Bar", isOn: $state.showTrackTitle)
+
+                Toggle("Show Elapsed Time", isOn: $state.showElapsedTime)
+                    .disabled(!state.showTrackTitle)
             }
 
             Section("Text") {

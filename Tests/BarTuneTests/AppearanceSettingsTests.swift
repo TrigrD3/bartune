@@ -23,12 +23,14 @@ final class AppearanceSettingsTests: XCTestCase {
         XCTAssertFalse(state.karaokeGlowEnabled)
         XCTAssertEqual(state.barCornerRadius, 6.0, accuracy: 0.01)
         XCTAssertTrue(state.showTrackTitle)
+        XCTAssertTrue(state.showElapsedTime)
 
         state.lyricsColorPreset = .custom
         state.customLyricsColorHex = "#33FFAA"
         state.karaokeGlowEnabled = true
         state.barCornerRadius = 10.0
         state.showTrackTitle = false
+        state.showElapsedTime = false
 
         let reloaded = LyricsState(userDefaults: ud)
         XCTAssertEqual(reloaded.lyricsColorPreset, .custom)
@@ -36,5 +38,6 @@ final class AppearanceSettingsTests: XCTestCase {
         XCTAssertTrue(reloaded.karaokeGlowEnabled)
         XCTAssertEqual(reloaded.barCornerRadius, 10.0, accuracy: 0.01)
         XCTAssertFalse(reloaded.showTrackTitle)
+        XCTAssertFalse(reloaded.showElapsedTime)
     }
 }
