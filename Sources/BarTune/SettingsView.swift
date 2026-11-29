@@ -200,6 +200,7 @@ struct SettingsView: View {
     @State private var resourceMetrics = ResourceMetricsModel()
     @State private var permissions = AppPermissionsSnapshot.empty
     @State private var showInstallConfirmation: Bool = false
+    @State private var overlayDisplayMaxFPS: Int = OverlayWindowController.overlayDisplayMaxFPS()
 
     init(
         state: LyricsState,
@@ -286,7 +287,11 @@ struct SettingsView: View {
         }
         .frame(width: SettingsWindowLayout.size.width, height: SettingsWindowLayout.size.height)
         .onAppear {
+            overlayDisplayMaxFPS = OverlayWindowController.overlayDisplayMaxFPS()
             onSelectTab(selectedTab)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            overlayDisplayMaxFPS = OverlayWindowController.overlayDisplayMaxFPS()
         }
         .onChange(of: selectedTab) { newTab in
             SettingsTab.save(newTab, to: userDefaults)
@@ -570,20 +575,44 @@ struct SettingsView: View {
             Section {
                 Picker("Smoothness", selection: $state.lowCPUMode) {
                     Text("Low CPU (15fps)").tag(true)
-                    Text("High Precision (Display Rate)").tag(false)
+                    Text("High Precision").tag(false)
                 }
                 .pickerStyle(.segmented)
+
+                if !state.lowCPUMode {
+                    Picker("Sweep Frame Rate", selection: supportedSweepFrameRate) {
+                        ForEach(SweepFrameRate.allCases.filter { $0.isSupported(displayMaxFPS: overlayDisplayMaxFPS) }) { rate in
+                            Text(rate.title(displayMaxFPS: overlayDisplayMaxFPS)).tag(rate)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
             } header: {
                 Text("Smoothness")
             } footer: {
-                Text(
-                    state.lowCPUMode
-                        ? "15fps karaoke sweep and lighter polling for lower CPU usage while keeping lyrics in sync."
-                        : "Display-rate karaoke sweep (60–120fps) for smoother word-by-word highlighting."
-                )
+                Text(smoothnessFooter)
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// Shows the rate the overlay actually runs at when the saved one is above this display's refresh rate.
+    private var supportedSweepFrameRate: Binding<SweepFrameRate> {
+        Binding(
+            get: { state.sweepFrameRate.clamped(toDisplayMaxFPS: overlayDisplayMaxFPS) },
+            set: { state.sweepFrameRate = $0 }
+        )
+    }
+
+    private var smoothnessFooter: String {
+        if state.lowCPUMode {
+            return "15fps karaoke sweep and a slower line-change tick for lower CPU usage while keeping lyrics in sync."
+        }
+        var text = "Higher frame rates sweep more smoothly but make macOS redraw the menu bar more often."
+        if !SweepFrameRate.fps120.isSupported(displayMaxFPS: overlayDisplayMaxFPS) {
+            text += " This display refreshes at up to \(overlayDisplayMaxFPS) Hz, so faster rates are hidden."
+        }
+        return text
     }
 
     private var lyricsTab: some View {

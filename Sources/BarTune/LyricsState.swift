@@ -181,6 +181,44 @@ enum LineTransitionStyle: String, CaseIterable, Identifiable {
     }
 }
 
+enum SweepFrameRate: Int, CaseIterable, Identifiable {
+    case fps30 = 30
+    case fps60 = 60
+    case fps120 = 120
+
+    var id: Int { rawValue }
+
+    var title: String { "\(rawValue) fps" }
+
+    func title(displayMaxFPS: Int) -> String {
+        "\(effectiveFPS(displayMaxFPS: displayMaxFPS)) fps"
+    }
+
+    static let unknownDisplayFallbackFPS = 60
+
+    private static func resolvedDisplayMaxFPS(_ displayMaxFPS: Int) -> Int {
+        displayMaxFPS > 0 ? displayMaxFPS : unknownDisplayFallbackFPS
+    }
+
+    /// Offered in Settings if `rawValue <= displayMaxFPS` or it is the smallest option above
+    /// `displayMaxFPS` when no option matches exactly (keeping 30 fps offered on slower displays).
+    func isSupported(displayMaxFPS: Int) -> Bool {
+        let limit = Self.resolvedDisplayMaxFPS(displayMaxFPS)
+        let ceiling = Self.allCases.first { $0.rawValue >= limit }?.rawValue ?? Int.max
+        return rawValue <= max(ceiling, Self.fps30.rawValue)
+    }
+
+    /// The highest offered option up to this one that the screen can show.
+    func clamped(toDisplayMaxFPS displayMaxFPS: Int) -> SweepFrameRate {
+        Self.allCases.last { $0.rawValue <= rawValue && $0.isSupported(displayMaxFPS: displayMaxFPS) } ?? .fps30
+    }
+
+    /// Runtime sweep rate capped to `displayMaxFPS` (falling back to 60 fps when the display limit is unknown).
+    func effectiveFPS(displayMaxFPS: Int) -> Int {
+        min(rawValue, Self.resolvedDisplayMaxFPS(displayMaxFPS))
+    }
+}
+
 enum VisualizerStyle: String, CaseIterable, Identifiable {
     case bars
     case wave
@@ -361,6 +399,7 @@ final class LyricsState: ObservableObject {
         static let translateLyrics = "bartune.translateLyrics"
         static let translationLanguage = "bartune.translationLanguage"
         static let lowCPUMode = "bartune.lowCPUMode"
+        static let sweepFrameRate = "bartune.sweepFrameRate"
         static let browserMusicEnabled = "bartune.browserMusicEnabled"
         static let browserYouTubeVideosEnabled = "bartune.browserYouTubeVideosEnabled"
         static let trackOffsets = "bartune.trackOffsets"
@@ -630,6 +669,10 @@ final class LyricsState: ObservableObject {
         didSet { userDefaults.set(lowCPUMode, forKey: Keys.lowCPUMode) }
     }
 
+    @Published var sweepFrameRate: SweepFrameRate {
+        didSet { userDefaults.set(sweepFrameRate.rawValue, forKey: Keys.sweepFrameRate) }
+    }
+
     @Published var browserMusicEnabled: Bool {
         didSet { userDefaults.set(browserMusicEnabled, forKey: Keys.browserMusicEnabled) }
     }
@@ -864,6 +907,7 @@ final class LyricsState: ObservableObject {
             self.translationLanguage = .english
         }
         self.lowCPUMode = ud.object(forKey: Keys.lowCPUMode) as? Bool ?? true
+        self.sweepFrameRate = SweepFrameRate(rawValue: ud.integer(forKey: Keys.sweepFrameRate)) ?? .fps60
         self.browserMusicEnabled = ud.object(forKey: Keys.browserMusicEnabled) as? Bool ?? true
         self.browserYouTubeVideosEnabled = ud.object(forKey: Keys.browserYouTubeVideosEnabled) as? Bool ?? false
         if let rawEngine = ud.string(forKey: Keys.audioSyncEngine),
@@ -933,17 +977,12 @@ final class LyricsState: ObservableObject {
     }
 
     static func displayPosition(
-        anchorPosition: Double,
-        anchorDate: Date,
-        playbackRate: Double,
-        isPlaying: Bool,
+        clock: PlaybackClockSnapshot,
         offsetSeconds: Double,
         outputLatencyCompensation: Double,
         at date: Date = Date()
     ) -> Double {
-        let elapsed = isPlaying ? max(0.0, date.timeIntervalSince(anchorDate)) : 0.0
-        let playbackPosition = anchorPosition + elapsed * playbackRate
-        return playbackPosition + offsetSeconds - outputLatencyCompensation * playbackRate
+        clock.position(at: date) + offsetSeconds - outputLatencyCompensation * clock.rate
     }
 
     func setTrack(_ track: TrackInfo?, lyrics: [LyricLine]) {

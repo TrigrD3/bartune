@@ -355,7 +355,9 @@ final class KaraokeSweepScheduleTests: XCTestCase {
                 glowEnabled: state.karaokeGlowEnabled,
                 wordPopEnabled: state.wordPopEnabled,
                 typingCaretEnabled: state.typingCaretEnabled,
-                lowCPUMode: state.lowCPUMode
+                lowCPUMode: state.lowCPUMode,
+                sweepFrameRate: state.sweepFrameRate,
+                displayMaxFPS: 60
             )
         }
 

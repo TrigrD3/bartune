@@ -93,7 +93,7 @@ final class OverlayWindowController {
         }
     }
 
-    private func targetScreen() -> NSScreen? {
+    static func overlayScreen() -> NSScreen? {
         // Prefer the built-in notched screen if available, otherwise fall back to main screen.
         if let notched = NSScreen.screens.first(where: { $0.auxiliaryTopLeftArea != nil }) {
             return notched
@@ -101,8 +101,13 @@ final class OverlayWindowController {
         return NSScreen.main ?? NSScreen.screens.first
     }
 
+    static func overlayDisplayMaxFPS(screen: NSScreen? = nil) -> Int {
+        let fps = (screen ?? overlayScreen())?.maximumFramesPerSecond ?? 0
+        return fps > 0 ? fps : SweepFrameRate.unknownDisplayFallbackFPS
+    }
+
     private func computeOverlayFrame() -> NSRect {
-        guard let screen = targetScreen() else {
+        guard let screen = Self.overlayScreen() else {
             hoverTriggerRect = .zero
             return NSRect(x: 40, y: 0, width: 400, height: 24)
         }

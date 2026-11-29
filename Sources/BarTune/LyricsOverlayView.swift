@@ -113,42 +113,48 @@ struct KaraokeLineView: View {
     let karaokeEnabled: Bool
     let isPlaying: Bool
     let lowCPUMode: Bool
+    var sweepFrameRate: SweepFrameRate = .fps60
     var glowEnabled: Bool = false
     var wordPopEnabled: Bool = false
     var typingCaretEnabled: Bool = false
 
     static let caretWidth: CGFloat = 1.5
 
+    func sweepView(for size: CGSize) -> KaraokeSweepView {
+        KaraokeSweepView(
+            text: text,
+            state: state,
+            line: state.activeLine,
+            nextTimestamp: state.activeLineNextTimestamp,
+            anchorPosition: state.playbackAnchorPosition,
+            anchorDate: state.playbackAnchorDate,
+            playbackRate: state.playbackRate,
+            offsetSeconds: state.offsetSeconds,
+            outputLatencyCompensation: state.activeOutputLatencyCompensation,
+            clockRevision: state.playbackClockRevision,
+            measureFont: measureFont,
+            unsungColor: unsungColor,
+            sungColor: sungColor,
+            karaokeEnabled: karaokeEnabled,
+            isPlaying: isPlaying,
+            lowCPUMode: lowCPUMode,
+            sweepFrameRate: sweepFrameRate,
+            glowEnabled: glowEnabled,
+            wordPopEnabled: wordPopEnabled,
+            typingCaretEnabled: typingCaretEnabled,
+            availableWidth: size.width,
+            containerHeight: size.height
+        )
+    }
+
     var body: some View {
         GeometryReader { container in
-            KaraokeSweepView(
-                text: text,
-                state: state,
-                line: state.activeLine,
-                nextTimestamp: state.activeLineNextTimestamp,
-                anchorPosition: state.playbackAnchorPosition,
-                anchorDate: state.playbackAnchorDate,
-                playbackRate: state.playbackRate,
-                offsetSeconds: state.offsetSeconds,
-                outputLatencyCompensation: state.activeOutputLatencyCompensation,
-                clockRevision: state.playbackClockRevision,
-                measureFont: measureFont,
-                unsungColor: unsungColor,
-                sungColor: sungColor,
-                karaokeEnabled: karaokeEnabled,
-                isPlaying: isPlaying,
-                lowCPUMode: lowCPUMode,
-                glowEnabled: glowEnabled,
-                wordPopEnabled: wordPopEnabled,
-                typingCaretEnabled: typingCaretEnabled,
-                availableWidth: container.size.width,
-                containerHeight: container.size.height
-            )
-            .frame(width: container.size.width, height: container.size.height, alignment: .leading)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(text)
-            .accessibilityAddTraits(.isStaticText)
-            .accessibilityHidden(text.isEmpty)
+            sweepView(for: container.size)
+                .frame(width: container.size.width, height: container.size.height, alignment: .leading)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(text)
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityHidden(text.isEmpty)
         }
         .clipped()
     }
@@ -291,6 +297,7 @@ struct LyricsOverlayView: View {
                     karaokeEnabled: state.karaokeAnimationEnabled,
                     isPlaying: state.isEnabled && state.isPlaying,
                     lowCPUMode: state.lowCPUMode,
+                    sweepFrameRate: state.sweepFrameRate,
                     glowEnabled: state.karaokeGlowEnabled,
                     wordPopEnabled: state.wordPopEnabled,
                     typingCaretEnabled: state.typingCaretEnabled
