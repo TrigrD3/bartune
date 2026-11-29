@@ -529,6 +529,11 @@ final class LyricsState: ObservableObject {
 
     @Published var albumColors: ExtractedAlbumColors? = nil
     @Published var audioSyncStatus: AudioSyncStatus = .idle
+    /// Whether the track's own lyrics (not only lines restored from saved audio sync) are loaded; re-sync aligns these.
+    @Published private(set) var hasSourceLyrics: Bool = false
+    var canResyncCurrentTrack: Bool {
+        audioSyncEngine != .off && hasSourceLyrics && audioSyncStatus.allowsResync
+    }
     /// The latest confirmed Process Tap permission result, independent of the current track.
     @Published var systemAudioCapturePermission: SystemAudioCapturePermission = .unknown
     var onResyncCurrentTrack: (() -> Void)?
@@ -1009,6 +1014,7 @@ final class LyricsState: ObservableObject {
         ensureRomanizedLinesIfNeeded()
 
         hasLyrics = !lyrics.isEmpty
+        hasSourceLyrics = !lyrics.isEmpty
         if let track {
             trackSummary = "\(track.artist) — \(track.title)"
         } else {

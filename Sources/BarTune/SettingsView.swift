@@ -188,6 +188,27 @@ struct SettingsView: View {
             + "\(syncedSongCount == 1 ? "track" : "tracks") from disk. Custom lyrics and downloaded models are kept."
     }
 
+    static func resyncAudioConfirmationMessage(title: String, artist: String) -> String {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subject: String = if !trimmedTitle.isEmpty, !trimmedArtist.isEmpty {
+            "\"\(trimmedTitle) – \(trimmedArtist)\""
+        } else if !trimmedTitle.isEmpty {
+            "\"\(trimmedTitle)\""
+        } else if !trimmedArtist.isEmpty {
+            "\"\(trimmedArtist)\""
+        } else {
+            "the current song"
+        }
+        return "This deletes the saved audio sync for \(subject) "
+            + "and aligns it again as it plays. Fetched and custom lyrics are kept."
+    }
+
+    static func resyncAudioIfTrackMatches(pendingTrackId: String, in state: LyricsState) {
+        guard state.currentTrack?.id == pendingTrackId else { return }
+        state.onResyncCurrentTrack?()
+    }
+
     static func clearAudioSyncCacheMessage(syncedSongCount: Int) -> String {
         "This will permanently delete \(syncedSongCount) audio-synced "
             + "\(syncedSongCount == 1 ? "track" : "tracks") from disk. "
@@ -219,6 +240,7 @@ struct SettingsView: View {
     @State private var songPendingDeletion: CachedSongSummary?
     @State private var showClearCacheConfirmation: Bool = false
     @State private var showClearAudioSyncConfirmation: Bool = false
+    @State private var resyncPendingTrack: TrackInfo?
     @State private var lyricsAlignerInstalled: Bool = false
     @State private var isDownloadingAligner: Bool = false
     @State private var isRemovingAligner: Bool = false
@@ -841,10 +863,10 @@ struct SettingsView: View {
                             }
                         }
                         Spacer()
-                        Button("Re-sync Current Track") {
-                            state.onResyncCurrentTrack?()
+                        Button("Re-sync Current Track…") {
+                            resyncPendingTrack = state.currentTrack
                         }
-                        .disabled(!state.hasLyrics || !state.audioSyncStatus.allowsResync)
+                        .disabled(!state.canResyncCurrentTrack || state.currentTrack == nil)
                         .help("Clears cached audio sync for this track and re-aligns it.")
                     }
                 }
@@ -911,6 +933,24 @@ struct SettingsView: View {
             if !isRemovingVocalSeparator, !isDownloadingVocalSeparator {
                 refreshVocalSeparatorStatus()
             }
+        }
+        .alert(
+            "Re-sync Audio?",
+            isPresented: Binding(
+                get: { resyncPendingTrack != nil },
+                set: { if !$0 { resyncPendingTrack = nil } }
+            ),
+            presenting: resyncPendingTrack
+        ) { track in
+            Button("Re-sync", role: .destructive) {
+                Self.resyncAudioIfTrackMatches(pendingTrackId: track.id, in: state)
+                resyncPendingTrack = nil
+            }
+            Button("Cancel", role: .cancel) {
+                resyncPendingTrack = nil
+            }
+        } message: { track in
+            Text(Self.resyncAudioConfirmationMessage(title: track.title, artist: track.artist))
         }
     }
 
