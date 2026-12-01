@@ -70,4 +70,19 @@ final class LRCParserTests: XCTestCase {
         XCTAssertEqual(lines[0].words.map(\.timestamp), [1.0, 1.5])
         XCTAssertEqual(lines[0].text, "Hi (echo) there")
     }
+
+    func testParsesHundredMinuteTimestampsAndPreservesMidLineBracketTags() {
+        let lrc = "[105:12.50]Concert [01:23] encore"
+        let lines = LRCParser.parse(lrc)
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertEqual(lines[0].timestamp, 6312.5, accuracy: 0.001)
+        XCTAssertEqual(lines[0].text, "Concert [01:23] encore")
+    }
+
+    func testTrailingWhitespaceAfterClosingWordTagSetsDurationWithoutEmptyWord() {
+        let lines = LRCParser.parse("[00:10.00]<00:10.00>Hello <00:10.50>world<00:11.00>   ")
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertEqual(lines[0].words.map(\.text), ["Hello ", "world"])
+        XCTAssertEqual(lines[0].words.last?.duration ?? 0, 0.5, accuracy: 0.001)
+    }
 }

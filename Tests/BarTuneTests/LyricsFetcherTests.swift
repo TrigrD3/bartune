@@ -253,6 +253,34 @@ final class LyricsFetcherTests: XCTestCase {
         XCTAssertEqual(cachedAgain.map(\.text), ["Plain LRCLIB"])
         XCTAssertTrue(secondRequests.all().isEmpty)
     }
+
+    func testConfirmedEmptyMissIsCachedInMemory() async {
+        let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
+        let requests = LockedRequests()
+        let fetcher = LyricsFetcher(diskCache: diskCache) { request in
+            requests.append(request)
+            let url = try XCTUnwrap(request.url)
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil))
+            return (Data(), response)
+        }
+        let noAlbumTrack = TrackInfo(
+            id: "browser:www.youtube.com:NoLyrics|Artist",
+            title: "NoLyrics",
+            artist: "Artist",
+            album: "",
+            duration: 200.0,
+            artworkURL: nil
+        )
+
+        let first = await fetcher.fetchLyrics(for: noAlbumTrack)
+        XCTAssertTrue(first.isEmpty)
+        let firstCount = requests.all().count
+        XCTAssertGreaterThan(firstCount, 0)
+
+        let second = await fetcher.fetchLyrics(for: noAlbumTrack)
+        XCTAssertTrue(second.isEmpty)
+        XCTAssertEqual(requests.all().count, firstCount, "Confirmed miss should be cached in memory")
+    }
 }
 
 private final class LockedRequests: @unchecked Sendable {

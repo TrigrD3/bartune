@@ -58,10 +58,10 @@ struct LyricLine: Identifiable, Equatable, Codable {
 
 enum LRCParser {
     private static let lineTagRegex = try! NSRegularExpression(
-        pattern: #"\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]"#
+        pattern: #"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]"#
     )
     private static let wordTagRegex = try! NSRegularExpression(
-        pattern: #"<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>"#
+        pattern: #"<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>"#
     )
     private static let offsetTagRegex = try! NSRegularExpression(
         pattern: #"^\[offset:\s*([+-]?\d+)\s*\]$"#,
@@ -84,20 +84,31 @@ enum LRCParser {
                 continue
             }
 
-            let matches = lineTagRegex.matches(in: line, range: fullRange)
-            guard !matches.isEmpty else { continue }
-
             var timestamps: [Double] = []
-            var lastTagEnd = 0
-
-            for match in matches {
+            var cursor = 0
+            while cursor < nsLine.length {
+                while cursor < nsLine.length,
+                      let scalar = UnicodeScalar(nsLine.character(at: cursor)),
+                      CharacterSet.whitespaces.contains(scalar) {
+                    cursor += 1
+                }
+                guard cursor < nsLine.length,
+                      let match = lineTagRegex.firstMatch(
+                          in: line,
+                          range: NSRange(location: cursor, length: nsLine.length - cursor)
+                      ),
+                      match.range.location == cursor
+                else {
+                    break
+                }
                 if let ts = parseTimestamp(nsLine: nsLine, match: match) {
                     timestamps.append(ts)
                 }
-                lastTagEnd = max(lastTagEnd, match.range.location + match.range.length)
+                cursor = match.range.location + match.range.length
             }
+            guard !timestamps.isEmpty else { continue }
 
-            let rawBody = nsLine.substring(from: lastTagEnd)
+            let rawBody = nsLine.substring(from: cursor)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
             guard let lineStart = timestamps.first else { continue }
@@ -160,8 +171,10 @@ enum LRCParser {
             let textStart = match.range.location + match.range.length
             let textEnd = (i + 1 < matches.count) ? matches[i + 1].range.location : nsBody.length
             let segment = nsBody.substring(with: NSRange(location: textStart, length: max(0, textEnd - textStart)))
-            if segment.isEmpty {
-                // A tag with no text after it marks the end of the preceding word.
+            let isTrailingWhitespace = segment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && (i == matches.count - 1 || segment.isEmpty)
+            if isTrailingWhitespace {
+                // A tag with no text after it (or only trailing whitespace) marks the end of the preceding word.
                 if let last = words.last, last.duration == nil, ts > last.timestamp {
                     words[words.count - 1] = WordTimestamp(timestamp: last.timestamp, duration: ts - last.timestamp, text: last.text)
                 }
