@@ -79,6 +79,7 @@ final class SpotifyMonitor {
     }
 
     var onUpdate: ((PlaybackSnapshot) -> Void)?
+    var nextLineBoundaryInterval: (() -> TimeInterval?)?
 
     private let dependencies: Dependencies
     private var pollTimer: Timer?
@@ -379,6 +380,11 @@ final class SpotifyMonitor {
         updateInterpolationTimer(isPlaying: lastSnapshot?.isPlaying ?? false)
     }
 
+    func refreshInterpolationTimer() {
+        guard isStarted else { return }
+        updateInterpolationTimer(isPlaying: lastSnapshot?.isPlaying ?? false)
+    }
+
     private func updatePollTimer(isPlaying: Bool) {
         // Event-driven via DistributedNotificationCenter; progressively back off when idle (5s -> 8s).
         let desiredInterval: TimeInterval
@@ -387,14 +393,20 @@ final class SpotifyMonitor {
             desiredInterval = 3.0
         } else {
             consecutiveIdlePolls += 1
-            desiredInterval = consecutiveIdlePolls >= 3 ? 8.0 : 5.0
+            if consecutiveIdlePolls >= 6 {
+                desiredInterval = 15.0
+            } else if consecutiveIdlePolls >= 3 {
+                desiredInterval = 8.0
+            } else {
+                desiredInterval = 5.0
+            }
         }
         if let existing = pollTimer, abs(existing.timeInterval - desiredInterval) < 0.05 {
             return
         }
         pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: desiredInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.poll()
             }
         }
@@ -409,6 +421,23 @@ final class SpotifyMonitor {
             return
         }
 
+        if let nextLineBoundaryInterval {
+            interpolationTimer?.invalidate()
+            interpolationTimer = nil
+            guard let nextDelta = nextLineBoundaryInterval() else {
+                return
+            }
+            let minStep: TimeInterval = lowCPUMode ? 0.10 : 0.03
+            let delay = min(2.0, max(minStep, nextDelta))
+            interpolationTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.emitInterpolated()
+                }
+            }
+            interpolationTimer?.tolerance = min(0.05, delay * 0.1)
+            return
+        }
+
         // Only drives line-boundary transitions; smooth sweep is scheduled
         // in Core Animation via KaraokeSweepView without @Published churn.
         let desiredInterval: TimeInterval = lowCPUMode ? 0.25 : 0.08
@@ -418,7 +447,7 @@ final class SpotifyMonitor {
 
         interpolationTimer?.invalidate()
         interpolationTimer = Timer.scheduledTimer(withTimeInterval: desiredInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.emitInterpolated()
             }
         }
@@ -595,6 +624,9 @@ final class SpotifyMonitor {
             playbackRate: snap.playbackRate
         )
         onUpdate?(interpolated)
+        if isStarted, nextLineBoundaryInterval != nil {
+            updateInterpolationTimer(isPlaying: snap.isPlaying)
+        }
     }
 
     nonisolated static func parseLocaleDouble(_ raw: String) -> Double? {

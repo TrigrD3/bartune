@@ -278,7 +278,7 @@ struct LyricsOverlayView: View {
 
             HStack(spacing: 7) {
                 if state.showEqualizer {
-                    OverlayHiddenPaused(hoverState: state.hoverState) { hidden in
+                    OverlayHiddenPaused(visibilityState: state.visibilityState) { hidden in
                         EqualizerIconView(
                             isPlaying: !hidden && state.isEnabled && state.isPlaying && state.animateVisualizer,
                             tint: activeEqualizerColor,
@@ -290,25 +290,27 @@ struct LyricsOverlayView: View {
                 }
 
                 ZStack(alignment: .leading) {
-                KaraokeLineView(
-                    text: state.currentText,
-                    state: state,
-                    font: state.fontOption.font(size: state.fontSize, weight: state.fontWeight),
-                    measureFont: state.fontOption.nsFont(size: state.fontSize, weight: state.fontWeight),
-                    unsungColor: activeUnsungColor,
-                    sungColor: activeSungColor,
-                    karaokeEnabled: state.karaokeAnimationEnabled,
-                    isPlaying: state.isEnabled && state.isPlaying,
-                    lowCPUMode: state.lowCPUMode,
-                    sweepFrameRate: state.sweepFrameRate,
-                    glowEnabled: state.karaokeGlowEnabled,
-                    wordPopEnabled: state.wordPopEnabled,
-                    typingCaretEnabled: state.typingCaretEnabled
-                )
-                .id(
-                    "\(state.currentLineId)-\(state.romanizeJapanese)-\(state.romanizeKorean)-\(state.romanizeChinese)-\(state.translateLyrics)-\(state.translationLanguage.rawValue)"
-                )
-                .transition(LineTransition.transition(for: state.lineTransitionStyle))
+                    OverlayHiddenPaused(visibilityState: state.visibilityState) { hidden in
+                        KaraokeLineView(
+                            text: state.currentText,
+                            state: state,
+                            font: state.fontOption.font(size: state.fontSize, weight: state.fontWeight),
+                            measureFont: state.fontOption.nsFont(size: state.fontSize, weight: state.fontWeight),
+                            unsungColor: activeUnsungColor,
+                            sungColor: activeSungColor,
+                            karaokeEnabled: state.karaokeAnimationEnabled,
+                            isPlaying: !hidden && state.isEnabled && state.isPlaying,
+                            lowCPUMode: state.lowCPUMode,
+                            sweepFrameRate: state.sweepFrameRate,
+                            glowEnabled: state.karaokeGlowEnabled,
+                            wordPopEnabled: state.wordPopEnabled,
+                            typingCaretEnabled: state.typingCaretEnabled
+                        )
+                    }
+                    .id(
+                        "\(state.currentLineId)-\(state.romanizeJapanese)-\(state.romanizeKorean)-\(state.romanizeChinese)-\(state.translateLyrics)-\(state.translationLanguage.rawValue)"
+                    )
+                    .transition(LineTransition.transition(for: state.lineTransitionStyle))
                 }
                 // Old and new line overlap in one clipped slot, so slides travel the bar instead of spilling out of it.
                 .clipped()
@@ -318,7 +320,7 @@ struct LyricsOverlayView: View {
                 )
 
                 if state.showTrackTitle, !state.trackSummary.isEmpty, state.trackSummary != "Not Playing" {
-                    OverlayHiddenPaused(hoverState: state.hoverState) { hidden in
+                    OverlayHiddenPaused(visibilityState: state.visibilityState) { hidden in
                         HStack(spacing: 5) {
                             MarqueeTrackLabelView(
                                 text: state.trackSummary,
@@ -342,7 +344,7 @@ struct LyricsOverlayView: View {
                 }
 
                 if state.showSyncBadge, let badge = state.audioSyncStatus.overlayBadge {
-                    OverlayHiddenPaused(hoverState: state.hoverState) { hidden in
+                    OverlayHiddenPaused(visibilityState: state.visibilityState) { hidden in
                         SyncStatusBadgeView(
                             badge: badge,
                             compact: !badge.isAnimating && hideSyncedBadge,
@@ -386,11 +388,11 @@ struct LyricsOverlayView: View {
 }
 
 private struct OverlayHiddenPaused<Content: View>: View {
-    @ObservedObject var hoverState: OverlayHoverState
+    @ObservedObject var visibilityState: OverlayVisibilityState
     @ViewBuilder let content: (Bool) -> Content
 
     var body: some View {
-        content(hoverState.isOverlayHidden)
+        content(visibilityState.isOverlayHidden)
     }
 }
 
@@ -514,50 +516,206 @@ private struct MarqueeTrackLabelView: View {
     let lowCPUMode: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var startDate: Date = .now
 
-    private var measuredTextWidth: CGFloat {
-        let font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+    private static let font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+    @MainActor private static var widthCache: [String: CGFloat] = [:]
+
+    @MainActor
+    private static func measureWidth(for text: String) -> CGFloat {
+        if let cached = widthCache[text] {
+            return cached
+        }
         let size = (text as NSString).size(withAttributes: [.font: font])
-        return ceil(size.width) + 2
+        let width = ceil(size.width) + 2
+        if widthCache.count >= 64 {
+            widthCache.removeAll()
+        }
+        widthCache[text] = width
+        return width
     }
 
     var body: some View {
-        let textWidth = measuredTextWidth
+        let textWidth = Self.measureWidth(for: text)
         let needsScroll = textWidth > maxWidth + 1 && !reduceMotion
         let displayWidth = textWidth > maxWidth + 1 ? maxWidth : textWidth
-        let interval = lowCPUMode ? (1.0 / 10.0) : (1.0 / 30.0)
 
-        TimelineView(.animation(minimumInterval: interval, paused: !isPlaying || !needsScroll)) { timeline in
-            let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
-            let xOffset: CGFloat = needsScroll
-                ? MarqueeScrollCalculator.offset(
-                    at: elapsed,
-                    textWidth: textWidth,
-                    containerWidth: maxWidth
-                )
-                : 0
+        MarqueeTrackLayerView(
+            text: text,
+            font: Self.font,
+            color: color,
+            textWidth: textWidth,
+            needsScroll: needsScroll,
+            isPlaying: isPlaying,
+            lowCPUMode: lowCPUMode
+        )
+        .frame(width: displayWidth, height: 14, alignment: .leading)
+        .clipped()
+    }
+}
 
-            HStack(spacing: MarqueeScrollCalculator.gap) {
-                labelText
-                if needsScroll {
-                    labelText
-                }
-            }
-            .offset(x: xOffset)
-            .frame(width: displayWidth, alignment: .leading)
-            .clipped()
-        }
-        .onChange(of: text) { _ in
-            startDate = .now
+private struct MarqueeTrackLayerView: NSViewRepresentable {
+    let text: String
+    let font: NSFont
+    let color: Color
+    let textWidth: CGFloat
+    let needsScroll: Bool
+    let isPlaying: Bool
+    let lowCPUMode: Bool
+
+    func makeNSView(context _: Context) -> MarqueeTrackLayerNSView {
+        let view = MarqueeTrackLayerNSView()
+        view.apply(self)
+        return view
+    }
+
+    func updateNSView(_ nsView: MarqueeTrackLayerNSView, context _: Context) {
+        nsView.apply(self)
+    }
+
+    static func dismantleNSView(_ nsView: MarqueeTrackLayerNSView, coordinator _: ()) {
+        nsView.tearDown()
+    }
+}
+
+@MainActor
+private final class MarqueeTrackLayerNSView: NSView {
+    private struct RenderKey: Equatable {
+        let text: String
+        let colorCG: CGColor
+        let scale: CGFloat
+        let appearanceName: String
+        let needsScroll: Bool
+    }
+
+    private struct AnimKey: Equatable {
+        let textWidth: CGFloat
+        let needsScroll: Bool
+        let isPlaying: Bool
+        let lowCPUMode: Bool
+    }
+
+    private let trackLayer = CALayer()
+    private var currentRenderKey: RenderKey?
+    private var currentAnimKey: AnimKey?
+    private var lastProps: MarqueeTrackLayerView?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.addSublayer(trackLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if let lastProps {
+            apply(lastProps)
         }
     }
 
-    private var labelText: some View {
-        Text(text)
-            .font(.system(size: 10.5, weight: .regular))
-            .foregroundStyle(color)
-            .fixedSize(horizontal: true, vertical: false)
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if let lastProps {
+            apply(lastProps)
+        }
+    }
+
+    func tearDown() {
+        trackLayer.removeAnimation(forKey: "marqueeScroll")
+        lastProps = nil
+    }
+
+    func apply(_ props: MarqueeTrackLayerView) {
+        lastProps = props
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        var resolvedColor: NSColor = .secondaryLabelColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolvedColor = NSColor(props.color).usingColorSpace(.sRGB) ?? NSColor(props.color)
+        }
+        let colorCG = resolvedColor.cgColor
+        let renderKey = RenderKey(
+            text: props.text,
+            colorCG: colorCG,
+            scale: scale,
+            appearanceName: effectiveAppearance.name.rawValue,
+            needsScroll: props.needsScroll
+        )
+
+        if renderKey != currentRenderKey {
+            currentRenderKey = renderKey
+            let attr = NSAttributedString(string: props.text, attributes: [.font: props.font, .foregroundColor: resolvedColor])
+            let ctLine = CTLineCreateWithAttributedString(attr)
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            _ = CTLineGetTypographicBounds(ctLine, &ascent, &descent, &leading)
+            let textHeight = ceil(max(1, ascent + descent))
+            let singleW = max(1, props.textWidth)
+            let gap = MarqueeScrollCalculator.gap
+            let totalW = props.needsScroll ? (singleW * 2 + gap) : singleW
+
+            let pxW = max(1, Int(ceil(totalW * scale)))
+            let pxH = max(1, Int(ceil(textHeight * scale)))
+            var cgImage: CGImage?
+            if let ctx = CGContext(
+                data: nil,
+                width: pxW,
+                height: pxH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGImageByteOrderInfo.order32Host.rawValue
+            ) {
+                ctx.scaleBy(x: scale, y: scale)
+                ctx.textPosition = CGPoint(x: 0, y: descent)
+                CTLineDraw(ctLine, ctx)
+                if props.needsScroll {
+                    ctx.textPosition = CGPoint(x: singleW + gap, y: descent)
+                    CTLineDraw(ctLine, ctx)
+                }
+                cgImage = ctx.makeImage()
+            }
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            trackLayer.contents = cgImage
+            trackLayer.contentsScale = scale
+            let yOffset = max(0, (14.0 - textHeight) * 0.5)
+            trackLayer.frame = CGRect(x: 0, y: yOffset, width: totalW, height: textHeight)
+            CATransaction.commit()
+        }
+
+        let animKey = AnimKey(
+            textWidth: props.textWidth,
+            needsScroll: props.needsScroll,
+            isPlaying: props.isPlaying,
+            lowCPUMode: props.lowCPUMode
+        )
+        guard animKey != currentAnimKey else { return }
+        currentAnimKey = animKey
+
+        trackLayer.removeAnimation(forKey: "marqueeScroll")
+        if props.needsScroll, props.isPlaying {
+            let speed = 24.0
+            let pauseDuration = 1.6
+            let travel = Double(props.textWidth + MarqueeScrollCalculator.gap)
+            let cycle = pauseDuration + travel / speed
+            let anim = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            anim.values = [0.0, 0.0, -travel]
+            anim.keyTimes = [0.0, NSNumber(value: pauseDuration / cycle), 1.0]
+            anim.duration = cycle
+            anim.repeatCount = .infinity
+            anim.calculationMode = .linear
+            anim.preferredFrameRateRange = props.lowCPUMode
+                ? CAFrameRateRange(minimum: 10, maximum: 15, preferred: 10)
+                : CAFrameRateRange(minimum: 24, maximum: 60, preferred: 30)
+            trackLayer.add(anim, forKey: "marqueeScroll")
+        }
     }
 }
 

@@ -15,6 +15,7 @@ final class OverlayWindowController {
     private var localMouseDownMonitor: Any?
     private var keyDownMonitor: Any?
     private var screenObserver: NSObjectProtocol?
+    private var workspaceObserver: NSObjectProtocol?
     private var hoverCheckTimer: Timer?
 
     private var isHovered = false
@@ -29,7 +30,7 @@ final class OverlayWindowController {
         setupPanel()
         observeState()
         observeScreens()
-        startHoverMonitoring()
+        updateHoverMonitoringState()
     }
 
     deinit {
@@ -41,6 +42,7 @@ final class OverlayWindowController {
         if let m = localMouseDownMonitor { NSEvent.removeMonitor(m) }
         if let m = keyDownMonitor { NSEvent.removeMonitor(m) }
         if let observer = screenObserver { NotificationCenter.default.removeObserver(observer) }
+        if let observer = workspaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
     }
 
     private func setupPanel() {
@@ -73,15 +75,22 @@ final class OverlayWindowController {
         view.autoresizingMask = [.width, .height]
         panel.contentView = view
 
-        panel.orderFrontRegardless()
+        if state.shouldShowOverlay {
+            panel.orderFrontRegardless()
+        }
         self.panel = panel
         self.hostingView = view
     }
 
     private func observeState() {
-        Publishers.CombineLatest4(state.$isEnabled, state.$isPlaying, state.$currentText, state.$hoverMode)
+        let hasText = state.$currentText
+            .map { !$0.isEmpty }
+            .removeDuplicates()
+
+        Publishers.CombineLatest4(state.$isEnabled, state.$isPlaying, hasText, state.$hoverMode)
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _, _, _ in
+                self?.updateHoverMonitoringState()
                 self?.refreshVisibility()
             }
             .store(in: &cancellables)
@@ -185,7 +194,16 @@ final class OverlayWindowController {
         panel?.setFrame(frame, display: true)
     }
 
+    private func updateHoverMonitoringState() {
+        if state.shouldShowOverlay {
+            startHoverMonitoring()
+        } else {
+            stopHoverMonitoring()
+        }
+    }
+
     private func startHoverMonitoring() {
+        guard mouseMoveMonitor == nil else { return }
         mouseMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
             Task { @MainActor in
                 self?.evaluateMouseLocation()
@@ -216,7 +234,37 @@ final class OverlayWindowController {
             }
         }
 
-        // Only run the periodic hover check while hovered or a menu is open (0 CPU wakeups otherwise).
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isMenuLikelyOpen else { return }
+                self.isMenuLikelyOpen = false
+                self.evaluateMouseLocation()
+            }
+        }
+
+        // Only run the periodic hover check while hovered (0 CPU wakeups otherwise).
+    }
+
+    private func stopHoverMonitoring() {
+        ensureHoverCheckTimer(false)
+        unhoverWorkItem?.cancel()
+        unhoverWorkItem = nil
+        if let m = mouseMoveMonitor { NSEvent.removeMonitor(m); mouseMoveMonitor = nil }
+        if let m = localMouseMoveMonitor { NSEvent.removeMonitor(m); localMouseMoveMonitor = nil }
+        if let m = mouseDownMonitor { NSEvent.removeMonitor(m); mouseDownMonitor = nil }
+        if let m = localMouseDownMonitor { NSEvent.removeMonitor(m); localMouseDownMonitor = nil }
+        if let m = keyDownMonitor { NSEvent.removeMonitor(m); keyDownMonitor = nil }
+        if let observer = workspaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            workspaceObserver = nil
+        }
+        isHovered = false
+        isMenuLikelyOpen = false
+        state.cursorLocalX = nil
     }
 
     private func ensureHoverCheckTimer(_ active: Bool) {
@@ -281,7 +329,7 @@ final class OverlayWindowController {
                 unhoverWorkItem = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
             }
-        } else if !isHovered && !isMenuLikelyOpen {
+        } else if !isHovered {
             ensureHoverCheckTimer(false)
         }
     }
@@ -296,15 +344,31 @@ final class OverlayWindowController {
             return screen.auxiliaryTopLeftArea == nil && (screen.frame.maxY - screen.visibleFrame.maxY) < 1
         }()
         let visible = state.shouldShowOverlay && !hiddenByHover && !isMenuLikelyOpen && !hiddenByFullscreen
-        state.hoverState.isOverlayHidden = !visible
+        state.setOverlayHidden(!visible)
         let targetAlpha: CGFloat = visible ? 1.0 : 0.0
 
-        guard abs(panel.alphaValue - targetAlpha) > 0.01 else { return }
+        if visible, !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
+
+        guard abs(panel.alphaValue - targetAlpha) > 0.01 else {
+            if !visible, panel.isVisible {
+                panel.orderOut(nil)
+            }
+            return
+        }
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = visible ? 0.08 : 0.05
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = targetAlpha
+        } completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self, let panel = self.panel, self.state.visibilityState.isOverlayHidden else { return }
+                if panel.alphaValue <= 0.01 {
+                    panel.orderOut(nil)
+                }
+            }
         }
     }
 }
