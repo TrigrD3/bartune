@@ -178,7 +178,9 @@ final class LyricsMatcherTests: XCTestCase {
         XCTAssertFalse(LyricsMatcher.isUnwantedVariant(candidateTitle: "Discover", expectedTitle: "Discover"))
         XCTAssertFalse(LyricsMatcher.isUnwantedVariant(candidateTitle: "Undercover", expectedTitle: "Other"))
         XCTAssertTrue(LyricsMatcher.isUnwantedVariant(candidateTitle: "Alive (Live)", expectedTitle: "Alive"))
+        XCTAssertTrue(LyricsMatcher.isUnwantedVariant(candidateTitle: "Song (Live演唱会)", expectedTitle: "Song"))
         XCTAssertFalse(LyricsMatcher.artistMatches(candidateArtists: ["Various Artists"], expectedArtist: "V"))
         XCTAssertTrue(LyricsMatcher.artistMatches(candidateArtists: ["V"], expectedArtist: "V"))
+        XCTAssertTrue(LyricsMatcher.artistMatches(candidateArtists: ["IU, SUGA"], expectedArtist: "IU"))
     }
 }

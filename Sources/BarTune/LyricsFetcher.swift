@@ -486,7 +486,25 @@ enum LyricsMatcher {
         "karaoke", "instrumental", "cover", "live", "tour", "dome", "remix", "sped up", "slowed",
     ].map { keyword in
         let escaped = NSRegularExpression.escapedPattern(for: keyword)
-        return (keyword, try! NSRegularExpression(pattern: "\\b\(escaped)\\b", options: .caseInsensitive))
+        return (keyword, try! NSRegularExpression(pattern: "(?<![A-Za-z0-9])\(escaped)(?![A-Za-z0-9])", options: .caseInsensitive))
+    }
+
+    private static let artistSplitRegex = try! NSRegularExpression(
+        pattern: #"(?:[,&/、·×]|\b(?:feat\.?|ft\.?|featuring)\b)"#,
+        options: .caseInsensitive
+    )
+
+    private static func normalizedArtistTokens(_ raw: String) -> [String] {
+        let nsRaw = raw as NSString
+        let replaced = artistSplitRegex.stringByReplacingMatches(
+            in: raw,
+            range: NSRange(location: 0, length: nsRaw.length),
+            withTemplate: "\u{1F}"
+        )
+        return replaced
+            .components(separatedBy: "\u{1F}")
+            .map(normalize)
+            .filter { !$0.isEmpty }
     }
 
     static func normalize(_ text: String) -> String {
@@ -501,11 +519,16 @@ enum LyricsMatcher {
         let expected = normalize(expectedArtist)
         guard !expected.isEmpty else { return true }
         guard !candidateArtists.isEmpty else { return false }
+        let expectedTokens = Set(normalizedArtistTokens(expectedArtist))
 
         return candidateArtists.contains { raw in
             let candidate = normalize(raw)
             guard !candidate.isEmpty else { return false }
             if candidate == expected {
+                return true
+            }
+            let candidateTokens = normalizedArtistTokens(raw)
+            if candidateTokens.contains(expected) || !expectedTokens.isDisjoint(with: candidateTokens) {
                 return true
             }
             guard min(candidate.count, expected.count) >= 3 else {
