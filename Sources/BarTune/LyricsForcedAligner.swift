@@ -964,6 +964,11 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         // The window stays pending until its prediction succeeds, so `finishRun` can score it again.
         holdsFrames = true
 
+        // Clear the retained tail before calling the model so that a failed prediction
+        // cannot leak heldBackFrames from an earlier prediction into finishRun().
+        heldBackFrames.removeAll(keepingCapacity: true)
+        heldBackFrameCount = 0
+
         var window = [Float](repeating: 0, count: windowSize)
         if !history.isEmpty {
             let offset = windowSize - history.count
@@ -999,11 +1004,12 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             committedFrames += keepEnd - keepStart
         }
         if holdingBack, keepEnd < frameCount {
-            let tailStart = keepEnd * vocab
+            let tailFrameStart = max(keepStart, keepEnd)
+            let tailStart = tailFrameStart * vocab
             let tailEnd = frameCount * vocab
-            if tailStart >= 0, tailEnd <= logProbs.count, logProbs[tailStart..<tailEnd].allSatisfy(\.isFinite) {
+            if tailFrameStart < frameCount, tailStart >= 0, tailEnd <= logProbs.count, logProbs[tailStart..<tailEnd].allSatisfy(\.isFinite) {
                 heldBackFrames = Array(logProbs[tailStart..<tailEnd])
-                heldBackFrameCount = frameCount - keepEnd
+                heldBackFrameCount = frameCount - tailFrameStart
             } else {
                 heldBackFrames.removeAll(keepingCapacity: true)
                 heldBackFrameCount = 0
