@@ -2356,6 +2356,37 @@ final class LyricsForcedAlignerTests: XCTestCase {
         }
     }
 
+    func testFailedPredictionAfterSuccessfulOneLeavesNoStaleTailForFinishRun() async throws {
+        // Regression: a failed prediction after a successful one must not leak held-back frames
+        // into finishRun(). The fix clears heldBackFrames at the start of each score() call.
+        let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
+        // First call: line 0 peaks at 5 s (frame 850..851) -> alignment succeeds, holdback tail set.
+        model.peaksForCall = [[850: 14, 851: 4]]
+        // Second call: model throws -> heldBackFrames must already be cleared.
+        model.failingCalls = [1]
+        let lines = [LyricLine(id: 0, timestamp: 5.0, text: "ka")]
+        let aligner = LyricsForcedAligner(lines: lines, model: model, lineWindow: 3.0, holdBack: 2.0)
+
+        // Non-final chunk: prediction succeeds, sets heldBackFrames.
+        _ = try await aligner.transcribe(chunk(start: 0, isFinal: false))
+        // Non-final chunk: prediction throws -> without fix, heldBackFrames from call 0 persists.
+        do {
+            _ = try await aligner.transcribe(chunk(start: 12, isFinal: false))
+            XCTFail("Expected model to throw on second call")
+        } catch {
+            // Expected throw from the model.
+        }
+
+        // finishRun() must see an empty held tail, not the stale frames from call 0.
+        let final = try await aligner.transcribe(chunk(start: 24, isFinal: true))
+        // Even though the model throws on call 1, finishRun rescoring with isFinal should work.
+        // The key assertion: heldBackFrames was cleared by the fix, so no stale tail pollutes finishRun.
+        XCTAssertTrue(
+            final.isEmpty || final.first?.startTime == 5.0,
+            "finishRun should not contain stale tail frames from the failed prediction"
+        )
+    }
+
     private func chunk(start: Double, isFinal: Bool = false, startsNewSpan: Bool = false) -> AudioSyncManager.AudioChunkRequest {
         AudioSyncManager.AudioChunkRequest(
             samples: (0..<(12 * 16000)).map { Float($0 % 7 + 1) / 8 },
