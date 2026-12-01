@@ -1,3 +1,4 @@
+import Accelerate
 import AppKit
 import AVFoundation
 import CoreAudio
@@ -190,8 +191,15 @@ final class StereoAudioResampler {
                 samples = Array(UnsafeBufferPointer(start: data.bindMemory(to: Float.self, capacity: count), count: count))
             } else {
                 let count = Int(buffer.mDataByteSize) / MemoryLayout<Int16>.size
-                samples = UnsafeBufferPointer(start: data.bindMemory(to: Int16.self, capacity: count), count: count)
-                    .map { Float($0) / 32768.0 }
+                var converted = [Float](repeating: 0, count: count)
+                let srcPtr = data.bindMemory(to: Int16.self, capacity: count)
+                var scale: Float = 1.0 / 32768.0
+                converted.withUnsafeMutableBufferPointer { dst in
+                    guard let d = dst.baseAddress else { return }
+                    vDSP_vflt16(srcPtr, 1, d, 1, vDSP_Length(count))
+                    vDSP_vsmul(d, 1, &scale, d, 1, vDSP_Length(count))
+                }
+                samples = converted
             }
             channels.append(contentsOf: AudioSampleExtractor.deinterleave(samples, channelCount: max(1, Int(buffer.mNumberChannels))))
         }
@@ -207,13 +215,25 @@ final class StereoAudioResampler {
         // Mix down >2 channels to stereo before resampling so AVAudioConverter stays 2-channel.
         let stereoOrMono: [[Float]]
         if channels.count == 1 {
-            stereoOrMono = [Array(first.prefix(frameCount))]
+            stereoOrMono = first.count == frameCount ? channels : [Array(first.prefix(frameCount))]
         } else if channels.count == 2 {
-            stereoOrMono = [Array(channels[0].prefix(frameCount)), Array(channels[1].prefix(frameCount))]
+            if channels[0].count == frameCount, channels[1].count == frameCount {
+                stereoOrMono = channels
+            } else {
+                stereoOrMono = [Array(channels[0].prefix(frameCount)), Array(channels[1].prefix(frameCount))]
+            }
         } else {
             let (mid, side) = AudioSampleExtractor.midSide(channels: channels)
-            let left = zip(mid, side).map { $0 + $1 }
-            let right = zip(mid, side).map { $0 - $1 }
+            var left = [Float](repeating: 0, count: mid.count)
+            var right = [Float](repeating: 0, count: mid.count)
+            let n = vDSP_Length(mid.count)
+            mid.withUnsafeBufferPointer { mBuf in
+                side.withUnsafeBufferPointer { sBuf in
+                    guard let m = mBuf.baseAddress, let s = sBuf.baseAddress else { return }
+                    vDSP_vadd(m, 1, s, 1, &left, 1, n)
+                    vDSP_vsub(s, 1, m, 1, &right, 1, n)
+                }
+            }
             stereoOrMono = [left, right]
         }
 
@@ -281,10 +301,20 @@ final class StereoAudioResampler {
 
         let outFrames = Int(outBuffer.frameLength)
         let outChCount = Int(outputFormat.channelCount)
-        let outChannels: [[Float]] = (0..<outChCount).map { ch in
-            Array(UnsafeBufferPointer(start: outChannelData[ch], count: outFrames))
+        if outChCount == 1 {
+            return (Array(UnsafeBufferPointer(start: outChannelData[0], count: outFrames)), [])
         }
-        return AudioSampleExtractor.midSide(channels: outChannels)
+        var mid = [Float](repeating: 0, count: outFrames)
+        var side = [Float](repeating: 0, count: outFrames)
+        let n = vDSP_Length(outFrames)
+        var half: Float = 0.5
+        let left = outChannelData[0]
+        let right = outChannelData[1]
+        vDSP_vadd(left, 1, right, 1, &mid, 1, n)
+        vDSP_vsmul(mid, 1, &half, &mid, 1, n)
+        vDSP_vsub(right, 1, left, 1, &side, 1, n)
+        vDSP_vsmul(side, 1, &half, &side, 1, n)
+        return (mid, side)
     }
 
     func reset() {
@@ -532,7 +562,7 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
 
     /// Transfers raw buffers from HAL to a serial worker through a bounded, preallocated FIFO.
     final class RawIOBufferHandoff: @unchecked Sendable {
-        private final class Slot {
+        private struct Slot {
             let buffers: UnsafeMutableAudioBufferListPointer
             let storage: UnsafeMutableRawPointer
             var hostTimeNanos: UInt64?
@@ -545,7 +575,7 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
                 memset(storage, 0, bufferCount * bytesPerBuffer)
             }
 
-            deinit {
+            func deallocate() {
                 buffers.unsafeMutablePointer.deallocate()
                 storage.deallocate()
             }
@@ -554,7 +584,7 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
         static let slotCount = 64
 
         private let lock: os_unfair_lock_t
-        private let slots: [Slot]
+        private let slots: UnsafeMutablePointer<Slot>
         private let maxBuffers: Int
         private let bytesPerBuffer: Int
         private var readIndex = 0
@@ -578,8 +608,9 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
             let byteCount = maxFrames * Int(format.mBytesPerFrame)
             let alignment = MemoryLayout<Float>.alignment
             bytesPerBuffer = (byteCount + alignment - 1) / alignment * alignment
-            slots = (0..<Self.slotCount).map { [maxBuffers, bytesPerBuffer] _ in
-                Slot(bufferCount: maxBuffers, bytesPerBuffer: bytesPerBuffer)
+            slots = .allocate(capacity: Self.slotCount)
+            for index in 0..<Self.slotCount {
+                slots.advanced(by: index).initialize(to: Slot(bufferCount: maxBuffers, bytesPerBuffer: bytesPerBuffer))
             }
             self.onBuffer = onBuffer
             ready = DispatchSource.makeUserDataAddSource(queue: workerQueue)
@@ -589,6 +620,11 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
 
         deinit {
             ready.cancel()
+            for index in 0..<Self.slotCount {
+                slots.advanced(by: index).pointee.deallocate()
+            }
+            slots.deinitialize(count: Self.slotCount)
+            slots.deallocate()
             lock.deinitialize(count: 1)
             lock.deallocate()
         }
@@ -605,52 +641,56 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
             droppedBuffer = true
             let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: bufferList))
             guard !buffers.isEmpty, buffers.count <= maxBuffers, tryAcquireLock() else { return }
-            let slotIndex: Int? = pendingCount < slots.count
-                ? (readIndex + pendingCount) % slots.count
+            let slotIndex: Int? = pendingCount < Self.slotCount
+                ? (readIndex + pendingCount) % Self.slotCount
                 : nil
             os_unfair_lock_unlock(lock)
             guard let slotIndex else { return }
 
-            let slot = slots[slotIndex]
-            slot.buffers.unsafeMutablePointer.pointee.mNumberBuffers = UInt32(buffers.count)
+            let slotPtr = slots.advanced(by: slotIndex)
+            slotPtr.pointee.buffers.unsafeMutablePointer.pointee.mNumberBuffers = UInt32(buffers.count)
             for index in buffers.indices {
                 var buffer = buffers[index]
                 if let data = buffer.mData, buffer.mDataByteSize > 0 {
                     guard Int(buffer.mDataByteSize) <= bytesPerBuffer else { return }
-                    let destination = slot.storage.advanced(by: index * bytesPerBuffer)
+                    let destination = slotPtr.pointee.storage.advanced(by: index * bytesPerBuffer)
                     destination.copyMemory(from: data, byteCount: Int(buffer.mDataByteSize))
                     buffer.mData = destination
                 } else {
                     buffer.mData = nil
                 }
-                slot.buffers[index] = buffer
+                slotPtr.pointee.buffers[index] = buffer
             }
 
-            slot.hostTimeNanos = inputTime.pointee.mFlags.contains(.hostTimeValid)
+            slotPtr.pointee.hostTimeNanos = inputTime.pointee.mFlags.contains(.hostTimeValid)
                 ? AudioConvertHostTimeToNanos(inputTime.pointee.mHostTime)
                 : nil
-            slot.startsNewSpan = startsNewSpan
+            slotPtr.pointee.startsNewSpan = startsNewSpan
 
             guard tryAcquireLock() else { return }
+            let wasEmpty = pendingCount == 0
             pendingCount += 1
             os_unfair_lock_unlock(lock)
             droppedBuffer = false
-            ready.add(data: 1)
+            if wasEmpty {
+                ready.add(data: 1)
+            }
         }
 
         private func drain() {
             while true {
                 os_unfair_lock_lock(lock)
-                let slot = pendingCount > 0 ? slots[readIndex] : nil
+                let currentIndex = pendingCount > 0 ? readIndex : nil
                 os_unfair_lock_unlock(lock)
-                guard let slot else { break }
+                guard let currentIndex else { break }
 
-                let channels = StereoAudioResampler.extractChannels(from: slot.buffers.unsafePointer, asbd: format)
-                let hostTimeNanos = slot.hostTimeNanos
-                let startsNewSpan = slot.startsNewSpan
+                let slotPtr = slots.advanced(by: currentIndex)
+                let channels = StereoAudioResampler.extractChannels(from: slotPtr.pointee.buffers.unsafePointer, asbd: format)
+                let hostTimeNanos = slotPtr.pointee.hostTimeNanos
+                let startsNewSpan = slotPtr.pointee.startsNewSpan
                 // Keep the slot occupied until decoding has finished reading its bytes.
                 os_unfair_lock_lock(lock)
-                readIndex = (readIndex + 1) % slots.count
+                readIndex = (readIndex + 1) % Self.slotCount
                 pendingCount -= 1
                 os_unfair_lock_unlock(lock)
                 onBuffer(ProcessTapAudioBuffer(channels: channels, hostTimeNanos: hostTimeNanos, startsNewSpan: startsNewSpan))

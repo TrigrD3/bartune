@@ -1,7 +1,23 @@
+import Accelerate
 import Foundation
 
 /// Second-order band-pass made of a high-pass and a low-pass biquad (RBJ cookbook, Butterworth Q).
 struct VoiceBandFilter: Sendable {
+    private final class BiquadSetup: @unchecked Sendable {
+        let setup: vDSP_biquad_Setup
+
+        init?(coefficients: [Double]) {
+            guard let setup = coefficients.withUnsafeBufferPointer({ ptr in
+                ptr.baseAddress.flatMap { vDSP_biquad_CreateSetup($0, 2) }
+            }) else { return nil }
+            self.setup = setup
+        }
+
+        deinit {
+            vDSP_biquad_DestroySetup(setup)
+        }
+    }
+
     private struct Biquad: Sendable {
         var b0: Float = 1, b1: Float = 0, b2: Float = 0, a1: Float = 0, a2: Float = 0
         var x1: Float = 0, x2: Float = 0, y1: Float = 0, y2: Float = 0
@@ -37,14 +53,40 @@ struct VoiceBandFilter: Sendable {
 
     private var highPass: Biquad
     private var lowPass: Biquad
+    private let setup: BiquadSetup?
+    private var delays: [Float] = [Float](repeating: 0, count: 6)
 
     init(sampleRate: Double, low: Double = 250, high: Double = 3500) {
-        highPass = .make(highPass: true, cutoff: low, sampleRate: sampleRate)
-        lowPass = .make(highPass: false, cutoff: high, sampleRate: sampleRate)
+        let hp = Biquad.make(highPass: true, cutoff: low, sampleRate: sampleRate)
+        let lp = Biquad.make(highPass: false, cutoff: high, sampleRate: sampleRate)
+        highPass = hp
+        lowPass = lp
+        let coeffs: [Double] = [
+            Double(hp.b0), Double(hp.b1), Double(hp.b2), Double(hp.a1), Double(hp.a2),
+            Double(lp.b0), Double(lp.b1), Double(lp.b2), Double(lp.a1), Double(lp.a2),
+        ]
+        setup = BiquadSetup(coefficients: coeffs)
     }
 
     mutating func process(_ x: Float) -> Float {
         lowPass.process(highPass.process(x))
+    }
+
+    mutating func processBatch(_ samples: [Float]) -> [Float] {
+        guard !samples.isEmpty else { return [] }
+        guard let setup else {
+            return samples.map { process($0) }
+        }
+        var output = [Float](repeating: 0, count: samples.count)
+        samples.withUnsafeBufferPointer { src in
+            output.withUnsafeMutableBufferPointer { dst in
+                delays.withUnsafeMutableBufferPointer { del in
+                    guard let s = src.baseAddress, let d = dst.baseAddress, let dl = del.baseAddress else { return }
+                    vDSP_biquad(setup.setup, dl, s, 1, d, 1, vDSP_Length(samples.count))
+                }
+            }
+        }
+        return output
     }
 }
 
@@ -97,12 +139,42 @@ struct VocalEnvelope: Sendable {
         fileprivate let time: Double
     }
 
+    struct Delta: Sendable {
+        let startsNewSegment: Bool
+        let start: Double
+        let step: Double
+        let captureIndex: Int
+        let levels: [Float]
+        let minPeaks: [Float]
+        let maxPeaks: [Float]
+    }
+
     /// Appends captured audio starting at `startTime` (track seconds); `side` is empty for mono audio.
     /// Audio that doesn't continue the last append (a seek, a gap, a rate change) starts a new segment.
     mutating func append(mid: [Float], side: [Float], sampleRate: Double, startTime: Double, rate: Double, startsNewSpan: Bool = false) {
-        guard sampleRate > 0, rate > 0, !mid.isEmpty else { return }
+        _ = appendReturningDelta(
+            mid: mid,
+            side: side,
+            sampleRate: sampleRate,
+            startTime: startTime,
+            rate: rate,
+            startsNewSpan: startsNewSpan
+        )
+    }
+
+    @discardableResult
+    mutating func appendReturningDelta(
+        mid: [Float],
+        side: [Float],
+        sampleRate: Double,
+        startTime: Double,
+        rate: Double,
+        startsNewSpan: Bool = false
+    ) -> Delta? {
+        guard sampleRate > 0, rate > 0, !mid.isEmpty else { return nil }
         let contiguous = expectedNextStart.map { abs($0 - startTime) <= 0.05 } ?? false
-        if startsNewSpan || !contiguous || sampleRate != self.sampleRate || abs(rate - self.rate) > 0.001 {
+        let startedNewSegment = startsNewSpan || !contiguous || sampleRate != self.sampleRate || abs(rate - self.rate) > 0.001
+        if startedNewSegment {
             self.sampleRate = sampleRate
             self.rate = rate
             midFilter = VoiceBandFilter(sampleRate: sampleRate)
@@ -119,7 +191,22 @@ struct VocalEnvelope: Sendable {
 
         let frameLength = Int(samplesPerFrame)
         let hasSide = side.count == mid.count
+        let filteredMid = midFilter.processBatch(mid)
+        let filteredSide = hasSide ? sideFilter.processBatch(side) : []
+        let expectedNewFrames = (pendingSamples + mid.count) / frameLength
         let segIdx = segments.count - 1
+        var deltaLevels: [Float] = []
+        var deltaMinPeaks: [Float] = []
+        var deltaMaxPeaks: [Float] = []
+        if expectedNewFrames > 0 {
+            segments[segIdx].levels.reserveCapacity(segments[segIdx].levels.count + expectedNewFrames)
+            segments[segIdx].minPeaks.reserveCapacity(segments[segIdx].minPeaks.count + expectedNewFrames)
+            segments[segIdx].maxPeaks.reserveCapacity(segments[segIdx].maxPeaks.count + expectedNewFrames)
+            deltaLevels.reserveCapacity(expectedNewFrames)
+            deltaMinPeaks.reserveCapacity(expectedNewFrames)
+            deltaMaxPeaks.reserveCapacity(expectedNewFrames)
+        }
+
         for index in mid.indices {
             let sample = mid[index]
             if hasSide {
@@ -134,18 +221,24 @@ struct VocalEnvelope: Sendable {
                 if sample < frameMin { frameMin = sample }
                 if sample > frameMax { frameMax = sample }
             }
-            let m = midFilter.process(sample)
+            let m = filteredMid[index]
             midEnergy += m * m
             if hasSide {
-                let s = sideFilter.process(side[index])
+                let s = filteredSide[index]
                 sideEnergy += s * s
             }
             pendingSamples += 1
             if pendingSamples == frameLength {
                 let centre = max(midEnergy * 0.25, midEnergy - sideEnergy) / Float(frameLength)
-                segments[segIdx].levels.append(10 * log10(centre + 1e-10))
-                segments[segIdx].minPeaks.append(max(-1.0, min(0.0, frameMin)))
-                segments[segIdx].maxPeaks.append(min(1.0, max(0.0, frameMax)))
+                let level = 10 * log10(centre + 1e-10)
+                let minP = max(-1.0, min(0.0, frameMin))
+                let maxP = min(1.0, max(0.0, frameMax))
+                segments[segIdx].levels.append(level)
+                segments[segIdx].minPeaks.append(minP)
+                segments[segIdx].maxPeaks.append(maxP)
+                deltaLevels.append(level)
+                deltaMinPeaks.append(minP)
+                deltaMaxPeaks.append(maxP)
                 totalFrameCount += 1
                 midEnergy = 0
                 sideEnergy = 0
@@ -153,6 +246,39 @@ struct VocalEnvelope: Sendable {
                 frameMax = 0
                 pendingSamples = 0
             }
+        }
+        trimToCapacity()
+        guard !deltaLevels.isEmpty else { return nil }
+        return Delta(
+            startsNewSegment: startedNewSegment,
+            start: segments.last?.start ?? startTime,
+            step: segments.last?.step ?? (samplesPerFrame / sampleRate * rate),
+            captureIndex: captureIndex,
+            levels: deltaLevels,
+            minPeaks: deltaMinPeaks,
+            maxPeaks: deltaMaxPeaks
+        )
+    }
+
+    mutating func applyDelta(_ delta: Delta) {
+        if delta.startsNewSegment || segments.isEmpty || segments.last?.captureIndex != delta.captureIndex {
+            segments.append(
+                Segment(
+                    start: delta.start,
+                    step: delta.step,
+                    levels: delta.levels,
+                    minPeaks: delta.minPeaks,
+                    maxPeaks: delta.maxPeaks,
+                    captureIndex: delta.captureIndex
+                )
+            )
+            totalFrameCount += delta.levels.count
+        } else if !delta.levels.isEmpty {
+            let idx = segments.count - 1
+            segments[idx].levels.append(contentsOf: delta.levels)
+            segments[idx].minPeaks.append(contentsOf: delta.minPeaks)
+            segments[idx].maxPeaks.append(contentsOf: delta.maxPeaks)
+            totalFrameCount += delta.levels.count
         }
         trimToCapacity()
     }
@@ -226,11 +352,11 @@ struct VocalEnvelope: Sendable {
 
     /// Computes two percentiles in a single sort pass, once at least 5 s were heard.
     func percentiles(_ firstShare: Double, _ secondShare: Double) -> (Float, Float)? {
-        let all = segments.flatMap(\.levels)
+        var all = segments.flatMap(\.levels)
         guard all.count >= 500 else { return nil }
-        let sorted = all.sorted()
-        let first = sorted[min(sorted.count - 1, max(0, Int(Double(sorted.count) * firstShare)))]
-        let second = sorted[min(sorted.count - 1, max(0, Int(Double(sorted.count) * secondShare)))]
+        all.sort()
+        let first = all[min(all.count - 1, max(0, Int(Double(all.count) * firstShare)))]
+        let second = all[min(all.count - 1, max(0, Int(Double(all.count) * secondShare)))]
         return (first, second)
     }
 

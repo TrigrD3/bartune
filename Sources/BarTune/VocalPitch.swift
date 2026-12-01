@@ -160,7 +160,7 @@ struct VocalPitchContour: Sendable {
 
     private static func bandpassed(_ samples: [Float]) -> [Float] {
         var filter = VoiceBandFilter(sampleRate: Double(sampleRate), low: 80, high: 1200)
-        return samples.map { filter.process($0) }
+        return filter.processBatch(samples)
     }
 
     private static func centreWeight(side: [Float], offset: Int, midEnergy: Float) -> Float {
