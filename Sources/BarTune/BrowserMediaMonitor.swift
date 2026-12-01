@@ -299,6 +299,7 @@ enum BrowserMediaParser {
         let rawArtist: String
         let mediaId: String
         let roundedDuration: Int?
+        let liveURL: String?
     }
 
     static func parsePayloadWithChapterStart(
@@ -388,6 +389,8 @@ enum BrowserMediaParser {
             position: positionSec,
             playbackRate: playbackRate
         )
+        let rawLiveURL = (parts.count >= 13 ? parts[12] : "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let liveURL = isSupportedMusicURL(rawLiveURL, includeYouTubeVideos: includeYouTubeVideos) ? rawLiveURL : nil
         return ParsedBrowserPayload(
             snapshot: snapshot,
             chapterStart: chapterStart,
@@ -395,7 +398,8 @@ enum BrowserMediaParser {
             rawTitle: rawTitle,
             rawArtist: rawArtist,
             mediaId: isStandardYouTube || payloadHost == "music.youtube.com" ? mediaId : "",
-            roundedDuration: rawRoundedDuration
+            roundedDuration: rawRoundedDuration,
+            liveURL: liveURL
         )
     }
 }
@@ -429,7 +433,7 @@ final class BrowserMediaMonitor: @unchecked Sendable {
             ? "if((h==='youtube.com'||h==='www.youtube.com')&&document.querySelector('.html5-video-player.ad-showing'))return 'IDLE';"
             : ""
         return """
-        (function(){try{var p=location.protocol;if(p!=='https:'&&p!=='http:')return 'IDLE';var h=(location.hostname||'').toLowerCase();var sup=['music.youtube.com','open.spotify.com','soundcloud.com','music.apple.com'];var ok=sup.some(function(d){return h===d||h.endsWith('.'+d);})\(youtubeOriginClause);if(!ok)return 'IDLE';\(youtubeAdCheck)var els=Array.from(document.querySelectorAll('video,audio')).filter(function(e){return !e.paused&&isFinite(e.duration)&&e.duration>0;});var m=els.find(function(e){return !e.muted&&e.volume>0;})||els[0];if(!m)return 'IDLE';window.__barTuneActiveMedia=m;var md=(navigator.mediaSession&&navigator.mediaSession.metadata)?navigator.mediaSession.metadata:null;var t=(md&&md.title)||document.title||'';var a=(md&&md.artist)||'';var al=(md&&md.album)||'';var art='';if(md&&md.artwork&&md.artwork.length){art=md.artwork[md.artwork.length-1].src||'';}var ch='';\(youtubeChaptersBlock)var id='browser:'+h+':'+t+'|'+a;var rid=new URLSearchParams(location.search).get('v')||'';var s=String.fromCharCode(31);return ['BROWSER','playing',id,t,a,al,String(m.duration),String(m.currentTime),art,ch,String(m.playbackRate),rid].join(s);}catch(e){return 'IDLE';}})()
+        (function(){try{var p=location.protocol;if(p!=='https:'&&p!=='http:')return 'IDLE';var h=(location.hostname||'').toLowerCase();var sup=['music.youtube.com','open.spotify.com','soundcloud.com','music.apple.com'];var ok=sup.some(function(d){return h===d||h.endsWith('.'+d);})\(youtubeOriginClause);if(!ok)return 'IDLE';\(youtubeAdCheck)var els=Array.from(document.querySelectorAll('video,audio')).filter(function(e){return !e.paused&&isFinite(e.duration)&&e.duration>0;});var m=els.find(function(e){return !e.muted&&e.volume>0;})||els[0];if(!m)return 'IDLE';window.__barTuneActiveMedia=m;var md=(navigator.mediaSession&&navigator.mediaSession.metadata)?navigator.mediaSession.metadata:null;var t=(md&&md.title)||document.title||'';var a=(md&&md.artist)||'';var al=(md&&md.album)||'';var art='';if(md&&md.artwork&&md.artwork.length){art=md.artwork[md.artwork.length-1].src||'';}var ch='';\(youtubeChaptersBlock)var id='browser:'+h+':'+t+'|'+a;var rid=new URLSearchParams(location.search).get('v')||'';var s=String.fromCharCode(31);return ['BROWSER','playing',id,t,a,al,String(m.duration),String(m.currentTime),art,ch,String(m.playbackRate),rid,location.href||''].join(s);}catch(e){return 'IDLE';}})()
         """
     }
 
@@ -497,7 +501,11 @@ final class BrowserMediaMonitor: @unchecked Sendable {
                 return snapshot
             }
         }
-        lastActiveTab = nil
+        if let active = lastActiveTab,
+           !runningBundleIds.contains(active.browser.bundleId)
+           || !BrowserMediaParser.isSupportedMusicURL(active.expectedURL, includeYouTubeVideos: includeYouTubeVideos) {
+            lastActiveTab = nil
+        }
         return nil
     }
 
@@ -525,11 +533,17 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         else {
             return nil
         }
+        let effectiveURL = parsed.liveURL ?? tab.url
+        let effectiveTab = BrowserTabDescriptor(
+            windowIndex: tab.windowIndex,
+            tabIndex: tab.tabIndex,
+            url: effectiveURL
+        )
         lastActiveTab = ActiveBrowserTarget(
             browser: browser,
-            tab: tab,
+            tab: effectiveTab,
             trackId: parsed.snapshot.track?.id ?? "",
-            expectedURL: tab.url,
+            expectedURL: effectiveURL,
             chapterStart: parsed.chapterStart,
             chapterStarts: parsed.chapterStarts,
             expectedMediaTitle: parsed.rawTitle,

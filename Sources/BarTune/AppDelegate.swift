@@ -64,6 +64,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.setActivationPolicy(.accessory)
 
         setupStatusBarMenu()
+        appUpdater.confirmBeforeInstall = { [weak self] in
+            self?.lyricTimingEditorController?.confirmDiscardUnsavedChangesIfNeeded() ?? true
+        }
         overlayController = OverlayWindowController(state: state)
         settingsController = SettingsWindowController(
             state: state,

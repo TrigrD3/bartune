@@ -637,4 +637,35 @@ final class BrowserMediaParserTests: XCTestCase {
         XCTAssertTrue(js.contains(".html5-video-player.ad-showing"))
         XCTAssertTrue(js.contains("!e.muted&&e.volume>0"))
     }
+
+    func testFastPathUpdatesLiveURLAndPreservesTargetWhenPaused() {
+        let chrome = BrowserMediaMonitor.BrowserTarget(bundleId: "com.google.Chrome", appName: "Google Chrome", isSafari: false)
+        let tab = BrowserTabDescriptor(windowIndex: 1, tabIndex: 6, url: "https://music.youtube.com/watch?v=first")
+        let sep = "\u{1F}"
+        let firstPayload = [
+            "BROWSER", "playing", "browser:music.youtube.com:SongA|ArtistA",
+            "SongA", "ArtistA", "", "200.0", "10.0", "", "", "1.0", "first",
+            "https://music.youtube.com/watch?v=first",
+        ].joined(separator: sep)
+        let navigatedPayload = [
+            "BROWSER", "playing", "browser:music.youtube.com:SongB|ArtistB",
+            "SongB", "ArtistB", "", "220.0", "5.0", "", "", "1.0", "second",
+            "https://music.youtube.com/watch?v=second",
+        ].joined(separator: sep)
+
+        var response = firstPayload
+        let monitor = BrowserMediaMonitor(
+            listTabs: { $0 == chrome ? [tab] : [] },
+            probeTab: { _, _ in response }
+        )
+
+        XCTAssertNotNil(monitor.poll(runningBundleIds: ["com.google.Chrome"]))
+        response = navigatedPayload
+        XCTAssertNotNil(monitor.poll(runningBundleIds: ["com.google.Chrome"]))
+        XCTAssertEqual(monitor.lastActiveTab?.expectedURL, "https://music.youtube.com/watch?v=second")
+
+        response = "IDLE"
+        XCTAssertNil(monitor.poll(runningBundleIds: ["com.google.Chrome"]))
+        XCTAssertNotNil(monitor.lastActiveTab, "Paused browser playback must retain lastActiveTab for resume")
+    }
 }

@@ -159,10 +159,15 @@ struct AppInstaller: Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        let errorPipe = Pipe()
+        let stderrURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BarTune-stderr-\(UUID().uuidString).log")
+        FileManager.default.createFile(atPath: stderrURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: stderrURL) }
+        let stderrHandle = try FileHandle(forWritingTo: stderrURL)
+        defer { try? stderrHandle.close() }
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = errorPipe
+        process.standardError = stderrHandle
         let exitSemaphore = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in
             exitSemaphore.signal()
@@ -170,14 +175,17 @@ struct AppInstaller: Sendable {
         try process.run()
         if exitSemaphore.wait(timeout: .now() + timeoutSeconds) == .timedOut {
             process.terminate()
-            _ = exitSemaphore.wait(timeout: .now() + 2)
+            if exitSemaphore.wait(timeout: .now() + 2) == .timedOut {
+                Darwin.kill(process.processIdentifier, SIGKILL)
+                _ = exitSemaphore.wait(timeout: .now() + 2)
+            }
             throw NSError(
                 domain: "BarTune.AppInstaller",
                 code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "\((executable as NSString).lastPathComponent) timed out after \(Int(timeoutSeconds))s"]
             )
         }
-        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+        let errorData = (try? Data(contentsOf: stderrURL)) ?? Data()
         guard process.terminationStatus == 0 else {
             let message = String(data: errorData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

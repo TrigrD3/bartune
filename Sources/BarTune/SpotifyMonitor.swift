@@ -523,7 +523,6 @@ final class SpotifyMonitor {
                 onUpdate?(validBrowserSnap)
                 return
             }
-            lastTrackWasBrowser = false
             let snapshot = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
             lastSnapshot = snapshot
             lastPollDate = now

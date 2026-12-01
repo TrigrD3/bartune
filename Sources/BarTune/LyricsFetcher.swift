@@ -301,6 +301,7 @@ struct LyricsDiskCache: Sendable {
     }
 
     func removeTranslations(forTrackId trackId: String) {
+        migrateLegacyFilesIfNeeded()
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(
             at: directory,
@@ -990,6 +991,7 @@ actor LyricsFetcher {
             if Self.isCancellationError(error) {
                 throw CancellationError()
             }
+            transientFailure = true
             return (nil, nil)
         }
     }
@@ -1024,6 +1026,7 @@ actor LyricsFetcher {
             if Self.isCancellationError(error) {
                 throw CancellationError()
             }
+            transientFailure = true
             return nil
         }
     }
@@ -1053,6 +1056,7 @@ actor LyricsFetcher {
             if Self.isCancellationError(error) {
                 throw CancellationError()
             }
+            transientFailure = true
             return nil
         }
     }

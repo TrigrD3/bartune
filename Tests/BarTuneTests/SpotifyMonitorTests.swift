@@ -718,11 +718,10 @@ final class SpotifyMonitorTests: XCTestCase {
     }
 
     @MainActor
-    func testIdleBrowserClearsLastTrackWasBrowserRouting() async {
-        var returnBrowser = true
-        var routedCommands: [String] = []
+    func testStopClearsLastTrackWasBrowserRouting() async {
+        let routedCommands = MonitorLockedBox<[String]>([])
         let browserTrack = TrackInfo(
-            id: "browser:www.youtube.com:Song|Artist",
+            id: "browser:music.youtube.com:Song|Artist",
             title: "Song",
             artist: "Artist",
             album: "",
@@ -734,33 +733,29 @@ final class SpotifyMonitorTests: XCTestCase {
             runningBundleIds: { ["com.google.Chrome", "com.spotify.client"] },
             executeNativeScript: { "IDLE" },
             pollBrowser: { _, _ in
-                returnBrowser ? PlaybackSnapshot(isRunning: true, isPlaying: true, track: browserTrack, position: 5) : nil
+                PlaybackSnapshot(isRunning: true, isPlaying: true, track: browserTrack, position: 5)
             },
             executeTransportScript: { source in
-                routedCommands.append(source)
+                routedCommands.withLock { $0.append(source) }
             }
         )
         let monitor = SpotifyMonitor(dependencies: deps)
         let browserDone = expectation(description: "Browser poll")
-        let idleDone = expectation(description: "Idle poll")
-        var step = 0
-        monitor.onUpdate = { _ in
-            step += 1
-            if step == 1 { browserDone.fulfill() }
-            if step == 2 { idleDone.fulfill() }
+        var publishedTrackId: String?
+        monitor.onUpdate = { snap in
+            publishedTrackId = snap.track?.id
+            browserDone.fulfill()
         }
 
         monitor.poll()
         await fulfillment(of: [browserDone], timeout: 2.0)
+        XCTAssertEqual(publishedTrackId, browserTrack.id)
 
-        returnBrowser = false
-        monitor.poll()
-        await fulfillment(of: [idleDone], timeout: 2.0)
-
+        monitor.stop()
         monitor.sendCommand(.playPause)
-        let sent = await monitorWaitUntil { !routedCommands.isEmpty }
+        let sent = await monitorWaitUntil { routedCommands.withLock { !$0.isEmpty } }
         XCTAssertTrue(sent)
-        XCTAssertEqual(routedCommands.first?.contains("Spotify"), true)
+        XCTAssertEqual(routedCommands.withLock { $0.first?.contains("Spotify") }, true)
     }
 
     @MainActor
