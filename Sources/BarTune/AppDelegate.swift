@@ -137,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         workspaceCenter.publisher(for: NSWorkspace.willSleepNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.audioSyncManager.stopSync()
+                self?.audioSyncManager.stopLiveSession()
             }
             .store(in: &cancellables)
         workspaceCenter.publisher(for: NSWorkspace.didWakeNotification)
