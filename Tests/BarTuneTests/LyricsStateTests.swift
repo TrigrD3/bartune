@@ -643,4 +643,19 @@ final class LyricsStateTests: XCTestCase {
         // Deterministic eviction check: if the just-saved track is first in key order, it must still be skipped.
         XCTAssertEqual(LyricsState.evictionVictim(in: ["track:newest", "track:older"], excluding: "track:newest"), "track:older")
     }
+
+    func testCursorLocalXDoesNotTriggerLyricsStateObjectWillChange() throws {
+        let (state, ud, suiteName) = try makeIsolatedState()
+        defer { ud.removePersistentDomain(forName: suiteName) }
+
+        var stateChangedCount = 0
+        let cancellable = state.objectWillChange.sink { _ in
+            stateChangedCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        state.cursorLocalX = 42.0
+        XCTAssertEqual(state.hoverState.cursorLocalX, 42.0)
+        XCTAssertEqual(stateChangedCount, 0)
+    }
 }
