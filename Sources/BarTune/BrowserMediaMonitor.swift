@@ -18,6 +18,10 @@ enum BrowserMediaParser {
         "open.spotify.com",
         "soundcloud.com",
         "music.apple.com",
+        "listen.tidal.com",
+        "www.deezer.com",
+        "bandcamp.com",
+        "music.amazon.com",
     ]
 
     static let minChapterVideoDuration: Double = 600.0
@@ -416,7 +420,10 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         BrowserTarget(bundleId: "company.thebrowser.Browser", appName: "Arc", isSafari: false),
         BrowserTarget(bundleId: "com.brave.Browser", appName: "Brave Browser", isSafari: false),
         BrowserTarget(bundleId: "com.microsoft.edgemac", appName: "Microsoft Edge", isSafari: false),
+        BrowserTarget(bundleId: "com.vivaldi.Vivaldi", appName: "Vivaldi", isSafari: false),
+        BrowserTarget(bundleId: "com.operasoftware.Opera", appName: "Opera", isSafari: false),
         BrowserTarget(bundleId: "com.apple.Safari", appName: "Safari", isSafari: true),
+        BrowserTarget(bundleId: "com.kagi.kagimacOS", appName: "Orion", isSafari: true),
     ]
 
     // Compact JS evaluated in matched music tabs using the standard Web Media Session API
@@ -433,7 +440,7 @@ final class BrowserMediaMonitor: @unchecked Sendable {
             ? "if((h==='youtube.com'||h==='www.youtube.com')&&document.querySelector('.html5-video-player.ad-showing'))return 'IDLE';"
             : ""
         return """
-        (function(){try{var p=location.protocol;if(p!=='https:'&&p!=='http:')return 'IDLE';var h=(location.hostname||'').toLowerCase();var sup=['music.youtube.com','open.spotify.com','soundcloud.com','music.apple.com'];var ok=sup.some(function(d){return h===d||h.endsWith('.'+d);})\(youtubeOriginClause);if(!ok)return 'IDLE';\(youtubeAdCheck)var els=Array.from(document.querySelectorAll('video,audio')).filter(function(e){return !e.paused&&isFinite(e.duration)&&e.duration>0;});var m=els.find(function(e){return !e.muted&&e.volume>0;})||els[0];if(!m)return 'IDLE';window.__barTuneActiveMedia=m;var md=(navigator.mediaSession&&navigator.mediaSession.metadata)?navigator.mediaSession.metadata:null;var t=(md&&md.title)||document.title||'';var a=(md&&md.artist)||'';var al=(md&&md.album)||'';var art='';if(md&&md.artwork&&md.artwork.length){art=md.artwork[md.artwork.length-1].src||'';}var ch='';\(youtubeChaptersBlock)var id='browser:'+h+':'+t+'|'+a;var rid=new URLSearchParams(location.search).get('v')||'';var s=String.fromCharCode(31);return ['BROWSER','playing',id,t,a,al,String(m.duration),String(m.currentTime),art,ch,String(m.playbackRate),rid,location.href||''].join(s);}catch(e){return 'IDLE';}})()
+        (function(){try{var p=location.protocol;if(p!=='https:'&&p!=='http:')return 'IDLE';var h=(location.hostname||'').toLowerCase();var sup=['music.youtube.com','open.spotify.com','soundcloud.com','music.apple.com','listen.tidal.com','www.deezer.com','bandcamp.com','music.amazon.com'];var ok=sup.some(function(d){return h===d||h.endsWith('.'+d);})\(youtubeOriginClause);if(!ok)return 'IDLE';\(youtubeAdCheck)var els=Array.from(document.querySelectorAll('video,audio')).filter(function(e){return !e.paused&&isFinite(e.duration)&&e.duration>0;});var m=els.find(function(e){return !e.muted&&e.volume>0;})||els[0];if(!m)return 'IDLE';window.__barTuneActiveMedia=m;var md=(navigator.mediaSession&&navigator.mediaSession.metadata)?navigator.mediaSession.metadata:null;var t=(md&&md.title)||document.title||'';var a=(md&&md.artist)||'';var al=(md&&md.album)||'';var art='';if(md&&md.artwork&&md.artwork.length){art=md.artwork[md.artwork.length-1].src||'';}var ch='';\(youtubeChaptersBlock)var id='browser:'+h+':'+t+'|'+a;var rid=new URLSearchParams(location.search).get('v')||'';var s=String.fromCharCode(31);return ['BROWSER','playing',id,t,a,al,String(m.duration),String(m.currentTime),art,ch,String(m.playbackRate),rid,location.href||''].join(s);}catch(e){return 'IDLE';}})()
         """
     }
 

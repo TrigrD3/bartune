@@ -636,6 +636,10 @@ final class BrowserMediaParserTests: XCTestCase {
         let js = BrowserMediaMonitor.jsProbeSource(includeYouTubeVideos: true)
         XCTAssertTrue(js.contains(".html5-video-player.ad-showing"))
         XCTAssertTrue(js.contains("!e.muted&&e.volume>0"))
+        XCTAssertTrue(BrowserMediaParser.isSupportedMusicURL("https://listen.tidal.com/track/123"))
+        XCTAssertTrue(BrowserMediaParser.isSupportedMusicURL("https://www.deezer.com/track/123"))
+        XCTAssertTrue(BrowserMediaParser.isSupportedMusicURL("https://artist.bandcamp.com/track/song"))
+        XCTAssertTrue(BrowserMediaParser.isSupportedMusicURL("https://music.amazon.com/albums/123"))
     }
 
     func testFastPathUpdatesLiveURLAndPreservesTargetWhenPaused() {

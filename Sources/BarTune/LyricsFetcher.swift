@@ -58,6 +58,7 @@ struct LyricsDiskCache: Sendable {
     /// Maximum cached songs (`0` means unlimited).
     let maxEntries: Int
     let audioSyncCache: AudioSyncedLyricsCache?
+    private static let ioLock = NSLock()
 
     private struct TrackIdHeader: Decodable {
         let trackId: String?
@@ -135,21 +136,23 @@ struct LyricsDiskCache: Sendable {
     }
 
     func loadEntry(trackId: String) -> CachedLyricsEntry? {
-        let primaryURL = fileURL(for: trackId)
-        let url: URL
-        if FileManager.default.fileExists(atPath: primaryURL.path) {
-            url = primaryURL
-        } else if LyricsTranslator.sourceTrackId(fromCacheKey: trackId) != nil {
-            // Fall back to legacy `.json` translation filenames written by older versions.
-            url = fileURL(forCacheKey: Self.cacheKey(for: trackId))
-        } else {
-            return nil
+        Self.ioLock.withLock {
+            let primaryURL = fileURL(for: trackId)
+            let url: URL
+            if FileManager.default.fileExists(atPath: primaryURL.path) {
+                url = primaryURL
+            } else if LyricsTranslator.sourceTrackId(fromCacheKey: trackId) != nil {
+                // Fall back to legacy `.json` translation filenames written by older versions.
+                url = fileURL(forCacheKey: Self.cacheKey(for: trackId))
+            } else {
+                return nil
+            }
+            guard let data = try? Data(contentsOf: url),
+                  let entry = Self.decodeEntry(from: data)
+            else { return nil }
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            return entry
         }
-        guard let data = try? Data(contentsOf: url),
-              let entry = Self.decodeEntry(from: data)
-        else { return nil }
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-        return entry
     }
 
     func load(trackId: String) -> [LyricLine]? {
@@ -165,20 +168,22 @@ struct LyricsDiskCache: Sendable {
         maxEntriesOverride: Int? = nil
     ) {
         guard !lines.isEmpty else { return }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        let entry = CachedLyricsEntry(
-            trackId: trackId,
-            title: title,
-            artist: artist,
-            cachedAt: Date(),
-            cacheVersion: cacheVersion,
-            lines: lines
-        )
-        guard let data = try? JSONEncoder().encode(entry) else { return }
-        let url = fileURL(for: trackId)
-        try? data.write(to: url, options: .atomic)
-        prune(to: maxEntriesOverride ?? maxEntries)
+        Self.ioLock.withLock {
+            let fm = FileManager.default
+            try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            let entry = CachedLyricsEntry(
+                trackId: trackId,
+                title: title,
+                artist: artist,
+                cachedAt: Date(),
+                cacheVersion: cacheVersion,
+                lines: lines
+            )
+            guard let data = try? JSONEncoder().encode(entry) else { return }
+            let url = fileURL(for: trackId)
+            try? data.write(to: url, options: .atomic)
+            prune(to: maxEntriesOverride ?? maxEntries)
+        }
     }
 
     func loadByCacheKey(_ cacheKey: String) -> CachedLyricsEntry? {

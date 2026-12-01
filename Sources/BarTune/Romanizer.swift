@@ -251,23 +251,79 @@ enum KoreanRomanizer {
         lines.contains { containsHangul($0.text) }
     }
 
+    private static let liaisonOnsets: [Int: (codas: String, onset: String)] = [
+        1: ("", "g"), 2: ("", "kk"), 3: ("k", "s"), 4: ("", "n"), 5: ("n", "j"),
+        6: ("n", ""), 7: ("", "d"), 8: ("", "r"), 9: ("l", "g"), 10: ("l", "m"),
+        11: ("l", "b"), 12: ("l", "s"), 13: ("l", "t"), 14: ("l", "p"), 15: ("l", ""),
+        16: ("", "m"), 17: ("", "b"), 18: ("p", "s"), 19: ("", "s"), 20: ("", "ss"),
+        22: ("", "j"), 23: ("", "ch"), 24: ("", "k"), 25: ("", "t"), 26: ("", "p"),
+        27: ("", ""),
+    ]
+
+    private static let compatibilityJamoMap: [UInt32: String] = [
+        0x3131: "g", 0x3132: "kk", 0x3134: "n", 0x3137: "d", 0x3138: "tt",
+        0x3139: "r", 0x3141: "m", 0x3142: "b", 0x3143: "pp", 0x3145: "s",
+        0x3146: "ss", 0x3147: "", 0x3148: "j", 0x3149: "jj", 0x314A: "ch",
+        0x314B: "k", 0x314C: "t", 0x314D: "p", 0x314E: "h",
+        0x314F: "a", 0x3150: "ae", 0x3151: "ya", 0x3152: "yae", 0x3153: "eo",
+        0x3154: "e", 0x3155: "yeo", 0x3156: "ye", 0x3157: "o", 0x3158: "wa",
+        0x3159: "wae", 0x315A: "oe", 0x315B: "yo", 0x315C: "u", 0x315D: "wo",
+        0x315E: "we", 0x315F: "wi", 0x3160: "yu", 0x3161: "eu", 0x3162: "ui",
+        0x3163: "i",
+    ]
+
     static func romanizeLine(_ text: String) -> String {
         guard containsHangul(text) else { return text }
 
+        let scalars = Array(text.precomposedStringWithCanonicalMapping.unicodeScalars)
         var out = ""
-        out.reserveCapacity(text.count * 2)
+        out.reserveCapacity(scalars.count * 2)
+        var carriedOnset: String?
 
-        for scalar in text.precomposedStringWithCanonicalMapping.unicodeScalars {
+        func decodeHangul(_ scalar: Unicode.Scalar) -> (initial: Int, medial: Int, final: Int)? {
             let v = scalar.value
-            if v >= 0xAC00 && v <= 0xD7A3 {
-                let index = Int(v - 0xAC00)
-                let initial = index / (21 * 28)
-                let medial = (index % (21 * 28)) / 28
-                let final = index % 28
-                out.append(initials[initial])
-                out.append(medials[medial])
-                out.append(finals[final])
+            guard v >= 0xAC00, v <= 0xD7A3 else { return nil }
+            let index = Int(v - 0xAC00)
+            return (index / (21 * 28), (index % (21 * 28)) / 28, index % 28)
+        }
+
+        for idx in scalars.indices {
+            let scalar = scalars[idx]
+            if let syllable = decodeHangul(scalar) {
+                let onset = carriedOnset ?? initials[syllable.initial]
+                carriedOnset = nil
+                out.append(onset)
+                out.append(medials[syllable.medial])
+
+                let nextSyllable = (idx + 1 < scalars.count) ? decodeHangul(scalars[idx + 1]) : nil
+                if syllable.final != 0, let next = nextSyllable {
+                    if next.initial == 11, let liaison = liaisonOnsets[syllable.final] {
+                        // Liaison: batchim moves into the following silent ㅇ onset.
+                        out.append(liaison.codas)
+                        carriedOnset = liaison.onset
+                    } else if (next.initial == 2 || next.initial == 6) && [17, 18, 26].contains(syllable.final) {
+                        out.append("m")
+                    } else if (next.initial == 2 || next.initial == 6) && [7, 19, 20, 22, 23, 25, 27].contains(syllable.final) {
+                        out.append("n")
+                    } else if (next.initial == 2 || next.initial == 6) && [1, 2, 3, 24].contains(syllable.final) {
+                        out.append("ng")
+                    } else if syllable.final == 8 && (next.initial == 5 || next.initial == 2) {
+                        out.append("l")
+                        carriedOnset = "l"
+                    } else if syllable.final == 4 && next.initial == 5 {
+                        out.append("l")
+                        carriedOnset = "l"
+                    } else {
+                        out.append(finals[syllable.final])
+                    }
+                } else {
+                    out.append(finals[syllable.final])
+                }
+            } else if let jamo = compatibilityJamoMap[scalar.value] {
+                carriedOnset = nil
+                out.append(jamo)
             } else {
+                carriedOnset = nil
                 out.unicodeScalars.append(scalar)
             }
         }
