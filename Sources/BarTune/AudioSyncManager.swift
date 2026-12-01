@@ -2195,8 +2195,8 @@ final class AudioSyncManager {
 
     /// Aligns the lyrics to every word heard, keeping lines anchored from an earlier play or already
     /// accepted in this Lyrics Alignment session so later audio-level shifts cannot drop them.
-    private func currentAlignment() -> AudioAlignmentResult {
-        let fresh = alignHeardWords()
+    private func currentAlignment(precomputedHeardWords: [RecognizedAudioWord]? = nil) -> AudioAlignmentResult {
+        let fresh = alignHeardWords(precomputedHeardWords: precomputedHeardWords)
         let recovered = recoveringRepeatedLines(keepingLockedAndAccepted(fresh), fresh: fresh)
         let displayLines = LyricsAudioAligner.preservingTrustworthyProviderTimings(
             in: recovered.lines,
@@ -2241,10 +2241,10 @@ final class AudioSyncManager {
     }
 
     /// The lyrics aligned to every word heard, before locked and accepted lines are put back.
-    private func alignHeardWords() -> AudioAlignmentResult {
+    private func alignHeardWords(precomputedHeardWords: [RecognizedAudioWord]? = nil) -> AudioAlignmentResult {
         LyricsAudioAligner.align(
             lines: baseLines,
-            recognizedWords: refinedHeardWords(),
+            recognizedWords: precomputedHeardWords ?? refinedHeardWords(),
             regroupsCJKWords: false,
             splitsSyllables: state.syllableTiming
         )
@@ -3125,9 +3125,10 @@ final class AudioSyncManager {
             flushPendingAlignmentIfNeeded()
             return
         }
-        let result = currentAlignment()
+        let heard = refinedHeardWords()
+        let result = currentAlignment(precomputedHeardWords: heard)
         if result.matchedLineCount > 0, result.matchedLineCount > cachedAlignedLineCount {
-            persistAlignment(result, engine: engine, immediate: true)
+            persistAlignment(result, engine: engine, immediate: true, precomputedHeardWords: heard)
         } else {
             flushPendingAlignmentIfNeeded()
         }
@@ -3137,7 +3138,8 @@ final class AudioSyncManager {
         _ result: AudioAlignmentResult,
         engine: AudioSyncEngine,
         forceUpdateCount: Bool = false,
-        immediate: Bool = false
+        immediate: Bool = false,
+        precomputedHeardWords: [RecognizedAudioWord]? = nil
     ) {
         guard let trackId = activeTrackId else { return }
         let sourceCount = baseLines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
@@ -3165,7 +3167,7 @@ final class AudioSyncManager {
             alignedLineIDs: result.matchedLineIDs,
             sourceLineCount: sourceCount,
             lines: result.lines,
-            heardWords: refinedHeardWords(),
+            heardWords: precomputedHeardWords ?? refinedHeardWords(),
             lockedLineIDs: engine == .lyricsAlignment ? lockedLineIDs.sorted() : nil,
             attemptedLineIDs: engine == .lyricsAlignment ? attemptedLineIDs.subtracting(lockedLineIDs).sorted() : nil,
             lockedAtPlayStart: engine == .lyricsAlignment ? anchoredLines.count : nil,

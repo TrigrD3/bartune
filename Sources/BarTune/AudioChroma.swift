@@ -29,6 +29,24 @@ struct AudioChromaProfile: Sendable {
 
     private(set) var segments: [Segment] = []
 
+    private static let fftCacheLock = NSLock()
+    private static var cachedFFTSetups: [vDSP_Length: (fft: FFTSetup, window: [Float])] = [:]
+
+    private static func fftResources(for log2Size: vDSP_Length) -> (fft: FFTSetup, window: [Float])? {
+        fftCacheLock.lock()
+        defer { fftCacheLock.unlock() }
+        if let existing = cachedFFTSetups[log2Size] {
+            return existing
+        }
+        guard let fft = vDSP_create_fftsetup(log2Size, FFTRadix(kFFTRadix2)) else { return nil }
+        let size = 1 << Int(log2Size)
+        var window = [Float](repeating: 0, count: size)
+        vDSP_hann_window(&window, vDSP_Length(size), Int32(vDSP_HANN_NORM))
+        let entry = (fft: fft, window: window)
+        cachedFFTSetups[log2Size] = entry
+        return entry
+    }
+
     mutating func append(samples: [Float], sampleRate: Double, startTime: Double, rate: Double = 1) {
         guard !samples.isEmpty, sampleRate.isFinite, sampleRate > 130,
               startTime.isFinite, rate.isFinite, rate > 0
@@ -41,8 +59,9 @@ struct AudioChromaProfile: Sendable {
         // Keep roughly the same window duration and frequency resolution at other sample rates.
         let log2Size = vDSP_Length(max(5, log2(sampleRate * 2048 / 16000).rounded()))
         let size = 1 << Int(log2Size)
-        guard let fft = vDSP_create_fftsetup(log2Size, FFTRadix(kFFTRadix2)) else { return }
-        defer { vDSP_destroy_fftsetup(fft) }
+        guard let resources = Self.fftResources(for: log2Size) else { return }
+        let fft = resources.fft
+        let window = resources.window
 
         let half = size / 2
         let binWidth = sampleRate / Double(size)
@@ -50,8 +69,6 @@ struct AudioChromaProfile: Sendable {
         let lastBin = min(half - 2, Int((2093 / binWidth).rounded()))
         guard firstBin <= lastBin else { return }
 
-        var window = [Float](repeating: 0, count: size)
-        vDSP_hann_window(&window, vDSP_Length(size), Int32(vDSP_HANN_NORM))
         var real = [Float](repeating: 0, count: half)
         var imaginary = real
         var power = real
@@ -67,11 +84,20 @@ struct AudioChromaProfile: Sendable {
                     let sampleStart = center - half
                     // Real FFT input packs even and odd samples in separate buffers. Zero-pad
                     // the chunk edges so the 50 ms grid can stay contiguous across chunks.
-                    for index in 0..<half {
-                        let offset = index * 2
-                        let source = sampleStart + offset
-                        even[index] = samples.indices.contains(source) ? samples[source] * window[offset] : 0
-                        odd[index] = samples.indices.contains(source + 1) ? samples[source + 1] * window[offset + 1] : 0
+                    if sampleStart >= 0 && sampleStart + size <= samples.count {
+                        for index in 0..<half {
+                            let offset = index * 2
+                            let source = sampleStart + offset
+                            even[index] = samples[source] * window[offset]
+                            odd[index] = samples[source + 1] * window[offset + 1]
+                        }
+                    } else {
+                        for index in 0..<half {
+                            let offset = index * 2
+                            let source = sampleStart + offset
+                            even[index] = samples.indices.contains(source) ? samples[source] * window[offset] : 0
+                            odd[index] = samples.indices.contains(source + 1) ? samples[source + 1] * window[offset + 1] : 0
+                        }
                     }
                     vDSP_fft_zrip(fft, &split, 1, log2Size, FFTDirection(FFT_FORWARD))
                     vDSP_zvmags(&split, 1, &power, 1, vDSP_Length(half))

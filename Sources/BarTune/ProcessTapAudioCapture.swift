@@ -128,6 +128,8 @@ final class StereoAudioResampler {
     private let inputFormat: AVAudioFormat
     private let outputFormat: AVAudioFormat
     private let converter: AVAudioConverter?
+    private var reusableOutBuffer: AVAudioPCMBuffer?
+    private var reusableChunkBuffer: AVAudioPCMBuffer?
 
     init?(asbd: AudioStreamBasicDescription, targetSampleRate: Double = StereoAudioResampler.targetSampleRate) {
         guard asbd.mSampleRate.isFinite, asbd.mSampleRate > 0,
@@ -221,7 +223,14 @@ final class StereoAudioResampler {
 
         let ratio = outputSampleRate / inputSampleRate
         let outCapacity = max(16, Int(ceil(Double(frameCount) * ratio)) + 64)
-        guard let outBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: AVAudioFrameCount(outCapacity)) else {
+        let outBuffer: AVAudioPCMBuffer
+        if let existing = reusableOutBuffer, Int(existing.frameCapacity) >= outCapacity {
+            existing.frameLength = 0
+            outBuffer = existing
+        } else if let created = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: AVAudioFrameCount(outCapacity)) {
+            reusableOutBuffer = created
+            outBuffer = created
+        } else {
             return ([], [])
         }
 
@@ -235,9 +244,17 @@ final class StereoAudioResampler {
                 return nil
             }
             let chunkFrames = min(remaining, max(1, Int(inNumberOfPackets)))
-            guard let chunkBuffer = AVAudioPCMBuffer(pcmFormat: self.inputFormat, frameCapacity: AVAudioFrameCount(chunkFrames)),
-                  let chunkChannelData = chunkBuffer.floatChannelData
-            else {
+            let chunkBuffer: AVAudioPCMBuffer
+            if let existing = self.reusableChunkBuffer, Int(existing.frameCapacity) >= chunkFrames {
+                chunkBuffer = existing
+            } else if let created = AVAudioPCMBuffer(pcmFormat: self.inputFormat, frameCapacity: AVAudioFrameCount(chunkFrames)) {
+                self.reusableChunkBuffer = created
+                chunkBuffer = created
+            } else {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            guard let chunkChannelData = chunkBuffer.floatChannelData else {
                 outStatus.pointee = .noDataNow
                 return nil
             }

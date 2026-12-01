@@ -610,6 +610,7 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     private var history: [Float] = []
     private var runSamples = 0
     private var frames: [Float] = []
+    private var prunedFrames = 0
     private var committedFrames = 0
     /// The last window kept back its newest `holdBack` frames, or its prediction failed.
     private var holdsFrames = false
@@ -869,7 +870,8 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             runRate = request.playbackRate
             history.removeAll()
             runSamples = 0
-            frames.removeAll()
+            frames.removeAll(keepingCapacity: true)
+            prunedFrames = 0
             committedFrames = 0
             alignedUntilFrame = 0
             skippedInRun.removeAll()
@@ -930,6 +932,14 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             previousDoneCount = done.count
             words += alignReadyBatch(throughEnd: throughEnd)
         } while done.count > previousDoneCount
+        let pruneCount = alignedUntilFrame - prunedFrames
+        if pruneCount > 0 {
+            let dropValues = min(frames.count, pruneCount * model.vocabSize)
+            if dropValues > 0 {
+                frames.removeFirst(dropValues)
+                prunedFrames += dropValues / model.vocabSize
+            }
+        }
         return words
     }
 
@@ -1097,7 +1107,10 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             wildcardBoundaries.insert(tokens.count)
         }
         let vocab = model.vocabSize
-        let slice = Array(frames[(lowFrame * vocab)..<((highFrame + 1) * vocab)])
+        let localLow = lowFrame - prunedFrames
+        let localHigh = highFrame - prunedFrames
+        guard localLow >= 0, (localHigh + 1) * vocab <= frames.count else { return nil }
+        let slice = Array(frames[(localLow * vocab)..<((localHigh + 1) * vocab)])
         guard let spans = CTCForcedAlignment.align(
             logProbs: slice,
             vocabSize: vocab,
