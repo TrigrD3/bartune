@@ -113,6 +113,20 @@ final class SpectralSTFT: @unchecked Sendable {
             return (re * re + im * im).squareRoot()
         }
 
+        mutating func applyMask(_ vocals: ArraySlice<Float>, magnitudes: [Float], frame: Int) {
+            let offset = frame * SpectralSTFT.spectrumBins
+            for (bin, vocal) in vocals.enumerated() {
+                let index = offset + bin
+                let scale = min(1, max(0, vocal) / max(magnitudes[index], 1e-8))
+                real[index] *= scale
+                imag[index] *= scale
+            }
+            for bin in vocals.count..<SpectralSTFT.spectrumBins {
+                real[offset + bin] = 0
+                imag[offset + bin] = 0
+            }
+        }
+
         mutating func applyMask(_ vocals: ArraySlice<Float>, frame: Int) {
             let offset = frame * SpectralSTFT.spectrumBins
             for (bin, vocal) in vocals.enumerated() {
@@ -327,8 +341,8 @@ final class SpectralVocalSeparator: VocalIsolating {
             previousTail = Array(prediction[(ready * frameSize)..<(count * frameSize)])
             for frame in 0..<ready {
                 let offset = frame * frameSize
-                leftSpectrum.applyMask(prediction[offset..<(offset + bins)], frame: start + frame)
-                rightSpectrum.applyMask(prediction[(offset + bins)..<(offset + frameSize)], frame: start + frame)
+                leftSpectrum.applyMask(prediction[offset..<(offset + bins)], magnitudes: leftMags, frame: start + frame)
+                rightSpectrum.applyMask(prediction[(offset + bins)..<(offset + frameSize)], magnitudes: rightMags, frame: start + frame)
             }
         }
         try Task.checkCancellation()

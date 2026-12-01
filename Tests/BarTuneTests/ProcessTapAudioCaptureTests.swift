@@ -1287,6 +1287,31 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         let sumSq = samples.reduce(Float(0)) { $0 + $1 * $1 }
         return sqrt(sumSq / Float(samples.count))
     }
+
+    func testRetiredBufferProcessorDropsSubsequentAudioAndResamplerHandlesMissingChannel() throws {
+        guard #available(macOS 14.2, *) else { return }
+        let asbd = makeFloat32ASBD(sampleRate: 48000, channels: 2, interleaved: false)
+        let resampler = try XCTUnwrap(StereoAudioResampler(asbd: asbd, targetSampleRate: 16000))
+
+        // 1-channel input on 2-channel resampler should zero-fill missing channel and produce finite mid/side.
+        let monoInput = [[Float](repeating: 0.25, count: 960)]
+        let (mid, side) = resampler.process(channels: monoInput)
+        XCTAssertFalse(mid.isEmpty)
+        XCTAssertTrue(mid.allSatisfy(\.isFinite))
+        XCTAssertTrue(side.allSatisfy(\.isFinite))
+
+        var deliveredCount = 0
+        let processor = ProcessTapAudioCapture.BufferProcessor(resampler: resampler) { _ in
+            deliveredCount += 1
+        }
+        processor.retire()
+        processor.receive(ProcessTapAudioBuffer(
+            channels: [[Float](repeating: 0.2, count: 4800), [Float](repeating: 0.2, count: 4800)],
+            hostTimeNanos: nil,
+            startsNewSpan: true
+        ))
+        XCTAssertEqual(deliveredCount, 0)
+    }
 }
 
 // MARK: - Test Doubles

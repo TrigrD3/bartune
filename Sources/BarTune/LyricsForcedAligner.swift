@@ -912,7 +912,12 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         let keepEnd = Int((Double(windowSize - heldBack) / Double(windowSize) * Double(frameCount)).rounded())
         let keepStart = max(0, committedFrames - windowStartFrame)
         guard keepEnd > keepStart else { return }
-        frames.append(contentsOf: logProbs[(keepStart * model.vocabSize)..<(keepEnd * model.vocabSize)])
+        let startIdx = keepStart * model.vocabSize
+        let endIdx = keepEnd * model.vocabSize
+        guard startIdx >= 0, endIdx <= logProbs.count, logProbs[startIdx..<endIdx].allSatisfy(\.isFinite) else {
+            throw CoreMLAcousticModel.OutputError.invalidOutput
+        }
+        frames.append(contentsOf: logProbs[startIdx..<endIdx])
         committedFrames += keepEnd - keepStart
     }
 
@@ -1434,6 +1439,10 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
 
 /// The Core ML conversion of the MMS forced-aligner, run on the Neural Engine.
 final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
+    enum OutputError: Error {
+        case invalidOutput
+    }
+
     private let model: MLModel
     private let lock = NSLock()
     private let inputArray: MLMultiArray
@@ -1465,6 +1474,7 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
     }
 
     func logProbabilities(window: [Float]) throws -> [Float] {
+        try Task.checkCancellation()
         lock.lock()
         defer { lock.unlock() }
         let destination = inputArray.dataPointer.bindMemory(to: Float.self, capacity: windowSampleCount)
@@ -1479,8 +1489,12 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         if copyCount < windowSampleCount {
             destination.advanced(by: copyCount).initialize(repeating: 0, count: windowSampleCount - copyCount)
         }
-        guard let output = try model.prediction(from: inputProvider).featureValue(for: "logprobs")?.multiArrayValue else {
-            return []
+        guard let output = try model.prediction(from: inputProvider).featureValue(for: "logprobs")?.multiArrayValue,
+              output.shape.count == 3,
+              output.shape[1].intValue >= frameCount,
+              output.shape[2].intValue >= vocabSize
+        else {
+            throw OutputError.invalidOutput
         }
         // Rows can be padded, so elements are read through the strides, not the flat subscript.
         let frameStride = output.strides[1].intValue, vocabStride = output.strides[2].intValue
@@ -1520,6 +1534,9 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
                     values[frame * vocabSize + token] = output[[0, NSNumber(value: frame), NSNumber(value: token)]].floatValue
                 }
             }
+        }
+        guard values.allSatisfy(\.isFinite) else {
+            throw OutputError.invalidOutput
         }
         return values
     }

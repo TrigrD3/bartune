@@ -248,6 +248,9 @@ final class StereoAudioResampler {
                     chunkChannelData[ch].update(from: base.advanced(by: offset), count: chunkFrames)
                 }
             }
+            for ch in channelCount..<Int(inputFormat.channelCount) {
+                chunkChannelData[ch].initialize(repeating: 0, count: chunkFrames)
+            }
             offset += chunkFrames
             outStatus.pointee = .haveData
             return chunkBuffer
@@ -814,19 +817,25 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.arya.BarTune", category: "process-tap")
 
     /// Each IOProc owns its resampler and batcher and uses them only on the IO queue.
-    private final class BufferProcessor: @unchecked Sendable {
+    final class BufferProcessor: @unchecked Sendable {
         private let resampler: StereoAudioResampler
         private let onAudioSamples: (@Sendable (CapturedAudio) -> Void)?
         private var batcher = AudioCaptureBatcher()
         // A new pipeline follows a capture gap (rebuild); its first delivery starts a new span.
         private var startsNewSpan = true
+        private var isRetired = false
 
         init(resampler: StereoAudioResampler, onAudioSamples: (@Sendable (CapturedAudio) -> Void)?) {
             self.resampler = resampler
             self.onAudioSamples = onAudioSamples
         }
 
+        func retire() {
+            isRetired = true
+        }
+
         func receive(_ buffer: ProcessTapAudioBuffer) {
+            guard !isRetired else { return }
             if buffer.startsNewSpan || buffer.channels.isEmpty {
                 resampler.reset()
                 startsNewSpan = true
@@ -881,14 +890,23 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
         var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
         var ioProcID: AudioDeviceIOProcID?
         var tappedProcessIDs: [AudioObjectID] = []
+        var bufferProcessor: BufferProcessor?
         var pipelineGeneration: UInt64 = 0
 
-        func teardownPipeline(backend: ProcessTapBackend) {
+        func teardownPipeline(backend: ProcessTapBackend, ioQueue: DispatchQueue? = nil) {
             pipelineGeneration &+= 1
             tapFormatListener = nil
             if let ioProcID {
                 backend.stopAndDestroyIOProc(deviceID: aggregateDeviceID, ioProcID: ioProcID)
                 self.ioProcID = nil
+            }
+            if let processor = bufferProcessor {
+                bufferProcessor = nil
+                if let ioQueue {
+                    ioQueue.async { processor.retire() }
+                } else {
+                    processor.retire()
+                }
             }
             if aggregateDeviceID != kAudioObjectUnknown {
                 backend.destroyAggregateDevice(deviceID: aggregateDeviceID)
@@ -901,10 +919,10 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
             tappedProcessIDs = []
         }
 
-        func teardownAll(backend: ProcessTapBackend) {
+        func teardownAll(backend: ProcessTapBackend, ioQueue: DispatchQueue? = nil) {
             processListListener = nil
             defaultOutputListener = nil
-            teardownPipeline(backend: backend)
+            teardownPipeline(backend: backend, ioQueue: ioQueue)
         }
     }
 
@@ -938,8 +956,8 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
     }
 
     deinit {
-        controlQueue.async { [resources, backend] in
-            resources.teardownAll(backend: backend)
+        controlQueue.async { [resources, backend, ioQueue] in
+            resources.teardownAll(backend: backend, ioQueue: ioQueue)
         }
     }
 
@@ -1030,7 +1048,7 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
     }
 
     private func buildPipelineOnQueue(processObjectIDs: [AudioObjectID], session: UInt64) throws {
-        resources.teardownPipeline(backend: backend)
+        resources.teardownPipeline(backend: backend, ioQueue: ioQueue)
 
         let createdTap = try backend.createTap(processObjectIDs: processObjectIDs)
         resources.tapID = createdTap.tapID
@@ -1050,12 +1068,13 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
 
             resources.aggregateDeviceID = try backend.createAggregateDevice(tapUID: createdTap.tapUID)
             let processor = BufferProcessor(resampler: resampler, onAudioSamples: sessionAudioHandler)
+            resources.bufferProcessor = processor
             resources.ioProcID = try backend.startIOProc(deviceID: resources.aggregateDeviceID, format: format, queue: ioQueue) { buffer in
                 processor.receive(buffer)
             }
             resources.tappedProcessIDs = processObjectIDs
         } catch {
-            resources.teardownPipeline(backend: backend)
+            resources.teardownPipeline(backend: backend, ioQueue: ioQueue)
             throw error
         }
     }
@@ -1140,7 +1159,7 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
         pendingProcessSnapshotRetry?.cancel()
         pendingProcessSnapshotRetry = nil
         targetBundleIds = []
-        resources.teardownAll(backend: backend)
+        resources.teardownAll(backend: backend, ioQueue: ioQueue)
         sessionAudioHandler = nil
         sessionFailureHandler = nil
     }
