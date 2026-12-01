@@ -132,14 +132,7 @@ enum JapaneseRomanizer {
                 let gap = nsText.substring(with: NSRange(location: cursor, length: tokenRange.location - cursor))
                     .trimmingCharacters(in: .whitespaces)
                 if !gap.isEmpty {
-                    let normalizedGap = gap
-                        .replacingOccurrences(of: "、", with: ", ")
-                        .replacingOccurrences(of: "。", with: ".")
-                        .replacingOccurrences(of: "！", with: "!")
-                        .replacingOccurrences(of: "？", with: "?")
-                        .replacingOccurrences(of: "「", with: "\"")
-                        .replacingOccurrences(of: "」", with: "\"")
-                    parts.append((cursor, tokenRange.location, normalizedGap))
+                    parts.append((cursor, tokenRange.location, normalizeJapanesePunctuation(gap)))
                 }
             }
 
@@ -177,13 +170,15 @@ enum JapaneseRomanizer {
         if cursor < nsText.length {
             let tail = nsText.substring(from: cursor).trimmingCharacters(in: .whitespaces)
             if !tail.isEmpty {
-                parts.append((cursor, nsText.length, tail))
+                parts.append((cursor, nsText.length, normalizeJapanesePunctuation(tail)))
             }
         }
 
         var merged: [(location: Int, end: Int, text: String)] = []
         for part in parts {
-            if let last = merged.last, last.text.hasSuffix("~tsu") {
+            if let last = merged.last,
+               last.text.hasSuffix("~tsu"),
+               part.text.first?.isLetter == true {
                 merged[merged.count - 1].text = last.text + part.text
                 merged[merged.count - 1].end = max(last.end, part.end)
             } else {
@@ -191,6 +186,16 @@ enum JapaneseRomanizer {
             }
         }
         return merged
+    }
+
+    private static func normalizeJapanesePunctuation(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "、", with: ", ")
+            .replacingOccurrences(of: "。", with: ".")
+            .replacingOccurrences(of: "！", with: "!")
+            .replacingOccurrences(of: "？", with: "?")
+            .replacingOccurrences(of: "「", with: "\"")
+            .replacingOccurrences(of: "」", with: "\"")
     }
 
     /// Converts macOS tokenizer's `~tsu` (small っ) into a doubled following consonant (e.g., `waka~tsuteru` -> `wakatteru`).

@@ -307,7 +307,7 @@ struct LyricsDiskCache: Sendable {
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else { return }
-        for file in files where file.pathExtension == "json" {
+        for file in files where file.lastPathComponent.hasSuffix(Self.translationSuffix) {
             if let key = Self.readTrackId(at: file),
                LyricsTranslator.sourceTrackId(fromCacheKey: key) == trackId {
                 try? fm.removeItem(at: file)
@@ -481,9 +481,12 @@ struct NetEaseSongCandidate: Equatable {
 }
 
 enum LyricsMatcher {
-    private static let unwantedKeywords = [
-        "karaoke", "instrumental", "翻自", "cover", "live", "tour", "dome", "remix", "sped up", "slowed",
-    ]
+    private static let unwantedASCIIKeywordRegexes: [(keyword: String, regex: NSRegularExpression)] = [
+        "karaoke", "instrumental", "cover", "live", "tour", "dome", "remix", "sped up", "slowed",
+    ].map { keyword in
+        let escaped = NSRegularExpression.escapedPattern(for: keyword)
+        return (keyword, try! NSRegularExpression(pattern: "\\b\(escaped)\\b", options: .caseInsensitive))
+    }
 
     static func normalize(_ text: String) -> String {
         text.lowercased()
@@ -501,34 +504,55 @@ enum LyricsMatcher {
         return candidateArtists.contains { raw in
             let candidate = normalize(raw)
             guard !candidate.isEmpty else { return false }
-            return candidate == expected || candidate.contains(expected) || expected.contains(candidate)
+            if candidate == expected {
+                return true
+            }
+            guard min(candidate.count, expected.count) >= 3 else {
+                return false
+            }
+            return candidate.contains(expected) || expected.contains(candidate)
         }
     }
 
     static func isUnwantedVariant(candidateTitle: String, expectedTitle: String) -> Bool {
-        let candLower = candidateTitle.lowercased()
-        let expLower = expectedTitle.lowercased()
-        for keyword in unwantedKeywords where candLower.contains(keyword) && !expLower.contains(keyword) {
+        let candRange = NSRange(location: 0, length: (candidateTitle as NSString).length)
+        let expRange = NSRange(location: 0, length: (expectedTitle as NSString).length)
+        for entry in unwantedASCIIKeywordRegexes {
+            let inCand = entry.regex.firstMatch(in: candidateTitle, range: candRange) != nil
+            let inExp = entry.regex.firstMatch(in: expectedTitle, range: expRange) != nil
+            if inCand && !inExp {
+                return true
+            }
+        }
+        if candidateTitle.contains("翻自") && !expectedTitle.contains("翻自") {
             return true
         }
         return false
     }
 
+    private static let titleBracketRegex = try! NSRegularExpression(
+        pattern: #"[\(\[\{\（\【][^\)\]\}\）\】]*[\)\]\}\）\】]"#
+    )
+    private static let titleFeatRegex = try! NSRegularExpression(
+        pattern: #"\s+(?:feat\.?|ft\.?|featuring)\b.*$"#,
+        options: .caseInsensitive
+    )
+
     private static func stripTitleDecorations(_ title: String) -> String {
-        var stripped = title.replacingOccurrences(
-            of: #"[\(\[\（\【][^\)\]\）\】]*[\)\]\）\】]"#,
-            with: " ",
-            options: .regularExpression
+        var stripped = titleBracketRegex.stringByReplacingMatches(
+            in: title,
+            range: NSRange(location: 0, length: (title as NSString).length),
+            withTemplate: " "
         )
         for separator in [" - ", " – ", " — "] {
             if let range = stripped.range(of: separator) {
                 stripped = String(stripped[..<range.lowerBound])
             }
         }
-        stripped = stripped.replacingOccurrences(
-            of: #"\s+(?:feat\.?|ft\.?|featuring)\b.*$"#,
-            with: "",
-            options: [.regularExpression, .caseInsensitive]
+        stripped = titleFeatRegex.stringByReplacingMatches(
+            in: stripped,
+            range: NSRange(location: 0, length: (stripped as NSString).length),
+            withTemplate: ""
         )
         return stripped
     }
@@ -860,6 +884,9 @@ actor LyricsFetcher {
                 return lines
             }
 
+            if !transientFailure {
+                cache[track.id] = []
+            }
             return transientFailure ? nil : []
         } catch is CancellationError {
             return []
@@ -893,6 +920,11 @@ actor LyricsFetcher {
         }
     }
 
+    private static let userAgent: String = {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        return "BarTune/\(version) (macOS)"
+    }()
+
     private func fetchNetEase(
         track: TrackInfo,
         transientFailure: inout Bool
@@ -911,7 +943,7 @@ actor LyricsFetcher {
         var searchReq = URLRequest(url: searchURL)
         searchReq.timeoutInterval = 5
         searchReq.httpShouldHandleCookies = false
-        searchReq.setValue("BarTune/0.2 (macOS)", forHTTPHeaderField: "User-Agent")
+        searchReq.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
         do {
             guard let searchData = try await send(searchReq, transientFailure: &transientFailure) else {
@@ -938,7 +970,7 @@ actor LyricsFetcher {
             var lyricReq = URLRequest(url: lyricURL)
             lyricReq.timeoutInterval = 5
             lyricReq.httpShouldHandleCookies = false
-            lyricReq.setValue("BarTune/0.2 (macOS)", forHTTPHeaderField: "User-Agent")
+            lyricReq.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
             guard let lyricData = try await send(lyricReq, transientFailure: &transientFailure) else {
                 return (nil, nil)
@@ -979,7 +1011,7 @@ actor LyricsFetcher {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
-        request.setValue("BarTune/0.2 (macOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
         do {
             guard let data = try await send(request, transientFailure: &transientFailure) else {
@@ -1007,7 +1039,7 @@ actor LyricsFetcher {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
-        request.setValue("BarTune/0.2 (macOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
         do {
             guard let data = try await send(request, transientFailure: &transientFailure) else {

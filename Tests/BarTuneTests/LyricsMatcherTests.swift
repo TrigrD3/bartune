@@ -173,4 +173,12 @@ final class LyricsMatcherTests: XCTestCase {
         ]
         XCTAssertNil(LyricsMatcher.selectBestNetEaseSong(wrongDeluxe, for: deluxeTrack))
     }
+
+    func testWordBoundaryUnwantedKeywordsAndShortArtistGuard() {
+        XCTAssertFalse(LyricsMatcher.isUnwantedVariant(candidateTitle: "Discover", expectedTitle: "Discover"))
+        XCTAssertFalse(LyricsMatcher.isUnwantedVariant(candidateTitle: "Undercover", expectedTitle: "Other"))
+        XCTAssertTrue(LyricsMatcher.isUnwantedVariant(candidateTitle: "Alive (Live)", expectedTitle: "Alive"))
+        XCTAssertFalse(LyricsMatcher.artistMatches(candidateArtists: ["Various Artists"], expectedArtist: "V"))
+        XCTAssertTrue(LyricsMatcher.artistMatches(candidateArtists: ["V"], expectedArtist: "V"))
+    }
 }

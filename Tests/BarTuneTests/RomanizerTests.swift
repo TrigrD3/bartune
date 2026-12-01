@@ -104,4 +104,10 @@ final class JapaneseWordRomanizerTests: XCTestCase {
         XCTAssertEqual(JapaneseRomanizer.romanizeLine("君を愛してる"), "kimi wo aishi teru")
         XCTAssertEqual(JapaneseRomanizer.romanizeWordSpans(["海", "へ", "行く"]).map(\.text), ["umi", "he", "iku"])
     }
+
+    func testNormalizesTrailingJapanesePunctuation() {
+        let line = JapaneseRomanizer.romanizeLine("さよなら！")
+        XCTAssertTrue(line.hasSuffix("!"), "Expected ASCII exclamation mark in \(line)")
+        XCTAssertFalse(line.contains("！"))
+    }
 }
