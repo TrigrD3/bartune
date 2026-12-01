@@ -520,7 +520,7 @@ struct AppUpdateService: Sendable {
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue("BarTune/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await checksumDataLoader(request)
+        let (data, response) = try await dataLoader(request)
         if let http = response as? HTTPURLResponse {
             if http.statusCode == 404 {
                 throw AppUpdateError.noReleaseFound

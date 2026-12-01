@@ -730,6 +730,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if case .installing = appUpdater.state {
+            return .terminateNow
+        }
         guard lyricTimingEditorController?.confirmDiscardUnsavedChangesIfNeeded() ?? true else {
             return .terminateCancel
         }
