@@ -113,6 +113,8 @@ struct VocalPitchContour: Sendable {
         frames.reduce(0, +) / Float(frames.count)
     }
 
+    private static let sharedFFTSetup: FFTSetup? = vDSP_create_fftsetup(YIN.fftOrder, FFTRadix(kFFTRadix2))
+
     /// Estimates F0 on 16 kHz samples. All spectra and lag buffers are reused for the entire chunk.
     static func analyze(
         mid: [Float],
@@ -124,9 +126,8 @@ struct VocalPitchContour: Sendable {
         let hop = 160
         let count = mid.count / hop
         guard mid.count >= YIN.windowSize,
-              let setup = vDSP_create_fftsetup(YIN.fftOrder, FFTRadix(kFFTRadix2))
+              let setup = sharedFFTSetup
         else { return nil }
-        defer { vDSP_destroy_fftsetup(setup) }
 
         let signal = bandpassed(mid)
         let sideSignal = side.count == mid.count && side.contains(where: { $0 != 0 }) ? bandpassed(side) : []

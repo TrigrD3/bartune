@@ -221,10 +221,17 @@ struct VocalEnvelope: Sendable {
 
     /// The level below which the given share of all frames fall, once at least 5 s were heard.
     func percentile(_ share: Double) -> Float? {
+        percentiles(share, share)?.0
+    }
+
+    /// Computes two percentiles in a single sort pass, once at least 5 s were heard.
+    func percentiles(_ firstShare: Double, _ secondShare: Double) -> (Float, Float)? {
         let all = segments.flatMap(\.levels)
         guard all.count >= 500 else { return nil }
         let sorted = all.sorted()
-        return sorted[min(sorted.count - 1, Int(Double(sorted.count) * share))]
+        let first = sorted[min(sorted.count - 1, max(0, Int(Double(sorted.count) * firstShare)))]
+        let second = sorted[min(sorted.count - 1, max(0, Int(Double(sorted.count) * secondShare)))]
+        return (first, second)
     }
 
     /// Combines non-overlapping cached frames with the current play's live envelope while keeping
@@ -374,8 +381,9 @@ enum WaveformTimingRefiner {
         timingError: Double
     ) -> (words: [RecognizedAudioWord], stats: Stats) {
         var stats = Stats()
-        let floor = envelope.percentile(0.1)
-        let range = floor.flatMap { floor in envelope.percentile(0.9).map { $0 - floor } }
+        let bounds = envelope.percentiles(0.1, 0.9)
+        let floor = bounds?.0
+        let range = bounds.map { $0.1 - $0.0 }
         let holdFloor = floor.flatMap { floor in range.flatMap { floorGateLevel(floor: floor, range: $0) } }
         let isDynamic = (range ?? 0) >= minimumDynamicRange
         let gateLevel = isDynamic ? holdFloor : nil

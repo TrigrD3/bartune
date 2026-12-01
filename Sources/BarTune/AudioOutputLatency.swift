@@ -32,10 +32,17 @@ final class AudioOutputLatencyMonitor {
     }
 
     nonisolated static func computeLatencySeconds(
-        deviceFrames: UInt32, safetyOffsetFrames: UInt32, streamFrames: UInt32, sampleRate: Double
+        deviceFrames: UInt32,
+        safetyOffsetFrames: UInt32,
+        streamFrames: UInt32,
+        bufferFrameSize: UInt32 = 0,
+        sampleRate: Double
     ) -> Double {
         guard sampleRate.isFinite, sampleRate > 0 else { return 0 }
-        let totalFrames = Double(deviceFrames) + Double(safetyOffsetFrames) + Double(streamFrames)
+        let totalFrames = Double(deviceFrames)
+            + Double(safetyOffsetFrames)
+            + Double(streamFrames)
+            + Double(bufferFrameSize)
         return min(1, totalFrames / sampleRate)
     }
 }
@@ -68,6 +75,7 @@ private final class OutputLatencyObservation: @unchecked Sendable {
     private static let defaultDevice = address(kAudioHardwarePropertyDefaultOutputDevice)
     private static let deviceLatency = address(kAudioDevicePropertyLatency, scope: kAudioObjectPropertyScopeOutput)
     private static let safetyOffset = address(kAudioDevicePropertySafetyOffset, scope: kAudioObjectPropertyScopeOutput)
+    private static let bufferFrameSize = address(kAudioDevicePropertyBufferFrameSize, scope: kAudioObjectPropertyScopeOutput)
     private static let deviceStreams = address(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
     private static let sampleRate = address(kAudioDevicePropertyNominalSampleRate)
     private static let streamLatency = address(kAudioStreamPropertyLatency)
@@ -127,7 +135,7 @@ private final class OutputLatencyObservation: @unchecked Sendable {
             streams = []
             device = defaultDevice
             if device != kAudioObjectUnknown {
-                deviceListeners = [Self.deviceLatency, Self.safetyOffset, Self.sampleRate, Self.deviceStreams].compactMap {
+                deviceListeners = [Self.deviceLatency, Self.safetyOffset, Self.bufferFrameSize, Self.sampleRate, Self.deviceStreams].compactMap {
                     Listener(object: device, address: $0, queue: queue, block: listenerBlock)
                 }
             }
@@ -146,6 +154,7 @@ private final class OutputLatencyObservation: @unchecked Sendable {
             deviceFrames: Self.read(device, Self.deviceLatency, fallback: 0),
             safetyOffsetFrames: Self.read(device, Self.safetyOffset, fallback: 0),
             streamFrames: streamFrames,
+            bufferFrameSize: Self.read(device, Self.bufferFrameSize, fallback: 0),
             sampleRate: Self.read(device, Self.sampleRate, fallback: 0)
         )
     }

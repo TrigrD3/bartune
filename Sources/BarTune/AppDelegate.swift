@@ -133,6 +133,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             browserYouTubeVideosEnabled: state.browserYouTubeVideosEnabled
         )
 
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceCenter.publisher(for: NSWorkspace.willSleepNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.audioSyncManager.stopSync()
+            }
+            .store(in: &cancellables)
+        workspaceCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.spotifyMonitor.poll()
+            }
+            .store(in: &cancellables)
+
         state.$lowCPUMode
             .receive(on: RunLoop.main)
             .sink { [weak self] lowCPU in

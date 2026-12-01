@@ -50,4 +50,14 @@ final class AudioOutputLatencyTests: XCTestCase {
             )
         }
     }
+
+    func testLatencyIncludesBufferFrameSize() {
+        XCTAssertEqual(
+            AudioOutputLatencyMonitor.computeLatencySeconds(
+                deviceFrames: 720, safetyOffsetFrames: 192, streamFrames: 240, bufferFrameSize: 512, sampleRate: 48000
+            ),
+            (720 + 192 + 240 + 512) / 48000.0,
+            accuracy: 1e-9
+        )
+    }
 }

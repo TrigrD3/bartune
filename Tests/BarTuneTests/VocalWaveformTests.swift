@@ -338,4 +338,16 @@ final class VocalWaveformTests: XCTestCase {
         XCTAssertEqual(envelope.totalFrameCount, 75)
         XCTAssertEqual(envelope.totalFrameCount, envelope.segments.reduce(0) { $0 + $1.levels.count })
     }
+
+    func testSinglePassPercentilesMatchIndividualPercentileCalls() throws {
+        var envelope = VocalEnvelope()
+        for i in 0..<6 {
+            envelope.append(mid: tone(1.0, amplitude: Float(i + 1) * 0.1), side: [], sampleRate: sampleRate, startTime: Double(i), rate: 1)
+        }
+        let pair = try XCTUnwrap(envelope.percentiles(0.1, 0.9))
+        let p10 = try XCTUnwrap(envelope.percentile(0.1))
+        let p90 = try XCTUnwrap(envelope.percentile(0.9))
+        XCTAssertEqual(pair.0, p10, accuracy: 1e-6)
+        XCTAssertEqual(pair.1, p90, accuracy: 1e-6)
+    }
 }
