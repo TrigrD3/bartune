@@ -542,4 +542,99 @@ final class BrowserMediaParserTests: XCTestCase {
         XCTAssertEqual(directLines.map(\.text), ["Fallback line"])
         XCTAssertFalse(recorder.allPaths().contains("/api/get"))
     }
+
+    func testStripsCurlyBraceNoiseTagAndTrailingTieInMetadata() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:7!! - Orange {MV} Your Lie In April Live Action|DoNut Nathapon",
+            "(898) 7!! - Orange {MV} Your Lie In April Live Action - YouTube",
+            "DoNut Nathapon",
+            "",
+            "347.981",
+            "251.91",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "7!!")
+        XCTAssertEqual(snapshot?.track?.title, "Orange")
+    }
+
+    func testYouTubeChapterInheritsVideoArtistWhenChapterHasNoArtist() {
+        let sep = "\u{1F}"
+        let gs = "\u{1D}"
+        let rs = "\u{1E}"
+        let chapters = [
+            "0:00\(rs)01. Lemon",
+            "2:27\(rs)02. Uma to Shika",
+        ].joined(separator: gs)
+
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Best Hits|Kenshi Yonezu",
+            "Best Hits",
+            "Kenshi Yonezu",
+            "",
+            "1200.0",
+            "10.0",
+            "",
+            chapters,
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Kenshi Yonezu")
+        XCTAssertEqual(snapshot?.track?.title, "Lemon")
+    }
+
+    func testBrowserPollFastPathsLastActiveTabAndAvoidsListTabs() {
+        let chrome = BrowserMediaMonitor.BrowserTarget(bundleId: "com.google.Chrome", appName: "Google Chrome", isSafari: false)
+        let tab = BrowserTabDescriptor(windowIndex: 1, tabIndex: 6, url: "https://www.youtube.com/watch?v=fRUJjOViokk")
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:7!! - Orange {MV}|Channel",
+            "7!! - Orange {MV}",
+            "Channel",
+            "",
+            "348.0",
+            "12.0",
+            "",
+        ].joined(separator: sep)
+
+        var listCalls = 0
+        var probeCalls = 0
+        let monitor = BrowserMediaMonitor(
+            listTabs: { browser in
+                if browser == chrome {
+                    listCalls += 1
+                    return [tab]
+                }
+                return []
+            },
+            probeTab: { _, _ in
+                probeCalls += 1
+                return payload
+            }
+        )
+
+        let first = monitor.poll(runningBundleIds: ["com.google.Chrome"], includeYouTubeVideos: true)
+        XCTAssertNotNil(first)
+        XCTAssertEqual(listCalls, 1)
+        XCTAssertEqual(probeCalls, 1)
+
+        let second = monitor.poll(runningBundleIds: ["com.google.Chrome"], includeYouTubeVideos: true)
+        XCTAssertNotNil(second)
+        XCTAssertEqual(listCalls, 1, "Second poll should fast-path lastActiveTab without re-listing tabs")
+        XCTAssertEqual(probeCalls, 2)
+    }
+
+    func testJSProbeSkipsYouTubeAdsAndPrefersAudibleMedia() {
+        let js = BrowserMediaMonitor.jsProbeSource(includeYouTubeVideos: true)
+        XCTAssertTrue(js.contains(".html5-video-player.ad-showing"))
+        XCTAssertTrue(js.contains("!e.muted&&e.volume>0"))
+    }
 }

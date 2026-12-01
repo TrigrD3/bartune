@@ -187,9 +187,13 @@ final class SpotifyMonitor {
         guard browserYouTubeVideosEnabled != enabled else { return }
         browserYouTubeVideosEnabled = enabled
         if !enabled, let trackId = lastSnapshot?.track?.id, BrowserMediaParser.isStandardYouTubeTrackId(trackId) {
+            browserPollGeneration &+= 1
             let idle = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
             lastSnapshot = idle
-            updatePollTimer(isPlaying: false)
+            lastPollDate = .now
+            if isStarted {
+                updatePollTimer(isPlaying: false)
+            }
             updateInterpolationTimer(isPlaying: false)
             onUpdate?(idle)
         }
@@ -352,6 +356,9 @@ final class SpotifyMonitor {
         browserPollGeneration &+= 1
         lastSnapshot = nil
         lastNativeTrackId = nil
+        lastTrackWasBrowser = false
+        lastBrowserTrackId = nil
+        consecutiveIdlePolls = 0
         pollTimer?.invalidate()
         pollTimer = nil
         interpolationTimer?.invalidate()
@@ -391,6 +398,7 @@ final class SpotifyMonitor {
                 self?.poll()
             }
         }
+        pollTimer?.tolerance = desiredInterval * 0.15
     }
 
     private func updateInterpolationTimer(isPlaying: Bool) {
@@ -414,6 +422,7 @@ final class SpotifyMonitor {
                 self?.emitInterpolated()
             }
         }
+        interpolationTimer?.tolerance = desiredInterval * 0.2
     }
 
     func poll() {
@@ -443,11 +452,13 @@ final class SpotifyMonitor {
 
             var browserSnap: PlaybackSnapshot?
             var browserNow = now
+            var browserRoundTrip: TimeInterval?
             if (raw == nil || raw == "IDLE") && allowBrowser {
                 let bStart = Date()
                 browserSnap = pollBrowser(runningBundleIds, includeYouTubeVideos)
                 let bEnd = Date()
                 browserNow = Date(timeIntervalSince1970: (bStart.timeIntervalSince1970 + bEnd.timeIntervalSince1970) / 2.0)
+                browserRoundTrip = bEnd.timeIntervalSince(bStart)
             }
 
             Task { @MainActor [weak self] in
@@ -463,8 +474,7 @@ final class SpotifyMonitor {
                 self.handlePollResult(
                     raw: raw,
                     native: (sampledAt: now, roundTrip: pollEnd.timeIntervalSince(pollStart)),
-                    browserSnap: filteredBrowserSnap,
-                    browserNow: browserNow,
+                    browser: (snapshot: filteredBrowserSnap, sampledAt: browserNow, roundTrip: browserRoundTrip),
                     browserPollGeneration: requestBrowserGeneration
                 )
                 if shouldRepoll, self.isStarted {
@@ -491,20 +501,21 @@ final class SpotifyMonitor {
     private func handlePollResult(
         raw: String?,
         native: (sampledAt: Date, roundTrip: TimeInterval),
-        browserSnap: PlaybackSnapshot?,
-        browserNow: Date,
+        browser: (snapshot: PlaybackSnapshot?, sampledAt: Date, roundTrip: TimeInterval?),
         browserPollGeneration: UInt64
     ) {
         let now = native.sampledAt
         guard let raw, raw != "IDLE" else {
             let validBrowserSnap = (browserMusicEnabled && browserPollGeneration == self.browserPollGeneration)
-                ? browserSnap
+                ? browser.snapshot
                 : nil
-            if let validBrowserSnap {
+            if var validBrowserSnap {
+                validBrowserSnap.sampledAt = browser.sampledAt
+                validBrowserSnap.roundTrip = browser.roundTrip
                 lastTrackWasBrowser = true
                 lastBrowserTrackId = validBrowserSnap.track?.id
                 lastSnapshot = validBrowserSnap
-                lastPollDate = browserNow
+                lastPollDate = browser.sampledAt
                 if isStarted {
                     updatePollTimer(isPlaying: validBrowserSnap.isPlaying)
                     updateInterpolationTimer(isPlaying: validBrowserSnap.isPlaying)
@@ -512,6 +523,7 @@ final class SpotifyMonitor {
                 onUpdate?(validBrowserSnap)
                 return
             }
+            lastTrackWasBrowser = false
             let snapshot = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
             lastSnapshot = snapshot
             lastPollDate = now
@@ -533,9 +545,11 @@ final class SpotifyMonitor {
         let artist = parts[4]
         let album = parts[5]
 
-        let rawDuration = Self.parseLocaleDouble(parts[6]) ?? 0
+        let parsedDuration = Self.parseLocaleDouble(parts[6]) ?? 0
+        let rawDuration = parsedDuration.isFinite ? parsedDuration : 0
         let durationSec = (source == "SPOTIFY") ? (rawDuration / 1000.0) : rawDuration
-        let positionSec = Self.parseLocaleDouble(parts[7]) ?? 0
+        let parsedPosition = Self.parseLocaleDouble(parts[7]) ?? 0
+        let positionSec = parsedPosition.isFinite ? parsedPosition : 0
         let artworkURL = parts.count >= 9 && !parts[8].isEmpty ? parts[8] : nil
 
         let track = TrackInfo(
