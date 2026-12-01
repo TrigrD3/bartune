@@ -62,6 +62,13 @@ final class RomanizerTests: XCTestCase {
         XCTAssertTrue(JapaneseRomanizer.isJapaneseTrack(japaneseLines))
         XCTAssertFalse(ChineseRomanizer.isChineseTrack(japaneseLines))
     }
+
+    func testKoreanPhonologicalAssimilation() {
+        XCTAssertEqual(KoreanRomanizer.romanizeLine("있어"), "isseo")
+        XCTAssertEqual(KoreanRomanizer.romanizeLine("합니다"), "hamnida")
+        XCTAssertEqual(KoreanRomanizer.romanizeLine("빨리"), "ppalli")
+        XCTAssertEqual(KoreanRomanizer.romanizeLine("먹어"), "meogeo")
+    }
 }
 
 final class JapaneseWordRomanizerTests: XCTestCase {

@@ -103,6 +103,26 @@ struct CustomLyricsStore: Sendable {
             return
         }
     }
+
+    func listAll() -> [CustomLyricsRecord] {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return files
+            .filter { $0.pathExtension == "json" }
+            .compactMap { url in
+                guard let data = try? Data(contentsOf: url),
+                      let record = try? decoder.decode(CustomLyricsRecord.self, from: data),
+                      !record.lines.isEmpty
+                else { return nil }
+                return record
+            }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
 }
 
 enum ResolvedLyricAction: Equatable, Sendable {
