@@ -301,14 +301,14 @@ struct LyricsDiskCache: Sendable {
     }
 
     func removeTranslations(forTrackId trackId: String) {
-        migrateLegacyFilesIfNeeded()
         let fm = FileManager.default
+        let migrated = fm.fileExists(atPath: directory.appendingPathComponent(Self.migrationMarker).path)
         guard let files = try? fm.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else { return }
-        for file in files where file.lastPathComponent.hasSuffix(Self.translationSuffix) {
+        for file in files where file.lastPathComponent.hasSuffix(Self.translationSuffix) || (!migrated && file.pathExtension == "json") {
             if let key = Self.readTrackId(at: file),
                LyricsTranslator.sourceTrackId(fromCacheKey: key) == trackId {
                 try? fm.removeItem(at: file)
