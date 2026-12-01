@@ -2086,17 +2086,34 @@ private struct CachedSongFileSheet: View {
 @MainActor
 final class ResourceMetricsModel: ObservableObject {
     @Published var tracker = ResourceMetricsTracker()
+    private var timer: Timer?
 
     func sample() {
         let metrics = AppResourceMetrics.sample()
         tracker.record(cpuPercent: metrics.cpuPercent, memoryBytes: metrics.memoryBytes)
+    }
+
+    func startSampling() {
+        guard timer == nil else { return }
+        sample()
+        let t = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.sample()
+            }
+        }
+        t.tolerance = 0.3
+        timer = t
+    }
+
+    func stopSampling() {
+        timer?.invalidate()
+        timer = nil
     }
 }
 
 /// Owns the 2 s metrics timer so each sample re-renders only this view, not the whole Settings form (#200).
 private struct AppPerformanceContent: View {
     @ObservedObject var metrics: ResourceMetricsModel
-    private let resourceTimer = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
 
     var body: some View {
         HStack {
@@ -2140,10 +2157,10 @@ private struct AppPerformanceContent: View {
             .disabled(metrics.tracker.sampleCount <= 1)
         }
         .onAppear {
-            metrics.sample()
+            metrics.startSampling()
         }
-        .onReceive(resourceTimer) { _ in
-            metrics.sample()
+        .onDisappear {
+            metrics.stopSampling()
         }
     }
 }

@@ -373,6 +373,12 @@ struct CacheLimitChange: Equatable {
 }
 
 @MainActor
+final class OverlayHoverState: ObservableObject {
+    @Published var cursorLocalX: CGFloat?
+    @Published var isOverlayHidden: Bool = false
+}
+
+@MainActor
 final class LyricsState: ObservableObject {
     private enum Keys {
         static let hoverMode = "bartune.hoverMode"
@@ -489,7 +495,11 @@ final class LyricsState: ObservableObject {
     @Published var playbackRate: Double = 1.0 {
         didSet { syncPlaybackClockSnapshot() }
     }
-    @Published var cursorLocalX: CGFloat? = nil
+    let hoverState = OverlayHoverState()
+    var cursorLocalX: CGFloat? {
+        get { hoverState.cursorLocalX }
+        set { hoverState.cursorLocalX = newValue }
+    }
     @Published var trackSummary: String = "Not Playing"
     @Published private(set) var currentTrack: TrackInfo? = nil
     @Published var isPlaying: Bool = false {

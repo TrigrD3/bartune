@@ -278,13 +278,15 @@ struct LyricsOverlayView: View {
 
             HStack(spacing: 7) {
                 if state.showEqualizer {
-                    EqualizerIconView(
-                        isPlaying: state.isEnabled && state.isPlaying && state.animateVisualizer,
-                        tint: activeEqualizerColor,
-                        lowCPUMode: state.lowCPUMode,
-                        style: state.visualizerStyle,
-                        width: state.visualizerWidth
-                    )
+                    OverlayHiddenPaused(hoverState: state.hoverState) { hidden in
+                        EqualizerIconView(
+                            isPlaying: !hidden && state.isEnabled && state.isPlaying && state.animateVisualizer,
+                            tint: activeEqualizerColor,
+                            lowCPUMode: state.lowCPUMode,
+                            style: state.visualizerStyle,
+                            width: state.visualizerWidth
+                        )
+                    }
                 }
 
                 ZStack(alignment: .leading) {
@@ -316,21 +318,23 @@ struct LyricsOverlayView: View {
                 )
 
                 if state.showTrackTitle, !state.trackSummary.isEmpty, state.trackSummary != "Not Playing" {
-                    HStack(spacing: 5) {
-                        MarqueeTrackLabelView(
-                            text: state.trackSummary,
-                            color: activeUnsungColor,
-                            maxWidth: 116,
-                            isPlaying: state.isEnabled && state.isPlaying,
-                            lowCPUMode: state.lowCPUMode
-                        )
-
-                        if state.showElapsedTime {
-                            ElapsedTimeLabelView(
-                                state: state,
+                    OverlayHiddenPaused(hoverState: state.hoverState) { hidden in
+                        HStack(spacing: 5) {
+                            MarqueeTrackLabelView(
+                                text: state.trackSummary,
                                 color: activeUnsungColor,
-                                isPlaying: state.isEnabled && state.isPlaying
+                                maxWidth: 116,
+                                isPlaying: !hidden && state.isEnabled && state.isPlaying,
+                                lowCPUMode: state.lowCPUMode
                             )
+
+                            if state.showElapsedTime {
+                                ElapsedTimeLabelView(
+                                    state: state,
+                                    color: activeUnsungColor,
+                                    isPlaying: !hidden && state.isEnabled && state.isPlaying
+                                )
+                            }
                         }
                     }
                     .layoutPriority(1)
@@ -338,13 +342,16 @@ struct LyricsOverlayView: View {
                 }
 
                 if state.showSyncBadge, let badge = state.audioSyncStatus.overlayBadge {
-                    SyncStatusBadgeView(
-                        badge: badge,
-                        compact: !badge.isAnimating && hideSyncedBadge,
-                        foreground: syncBadgeForegroundColor(isSynced: badge.isSynced),
-                        background: syncBadgeBackgroundColor(isSynced: badge.isSynced),
-                        lowCPUMode: state.lowCPUMode
-                    )
+                    OverlayHiddenPaused(hoverState: state.hoverState) { hidden in
+                        SyncStatusBadgeView(
+                            badge: badge,
+                            compact: !badge.isAnimating && hideSyncedBadge,
+                            foreground: syncBadgeForegroundColor(isSynced: badge.isSynced),
+                            background: syncBadgeBackgroundColor(isSynced: badge.isSynced),
+                            lowCPUMode: state.lowCPUMode,
+                            isOverlayHidden: hidden
+                        )
+                    }
                     .fixedSize()
                     .layoutPriority(2)
                     .transition(.asymmetric(
@@ -369,12 +376,38 @@ struct LyricsOverlayView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: state.barCornerRadius, style: .continuous))
         .modifier(
-            SpotlightMaskModifier(
-                cursorX: state.hoverMode == .spotlight ? state.cursorLocalX : nil,
+            OverlaySpotlightModifier(
+                hoverState: state.hoverState,
+                isSpotlightEnabled: state.hoverMode == .spotlight,
                 spotlightWidth: state.spotlightWidth
             )
         )
-        .animation(.easeOut(duration: 0.08), value: state.cursorLocalX == nil)
+    }
+}
+
+private struct OverlayHiddenPaused<Content: View>: View {
+    @ObservedObject var hoverState: OverlayHoverState
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        content(hoverState.isOverlayHidden)
+    }
+}
+
+private struct OverlaySpotlightModifier: ViewModifier {
+    @ObservedObject var hoverState: OverlayHoverState
+    let isSpotlightEnabled: Bool
+    let spotlightWidth: Double
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(
+                SpotlightMaskModifier(
+                    cursorX: isSpotlightEnabled ? hoverState.cursorLocalX : nil,
+                    spotlightWidth: spotlightWidth
+                )
+            )
+            .animation(.easeOut(duration: 0.08), value: hoverState.cursorLocalX == nil)
     }
 }
 
@@ -384,6 +417,7 @@ private struct SyncStatusBadgeView: View {
     let foreground: Color
     let background: Color
     let lowCPUMode: Bool
+    var isOverlayHidden: Bool = false
 
     var body: some View {
         if compact && !badge.isAnimating {
@@ -392,7 +426,7 @@ private struct SyncStatusBadgeView: View {
                 .foregroundStyle(badge.isSynced ? Color.green : foreground)
                 .transition(.opacity.combined(with: .scale(scale: 0.85)))
         } else {
-            TimelineView(.animation(minimumInterval: lowCPUMode ? 0.30 : 0.12, paused: !badge.isAnimating)) { timeline in
+            TimelineView(.animation(minimumInterval: lowCPUMode ? 0.30 : 0.12, paused: isOverlayHidden || !badge.isAnimating)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 let pulse = badge.isAnimating ? (0.55 + 0.45 * abs(sin(t * 3.2))) : 1.0
                 let iconScale = badge.isAnimating ? (0.88 + 0.16 * abs(sin(t * 3.2))) : 1.0

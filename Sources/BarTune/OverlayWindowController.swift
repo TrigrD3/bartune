@@ -271,6 +271,7 @@ final class OverlayWindowController {
         guard let panel else { return }
         let hiddenByHover = (state.hoverMode == .hideAll) && isHovered
         let visible = state.shouldShowOverlay && !hiddenByHover && !isMenuLikelyOpen
+        state.hoverState.isOverlayHidden = !visible
         let targetAlpha: CGFloat = visible ? 1.0 : 0.0
 
         guard abs(panel.alphaValue - targetAlpha) > 0.01 else { return }
