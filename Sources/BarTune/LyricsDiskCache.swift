@@ -422,7 +422,14 @@ struct LyricsDiskCache: Sendable {
                 }
                 continue
             }
-            guard let data = try? Data(contentsOf: file), let entry = Self.decodeEntry(from: data) else {
+            // Only delete files that fail to decode; leave unreadable files in place
+            // so the migration can retry once the I/O issue resolves.
+            guard let data = try? Data(contentsOf: file) else {
+                // I/O read error: preserve the file for a future retry.
+                continue
+            }
+            guard let entry = Self.decodeEntry(from: data) else {
+                // Decode error: the file is corrupt, remove it.
                 try? fm.removeItem(at: file)
                 continue
             }
