@@ -40,6 +40,8 @@ actor LyricsFetcher {
     private let diskCache: LyricsDiskCache
     private let dataLoader: DataLoader
     private var inFlight: [String: Task<[LyricLine]?, Never>] = [:]
+    private var inFlightTaskId: [String: Int] = [:]
+    private var nextTaskId: Int = 0
 
     init(
         diskCache: LyricsDiskCache = .default,
@@ -73,16 +75,34 @@ actor LyricsFetcher {
         if let cached = cache[track.id] {
             return cached
         }
-        if let existing = inFlight[track.id] {
-            return await existing.value
+
+        let key = track.id
+        if let existing = inFlight[key] {
+            // If the existing worker was already cancelled by a previous caller,
+            // the replacement must not join it (would get `[]` and treat it
+            // as a confirmed miss). Remove it and start a fresh worker.
+            if existing.isCancelled {
+                inFlight.removeValue(forKey: key)
+                inFlightTaskId.removeValue(forKey: key)
+            } else {
+                return await existing.value
+            }
         }
 
         let task = Task { [weak self] () -> [LyricLine]? in
             guard let self else { return [] }
             return await self.performLookup(for: track)
         }
-        inFlight[track.id] = task
-        defer { inFlight.removeValue(forKey: track.id) }
+        let taskId = nextTaskId
+        nextTaskId += 1
+        inFlight[key] = task
+        inFlightTaskId[key] = taskId
+        defer {
+            if inFlightTaskId[key] == taskId {
+                inFlightTaskId.removeValue(forKey: key)
+                inFlight.removeValue(forKey: key)
+            }
+        }
         return await withTaskCancellationHandler {
             await task.value
         } onCancel: {
