@@ -79,27 +79,45 @@ enum BrowserMediaParser {
         }
     }
 
-    private static let youtubeNoisePatterns: [String] = [
-        #"\s*[\(\[]\s*(?:official\s+)?(?:music\s+video|lyric\s+video|audio|video|mv|m/v|visualizer|lyrics|hd|4k|hq)\s*[\)\]]"#,
-        #"\s+(?:official\s+)?(?:music\s+video|lyric\s+video|official\s+audio|official\s+video|mv|m/v|visualizer)$"#,
+    private static let leadingBadgeRegex = try! NSRegularExpression(
+        pattern: #"^\(\d+\)\s+"#
+    )
+    private static let trailingAfterNoiseTagRegex = try! NSRegularExpression(
+        pattern: #"^(.+?)\s*[\(\[\{]\s*(?:official\s+)?(?:music\s+video|lyric\s+video|audio|video|mv|m/v|visualizer|lyrics|hd|4k|hq)\s*[\)\]\}](?:\s+.*)?$"#,
+        options: .caseInsensitive
+    )
+    private static let youtubeNoisePatterns: [NSRegularExpression] = [
+        try! NSRegularExpression(
+            pattern: #"\s*[\(\[\{]\s*(?:official\s+)?(?:music\s+video|lyric\s+video|audio|video|mv|m/v|visualizer|lyrics|hd|4k|hq)\s*[\)\]\}]"#,
+            options: .caseInsensitive
+        ),
+        try! NSRegularExpression(
+            pattern: #"\s+(?:official\s+)?(?:music\s+video|lyric\s+video|official\s+audio|official\s+video|mv|m/v|visualizer)$"#,
+            options: .caseInsensitive
+        ),
     ]
 
     static func cleanTitle(_ raw: String) -> String {
         var title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // Strip leading browser notification badge count, e.g. "(783) Song Title"
-        title = title.replacingOccurrences(
-            of: #"^\(\d+\)\s+"#,
-            with: "",
-            options: .regularExpression
+        title = leadingBadgeRegex.stringByReplacingMatches(
+            in: title,
+            range: NSRange(location: 0, length: (title as NSString).length),
+            withTemplate: ""
         )
         for suffix in [" - YouTube Music", " - YouTube", " • Spotify"] where title.hasSuffix(suffix) {
             title = String(title.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        for pattern in youtubeNoisePatterns {
-            title = title.replacingOccurrences(
-                of: pattern,
-                with: "",
-                options: [.regularExpression, .caseInsensitive]
+        title = trailingAfterNoiseTagRegex.stringByReplacingMatches(
+            in: title,
+            range: NSRange(location: 0, length: (title as NSString).length),
+            withTemplate: "$1"
+        )
+        for regex in youtubeNoisePatterns {
+            title = regex.stringByReplacingMatches(
+                in: title,
+                range: NSRange(location: 0, length: (title as NSString).length),
+                withTemplate: ""
             )
         }
         return title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -338,7 +356,7 @@ enum BrowserMediaParser {
            ) {
             let chapterTitle = cleanChapterTitle(resolved.chapter.title)
             if !chapterTitle.isEmpty, let chapterSecond = Int(exactly: resolved.chapter.start.rounded()) {
-                let split = splitYouTubeArtistAndTitle(title: chapterTitle, fallbackArtist: "")
+                let split = splitYouTubeArtistAndTitle(title: chapterTitle, fallbackArtist: artist)
                 artist = split.artist
                 title = split.title
                 durationSec = resolved.duration
@@ -407,8 +425,11 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         let youtubeChaptersBlock = includeYouTubeVideos
             ? "if((h==='www.youtube.com'||h==='youtube.com')&&m.duration>=600){var vid=new URLSearchParams(location.search).get('v');if(vid){var gs=String.fromCharCode(29);var rs=String.fromCharCode(30);ch=Array.from(document.querySelectorAll('ytd-macro-markers-list-item-renderer')).map(function(el){var lk=el.querySelector('a[href]');var hr=lk?lk.getAttribute('href'):'';if(hr.indexOf('v='+vid)===-1)return '';var ti=el.querySelector('h4, #details h4');var tm=el.querySelector('#time');var tt=ti?ti.textContent.trim():'';var ts=tm?tm.textContent.trim():'';return (tt&&ts)?(ts+rs+tt):'';}).filter(Boolean).join(gs);}}"
             : ""
+        let youtubeAdCheck = includeYouTubeVideos
+            ? "if((h==='youtube.com'||h==='www.youtube.com')&&document.querySelector('.html5-video-player.ad-showing'))return 'IDLE';"
+            : ""
         return """
-        (function(){try{var p=location.protocol;if(p!=='https:'&&p!=='http:')return 'IDLE';var h=(location.hostname||'').toLowerCase();var sup=['music.youtube.com','open.spotify.com','soundcloud.com','music.apple.com'];var ok=sup.some(function(d){return h===d||h.endsWith('.'+d);})\(youtubeOriginClause);if(!ok)return 'IDLE';var els=Array.from(document.querySelectorAll('video,audio'));var m=els.find(function(e){return !e.paused&&isFinite(e.duration)&&e.duration>0;});if(!m)return 'IDLE';window.__barTuneActiveMedia=m;var md=(navigator.mediaSession&&navigator.mediaSession.metadata)?navigator.mediaSession.metadata:null;var t=(md&&md.title)||document.title||'';var a=(md&&md.artist)||'';var al=(md&&md.album)||'';var art='';if(md&&md.artwork&&md.artwork.length){art=md.artwork[md.artwork.length-1].src||'';}var ch='';\(youtubeChaptersBlock)var id='browser:'+h+':'+t+'|'+a;var rid=new URLSearchParams(location.search).get('v')||'';var s=String.fromCharCode(31);return ['BROWSER','playing',id,t,a,al,String(m.duration),String(m.currentTime),art,ch,String(m.playbackRate),rid].join(s);}catch(e){return 'IDLE';}})()
+        (function(){try{var p=location.protocol;if(p!=='https:'&&p!=='http:')return 'IDLE';var h=(location.hostname||'').toLowerCase();var sup=['music.youtube.com','open.spotify.com','soundcloud.com','music.apple.com'];var ok=sup.some(function(d){return h===d||h.endsWith('.'+d);})\(youtubeOriginClause);if(!ok)return 'IDLE';\(youtubeAdCheck)var els=Array.from(document.querySelectorAll('video,audio')).filter(function(e){return !e.paused&&isFinite(e.duration)&&e.duration>0;});var m=els.find(function(e){return !e.muted&&e.volume>0;})||els[0];if(!m)return 'IDLE';window.__barTuneActiveMedia=m;var md=(navigator.mediaSession&&navigator.mediaSession.metadata)?navigator.mediaSession.metadata:null;var t=(md&&md.title)||document.title||'';var a=(md&&md.artist)||'';var al=(md&&md.album)||'';var art='';if(md&&md.artwork&&md.artwork.length){art=md.artwork[md.artwork.length-1].src||'';}var ch='';\(youtubeChaptersBlock)var id='browser:'+h+':'+t+'|'+a;var rid=new URLSearchParams(location.search).get('v')||'';var s=String.fromCharCode(31);return ['BROWSER','playing',id,t,a,al,String(m.duration),String(m.currentTime),art,ch,String(m.playbackRate),rid].join(s);}catch(e){return 'IDLE';}})()
         """
     }
 
@@ -437,9 +458,16 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         var expectedRoundedDuration: Int?
     }
 
-    // Compiled AppleScripts cached per browser bundle ID (accessed serially on SpotifyMonitor's scriptQueue).
+    private struct ProbeScriptKey: Hashable {
+        let bundleId: String
+        let windowIndex: Int
+        let tabIndex: Int
+        let includeYouTubeVideos: Bool
+    }
+
+    // Compiled AppleScripts cached per browser/tab (accessed serially on SpotifyMonitor's scriptQueue).
     private var compiledListScripts: [String: NSAppleScript] = [:]
-    private var compiledProbeScripts: [String: (windowIndex: Int, tabIndex: Int, includeYouTubeVideos: Bool, script: NSAppleScript)] = [:]
+    private var compiledProbeScripts: [ProbeScriptKey: NSAppleScript] = [:]
     private(set) var lastActiveTab: ActiveBrowserTarget?
 
     private let listTabsHandler: ((BrowserTarget) -> [BrowserTabDescriptor])?
@@ -454,39 +482,62 @@ final class BrowserMediaMonitor: @unchecked Sendable {
     }
 
     func poll(runningBundleIds: Set<String>, includeYouTubeVideos: Bool = false) -> PlaybackSnapshot? {
+        if let active = lastActiveTab,
+           runningBundleIds.contains(active.browser.bundleId),
+           BrowserMediaParser.isSupportedMusicURL(active.expectedURL, includeYouTubeVideos: includeYouTubeVideos),
+           let snapshot = probeAndRecord(
+               tab: active.tab,
+               in: active.browser,
+               includeYouTubeVideos: includeYouTubeVideos
+           ) {
+            return snapshot
+        }
         for browser in Self.browsers where runningBundleIds.contains(browser.bundleId) {
             if let snapshot = pollBrowser(browser, includeYouTubeVideos: includeYouTubeVideos) {
                 return snapshot
             }
         }
+        lastActiveTab = nil
         return nil
     }
 
     func pollBrowser(_ browser: BrowserTarget, includeYouTubeVideos: Bool = false) -> PlaybackSnapshot? {
         let tabs = listTabs(for: browser)
         for tab in tabs where BrowserMediaParser.isSupportedMusicURL(tab.url, includeYouTubeVideos: includeYouTubeVideos) {
-            if let raw = probeTab(tab, in: browser, includeYouTubeVideos: includeYouTubeVideos),
-               let parsed = BrowserMediaParser.parsePayloadWithChapterStart(
-                   raw,
-                   sourceBundleId: browser.bundleId,
-                   includeYouTubeVideos: includeYouTubeVideos
-               ) {
-                lastActiveTab = ActiveBrowserTarget(
-                    browser: browser,
-                    tab: tab,
-                    trackId: parsed.snapshot.track?.id ?? "",
-                    expectedURL: tab.url,
-                    chapterStart: parsed.chapterStart,
-                    chapterStarts: parsed.chapterStarts,
-                    expectedMediaTitle: parsed.rawTitle,
-                    expectedMediaArtist: parsed.rawArtist,
-                    expectedMediaId: parsed.mediaId,
-                    expectedRoundedDuration: parsed.roundedDuration
-                )
-                return parsed.snapshot
+            if let snapshot = probeAndRecord(tab: tab, in: browser, includeYouTubeVideos: includeYouTubeVideos) {
+                return snapshot
             }
         }
         return nil
+    }
+
+    private func probeAndRecord(
+        tab: BrowserTabDescriptor,
+        in browser: BrowserTarget,
+        includeYouTubeVideos: Bool
+    ) -> PlaybackSnapshot? {
+        guard let raw = probeTab(tab, in: browser, includeYouTubeVideos: includeYouTubeVideos),
+              let parsed = BrowserMediaParser.parsePayloadWithChapterStart(
+                  raw,
+                  sourceBundleId: browser.bundleId,
+                  includeYouTubeVideos: includeYouTubeVideos
+              )
+        else {
+            return nil
+        }
+        lastActiveTab = ActiveBrowserTarget(
+            browser: browser,
+            tab: tab,
+            trackId: parsed.snapshot.track?.id ?? "",
+            expectedURL: tab.url,
+            chapterStart: parsed.chapterStart,
+            chapterStarts: parsed.chapterStarts,
+            expectedMediaTitle: parsed.rawTitle,
+            expectedMediaArtist: parsed.rawArtist,
+            expectedMediaId: parsed.mediaId,
+            expectedRoundedDuration: parsed.roundedDuration
+        )
+        return parsed.snapshot
     }
 
     static func listTabsScriptSource(for browser: BrowserTarget) -> String {
@@ -809,15 +860,21 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         tab: BrowserTabDescriptor,
         includeYouTubeVideos: Bool
     ) -> NSAppleScript? {
-        if let cached = compiledProbeScripts[browser.bundleId],
-           cached.windowIndex == tab.windowIndex,
-           cached.tabIndex == tab.tabIndex,
-           cached.includeYouTubeVideos == includeYouTubeVideos {
-            return cached.script
+        let key = ProbeScriptKey(
+            bundleId: browser.bundleId,
+            windowIndex: tab.windowIndex,
+            tabIndex: tab.tabIndex,
+            includeYouTubeVideos: includeYouTubeVideos
+        )
+        if let cached = compiledProbeScripts[key] {
+            return cached
         }
         let source = Self.probeScriptSource(for: browser, tab: tab, includeYouTubeVideos: includeYouTubeVideos)
         guard let compiled = NSAppleScript(source: source) else { return nil }
-        compiledProbeScripts[browser.bundleId] = (tab.windowIndex, tab.tabIndex, includeYouTubeVideos, compiled)
+        if compiledProbeScripts.count >= 32 {
+            compiledProbeScripts.removeAll()
+        }
+        compiledProbeScripts[key] = compiled
         return compiled
     }
 

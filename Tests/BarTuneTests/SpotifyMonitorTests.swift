@@ -677,6 +677,93 @@ final class SpotifyMonitorTests: XCTestCase {
     }
 
     @MainActor
+    func testBrowserPollSnapshotCarriesSampledAtAndRoundTrip() async throws {
+        let browserTrack = TrackInfo(
+            id: "browser:music.youtube.com:Song|Artist",
+            title: "Song",
+            artist: "Artist",
+            album: "",
+            duration: 200,
+            artworkURL: nil,
+            sourceBundleId: "com.google.Chrome"
+        )
+        let browserSnap = PlaybackSnapshot(isRunning: true, isPlaying: true, track: browserTrack, position: 12)
+        let deps = SpotifyMonitor.Dependencies(
+            runningBundleIds: { ["com.google.Chrome"] },
+            executeNativeScript: { "IDLE" },
+            pollBrowser: { _, _ in
+                Thread.sleep(forTimeInterval: 0.08)
+                return browserSnap
+            },
+            executeTransportScript: { _ in }
+        )
+        let monitor = SpotifyMonitor(dependencies: deps)
+        let published = expectation(description: "Browser snapshot published")
+        var received: PlaybackSnapshot?
+        monitor.onUpdate = { snap in
+            received = snap
+            published.fulfill()
+        }
+
+        let before = Date()
+        monitor.poll()
+        await fulfillment(of: [published], timeout: 2.0)
+        let after = Date()
+
+        let snap = try XCTUnwrap(received)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(snap.roundTrip), 0.08)
+        let sampledAt = try XCTUnwrap(snap.sampledAt)
+        XCTAssertGreaterThan(sampledAt, before.addingTimeInterval(0.03))
+        XCTAssertLessThan(sampledAt, after)
+    }
+
+    @MainActor
+    func testIdleBrowserClearsLastTrackWasBrowserRouting() async {
+        var returnBrowser = true
+        var routedCommands: [String] = []
+        let browserTrack = TrackInfo(
+            id: "browser:www.youtube.com:Song|Artist",
+            title: "Song",
+            artist: "Artist",
+            album: "",
+            duration: 200,
+            artworkURL: nil,
+            sourceBundleId: "com.google.Chrome"
+        )
+        let deps = SpotifyMonitor.Dependencies(
+            runningBundleIds: { ["com.google.Chrome", "com.spotify.client"] },
+            executeNativeScript: { "IDLE" },
+            pollBrowser: { _, _ in
+                returnBrowser ? PlaybackSnapshot(isRunning: true, isPlaying: true, track: browserTrack, position: 5) : nil
+            },
+            executeTransportScript: { source in
+                routedCommands.append(source)
+            }
+        )
+        let monitor = SpotifyMonitor(dependencies: deps)
+        let browserDone = expectation(description: "Browser poll")
+        let idleDone = expectation(description: "Idle poll")
+        var step = 0
+        monitor.onUpdate = { _ in
+            step += 1
+            if step == 1 { browserDone.fulfill() }
+            if step == 2 { idleDone.fulfill() }
+        }
+
+        monitor.poll()
+        await fulfillment(of: [browserDone], timeout: 2.0)
+
+        returnBrowser = false
+        monitor.poll()
+        await fulfillment(of: [idleDone], timeout: 2.0)
+
+        monitor.sendCommand(.playPause)
+        let sent = await monitorWaitUntil { !routedCommands.isEmpty }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(routedCommands.first?.contains("Spotify"), true)
+    }
+
+    @MainActor
     private func monitorWaitUntil(timeout: TimeInterval = 2.0, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
