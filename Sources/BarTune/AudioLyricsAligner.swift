@@ -475,6 +475,26 @@ struct AudioSyncedLyricsCache: Sendable {
         return AudioSyncEngine(rawValue: rawEngine)
     }
 
+    func syncEnginesByCacheKey() -> [String: AudioSyncEngine] {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return [:] }
+        let decoder = JSONDecoder()
+        var engines: [String: AudioSyncEngine] = [:]
+        for file in files where file.pathExtension == "json" {
+            let cacheKey = file.deletingPathExtension().lastPathComponent
+            guard let data = try? Data(contentsOf: file),
+                  let header = try? decoder.decode(EngineHeader.self, from: data),
+                  let rawEngine = header.engine,
+                  let engine = AudioSyncEngine(rawValue: rawEngine)
+            else { continue }
+            engines[cacheKey] = engine
+        }
+        return engines
+    }
+
     func prune(to limit: Int) {
         guard limit > 0 else { return }
         let fm = FileManager.default
@@ -1202,8 +1222,24 @@ enum LyricsAudioAligner {
         window: ClosedRange<Double>,
         expectedStart: Double
     ) -> [TokenMatch] {
-        let candidates = source.filter { window.contains($0.word.startTime) }
-        guard !candidates.isEmpty else { return [] }
+        guard !source.isEmpty else { return [] }
+        // `source` is sorted by `word.startTime`; binary search for the lower bound.
+        var lo = 0
+        var hi = source.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if source[mid].word.startTime < window.lowerBound {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        var end = lo
+        while end < source.count && source[end].word.startTime <= window.upperBound {
+            end += 1
+        }
+        guard lo < end else { return [] }
+        let candidates = source[lo..<end]
 
         func scan(startingAt initialCursor: Int) -> [TokenMatch] {
             var matches: [TokenMatch] = []
@@ -1211,7 +1247,7 @@ enum LyricsAudioAligner {
 
             for (tokenIdx, token) in lineTokens.enumerated() {
                 guard !token.normalized.isEmpty else { continue }
-                let searchLimit = min(candidates.count, cursor + 8)
+                let searchLimit = min(candidates.endIndex, cursor + 8)
                 for cIdx in cursor..<searchLimit where tokensMatch(token.normalized, candidates[cIdx].normalized) {
                     let word = candidates[cIdx].word
                     if let previous = matches.last?.word {
@@ -1228,9 +1264,9 @@ enum LyricsAudioAligner {
 
         // Try starting from each candidate matching the first meaningful token (plus cursor 0 fallback)
         // and pick the temporally coherent run with the most matches, breaking ties by proximity to expectedStart.
-        var startIndices: [Int] = [0]
+        var startIndices: [Int] = [candidates.startIndex]
         if let firstNorm = lineTokens.first(where: { !$0.normalized.isEmpty })?.normalized {
-            for (idx, cand) in candidates.enumerated() where idx > 0 && tokensMatch(firstNorm, cand.normalized) {
+            for idx in candidates.indices where idx > candidates.startIndex && tokensMatch(firstNorm, candidates[idx].normalized) {
                 startIndices.append(idx)
             }
         }

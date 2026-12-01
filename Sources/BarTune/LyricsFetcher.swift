@@ -39,6 +39,7 @@ actor LyricsFetcher {
     private var cache: LRUMemoryCache<[LyricLine]>
     private let diskCache: LyricsDiskCache
     private let dataLoader: DataLoader
+    private var inFlight: [String: Task<[LyricLine]?, Never>] = [:]
 
     init(
         diskCache: LyricsDiskCache = .default,
@@ -69,6 +70,27 @@ actor LyricsFetcher {
 
     /// `nil` means a provider failed in a way worth retrying; an empty array means no provider has lyrics.
     func lookupLyrics(for track: TrackInfo) async -> [LyricLine]? {
+        if let cached = cache[track.id] {
+            return cached
+        }
+        if let existing = inFlight[track.id] {
+            return await existing.value
+        }
+
+        let task = Task { [weak self] () -> [LyricLine]? in
+            guard let self else { return [] }
+            return await self.performLookup(for: track)
+        }
+        inFlight[track.id] = task
+        defer { inFlight.removeValue(forKey: track.id) }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func performLookup(for track: TrackInfo) async -> [LyricLine]? {
         if let cached = cache[track.id] {
             return cached
         }
@@ -110,23 +132,44 @@ actor LyricsFetcher {
             }
             return lines
         }
+
         do {
-            // 1. NetEase YRC (word-by-word sync), 2. LRCLIB exact, 3. LRCLIB search, 4. NetEase line-level LRC
+            // 1. NetEase YRC (word-by-word sync), 2. LRCLIB exact + search (parallel), 3. NetEase line-level LRC
             try Task.checkCancellation()
             let netEase = try await fetchNetEase(track: track, transientFailure: &transientFailure)
             var found = accept(netEase.yrc)
             if found == nil {
                 try Task.checkCancellation()
-                found = try await accept(fetchLRCLibExact(track: track, transientFailure: &transientFailure))
-            }
-            if found == nil {
-                try Task.checkCancellation()
-                found = try await accept(fetchLRCLibSearch(track: track, transientFailure: &transientFailure))
+                let exactTask = Task { () throws -> (lines: [LyricLine]?, transientFailure: Bool) in
+                    var failed = false
+                    let lines = try await self.fetchLRCLibExact(track: track, transientFailure: &failed)
+                    return (lines, failed)
+                }
+                let searchTask = Task { () throws -> (lines: [LyricLine]?, transientFailure: Bool) in
+                    var failed = false
+                    let lines = try await self.fetchLRCLibSearch(track: track, transientFailure: &failed)
+                    return (lines, failed)
+                }
+                let (exactLines, exactFailed, searchLines, searchFailed) = try await withTaskCancellationHandler {
+                    let e = try await exactTask.value
+                    if let exactLines = accept(e.lines) {
+                        searchTask.cancel()
+                        return (exactLines as [LyricLine]?, e.transientFailure, nil as [LyricLine]?, false)
+                    }
+                    let s = try await searchTask.value
+                    return (nil, e.transientFailure, s.lines, s.transientFailure)
+                } onCancel: {
+                    exactTask.cancel()
+                    searchTask.cancel()
+                }
+                transientFailure = transientFailure || exactFailed || searchFailed
+                found = exactLines ?? accept(searchLines)
             }
             if found == nil {
                 try Task.checkCancellation()
                 found = accept(netEase.lrc)
             }
+
             let fallback = annotatedFallback.map(AnnotatedLyrics.clean)
                 ?? diskFallback.map { AnnotatedLyrics.isAnnotated($0) ? AnnotatedLyrics.clean($0) : $0 }
             if let lines = found ?? fallback {
@@ -311,9 +354,7 @@ actor LyricsFetcher {
                 return nil
             }
             let records = try JSONDecoder().decode([LRCLibRecord].self, from: data)
-            let best = LyricsMatcher.selectBestLRCLibRecord(records, for: track)
-            guard let synced = best?.syncedLyrics else { return nil }
-            return LRCParser.parse(synced)
+            return LyricsMatcher.selectBestLRCLibRecordWithLines(records, for: track)?.lines
         } catch {
             if Self.isCancellationError(error) {
                 throw CancellationError()

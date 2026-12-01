@@ -57,6 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         self.audioSyncManager = audioSyncManager ?? AudioSyncManager(state: resolvedState, cache: audioSyncCache)
         self.customLyricsStore = customLyricsStore
         super.init()
+        self.spotifyMonitor.nextLineBoundaryInterval = { [weak resolvedState] in
+            resolvedState?.nextLineTransitionInterval()
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -138,6 +141,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.audioSyncManager.stopLiveSession()
+            }
+            .store(in: &cancellables)
+
+        state.$isEnabled
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.spotifyMonitor.refreshInterpolationTimer()
+            }
+            .store(in: &cancellables)
+
+        state.$offsetSeconds
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.spotifyMonitor.refreshInterpolationTimer()
+            }
+            .store(in: &cancellables)
+
+        state.rawLinesDidChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in
+                self?.spotifyMonitor.refreshInterpolationTimer()
             }
             .store(in: &cancellables)
         workspaceCenter.publisher(for: NSWorkspace.didWakeNotification)
@@ -440,18 +466,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func loadLyrics(for track: TrackInfo) async {
         // Apply Custom lyrics immediately when selected, without waiting for network fetch.
+        let store = customLyricsStore
+        let initialCustomLines = await Task.detached(priority: .userInitiated) {
+            store.load(trackId: track.id)?.lines
+        }.value
+        guard !Task.isCancelled, lastFetchedTrackId == track.id else { return }
+
         if state.lyricSourceChoice(for: track.id) == .custom,
-           customLyricsStore.exists(trackId: track.id) {
+           let initialCustomLines,
+           !initialCustomLines.isEmpty {
             let resolvedTrack = lastLoadedTrack ?? track
-            applyResolvedLyricSource(for: resolvedTrack, fetchedLines: [])
-            if let lookup = await lyricsFetcher.lookupLyrics(for: track),
-               !Task.isCancelled,
-               lastFetchedTrackId == track.id {
-                lastFetchedLines = lookup
-                if state.lyricSourceChoice(for: track.id) != .custom {
-                    applyResolvedLyricSource(for: lastLoadedTrack ?? track, fetchedLines: lookup)
-                }
-            }
+            apply(.useCustom(initialCustomLines), for: resolvedTrack)
             return
         }
 
@@ -467,7 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 if retries == 0 {
                     // Meanwhile show a cached audio sync record, as a confirmed miss would.
                     let resolvedTrack = lastLoadedTrack ?? track
-                    if case .useAutomatic = resolvedAction(for: resolvedTrack, fetchedLines: []) {
+                    if case .useAutomatic = resolvedAction(for: resolvedTrack, fetchedLines: [], customLines: initialCustomLines) {
                         audioSyncManager.handleTrackLoaded(track: resolvedTrack, rawLines: [])
                     }
                 }
@@ -483,16 +508,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             lastFetchedLines = lyrics
             let resolvedTrack = lastLoadedTrack ?? track
-            applyResolvedLyricSource(for: resolvedTrack, fetchedLines: lyrics)
+            let latestCustomLines = await Task.detached(priority: .userInitiated) {
+                store.load(trackId: track.id)?.lines
+            }.value
+            guard !Task.isCancelled, lastFetchedTrackId == track.id else { return }
+            apply(resolvedAction(for: resolvedTrack, fetchedLines: lyrics, customLines: latestCustomLines), for: resolvedTrack)
             return
         }
     }
 
-    private func resolvedAction(for track: TrackInfo, fetchedLines: [LyricLine]) -> ResolvedLyricAction {
-        let customLines = customLyricsStore.load(trackId: track.id)?.lines
+    private func resolvedAction(
+        for track: TrackInfo,
+        fetchedLines: [LyricLine],
+        customLines: [LyricLine]? = nil
+    ) -> ResolvedLyricAction {
+        let resolvedCustom = customLines ?? customLyricsStore.load(trackId: track.id)?.lines
         return LyricSourceResolver.resolve(
             choice: state.lyricSourceChoice(for: track.id),
-            customLines: customLines,
+            customLines: resolvedCustom,
             fetchedLines: fetchedLines,
             audioSyncEngine: state.audioSyncEngine
         )
@@ -521,6 +554,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if state.translateLyrics, !state.rawLyricLines.isEmpty {
             translateCurrentTrack()
         }
+        spotifyMonitor.refreshInterpolationTimer()
     }
 
     @discardableResult
@@ -539,6 +573,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 audioSyncEngine: state.audioSyncEngine
             )
             apply(action, for: loadedTrack)
+            if source != .custom, lastFetchedLines.isEmpty {
+                fetchTask?.cancel()
+                fetchTask = Task { [weak self] in
+                    await self?.loadLyrics(for: loadedTrack)
+                }
+            }
             return state.rawLyricLines
         }
         if source == .custom {
@@ -577,6 +617,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         if let loadedTrack = lastLoadedTrack, loadedTrack.id == track.id {
             applyResolvedLyricSource(for: loadedTrack, fetchedLines: lastFetchedLines)
+            if lastFetchedLines.isEmpty {
+                fetchTask?.cancel()
+                fetchTask = Task { [weak self] in
+                    await self?.loadLyrics(for: loadedTrack)
+                }
+            }
             return state.rawLyricLines
         }
         let fallbackSource = LyricSourceResolver.effectiveSource(
