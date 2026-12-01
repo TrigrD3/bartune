@@ -92,6 +92,35 @@ final class AppInstallerTests: XCTestCase {
         let readOnly = AppInstaller(installedAppURL: lockedApp, bundleIdentifier: bundleID, caskroomDirectories: [])
         XCTAssertEqual(readOnly.installBlocker(), .folderNotWritable(locked.path))
     }
+
+    func testInstallVerifiesCodeSignatureWhenEnabled() throws {
+        let root = makeInstallerTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let applications = root.appendingPathComponent("Applications", isDirectory: true)
+        let installed = try makeTestAppBundle(in: applications, identifier: bundleID, version: "0.5.2")
+        let dmg = try makeTestDiskImage(in: root, identifier: bundleID, version: "0.5.15")
+
+        var invokedCommands: [(String, [String])] = []
+        let failingInstaller = AppInstaller(
+            installedAppURL: installed,
+            bundleIdentifier: bundleID,
+            caskroomDirectories: [],
+            verifyCodeSignature: true,
+            runCommand: { exe, args in
+                invokedCommands.append((exe, args))
+                if exe == "/usr/bin/codesign" {
+                    throw NSError(domain: "codesign", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid signature"])
+                }
+                try AppInstaller.run(exe, args)
+            }
+        )
+
+        XCTAssertThrowsError(try failingInstaller.install(dmgURL: dmg)) { error in
+            XCTAssertEqual(error as? AppInstallError, .codeSignatureInvalid("invalid signature"))
+        }
+        XCTAssertTrue(invokedCommands.contains { $0.0 == "/usr/bin/codesign" && $0.1.contains("--verify") })
+        XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.2")
+    }
 }
 
 func makeInstallerTestDirectory() -> URL {

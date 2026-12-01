@@ -1225,6 +1225,7 @@ struct LyricTimingEditorView: View {
     let state: LyricsState
     @ObservedObject var model: LyricTimingEditorModel
     @State private var showPasteSheet = false
+    @State private var showPasteReplaceConfirmation = false
     @State private var pasteBuffer = ""
     @State private var trackPendingDeletion: TrackInfo?
     @State private var pendingOverwriteSave: LyricTimingEditorModel.PendingCustomSave?
@@ -1449,6 +1450,7 @@ struct LyricTimingEditorView: View {
                     } label: {
                         Image(systemName: "backward.end.fill")
                     }
+                    .accessibilityLabel("Previous Track")
                     .help("Previous Track")
 
                     Button {
@@ -1456,6 +1458,7 @@ struct LyricTimingEditorView: View {
                     } label: {
                         Image(systemName: "gobackward.5")
                     }
+                    .accessibilityLabel("Back 5 seconds")
                     .help("Back 5 seconds")
 
                     Button {
@@ -1464,6 +1467,7 @@ struct LyricTimingEditorView: View {
                         Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
                             .frame(width: 14)
                     }
+                    .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
                     .help(model.isPlaying ? "Pause" : "Play")
 
                     Button {
@@ -1471,6 +1475,7 @@ struct LyricTimingEditorView: View {
                     } label: {
                         Image(systemName: "goforward.5")
                     }
+                    .accessibilityLabel("Forward 5 seconds")
                     .help("Forward 5 seconds")
 
                     Button {
@@ -1478,6 +1483,7 @@ struct LyricTimingEditorView: View {
                     } label: {
                         Image(systemName: "forward.end.fill")
                     }
+                    .accessibilityLabel("Next Track")
                     .help("Next Track")
 
                     Button {
@@ -1486,6 +1492,7 @@ struct LyricTimingEditorView: View {
                         Image(systemName: model.loopMode.symbolName)
                             .foregroundStyle(model.loopMode == .off ? Color.primary : Color.accentColor)
                     }
+                    .accessibilityLabel(model.loopMode.helpText)
                     .help(model.loopMode.helpText)
                 }
                 .disabled(model.pendingNewTrack != nil)
@@ -1575,6 +1582,7 @@ struct LyricTimingEditorView: View {
             } label: {
                 Label("Undo Stamp", systemImage: "arrow.uturn.backward")
             }
+            .keyboardShortcut("z", modifiers: .command)
             .disabled(!model.session.canUndoStamp)
 
             Toggle(isOn: $showTimeline) {
@@ -1973,6 +1981,7 @@ struct LyricTimingEditorView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            .keyboardShortcut("s", modifiers: .command)
             .disabled(model.session.lines.isEmpty)
         }
         .padding(.horizontal, 16)
@@ -2013,9 +2022,16 @@ struct LyricTimingEditorView: View {
                 Button("Cancel") {
                     showPasteSheet = false
                 }
+                .keyboardShortcut(.cancelAction)
                 Button("Load Lines") {
-                    model.pastePlainLyrics(pasteBuffer)
-                    showPasteSheet = false
+                    let hasExistingTimings = model.hasPendingChanges
+                        || model.session.lines.contains(where: { $0.timestamp != nil })
+                    if hasExistingTimings {
+                        showPasteReplaceConfirmation = true
+                    } else {
+                        model.pastePlainLyrics(pasteBuffer)
+                        showPasteSheet = false
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(pasteBuffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -2023,6 +2039,15 @@ struct LyricTimingEditorView: View {
         }
         .padding(16)
         .frame(width: 460, height: 380)
+        .alert("Replace Existing Lyrics?", isPresented: $showPasteReplaceConfirmation) {
+            Button("Replace", role: .destructive) {
+                model.pastePlainLyrics(pasteBuffer)
+                showPasteSheet = false
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This will replace all existing lyric lines, timestamps, and word timings in the editor.")
+        }
     }
 }
 
@@ -2417,7 +2442,7 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
+    func confirmDiscardUnsavedChangesIfNeeded() -> Bool {
         guard let model, model.hasPendingChanges else { return true }
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -2426,6 +2451,10 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
         alert.addButton(withTitle: "Discard & Close")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        confirmDiscardUnsavedChangesIfNeeded()
     }
 
     func windowWillClose(_ notification: Notification) {

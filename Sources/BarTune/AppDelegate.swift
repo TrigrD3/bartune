@@ -155,6 +155,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             .store(in: &cancellables)
 
+        state.$isEnabled
+            .receive(on: RunLoop.main)
+            .sink { [weak self] enabled in
+                self?.toggleMenuItem?.state = enabled ? .on : .off
+            }
+            .store(in: &cancellables)
+
         state.$trackSummary
             .receive(on: RunLoop.main)
             .sink { [weak self] summary in
@@ -717,6 +724,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func openSettings() {
         settingsController?.show()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard lyricTimingEditorController?.confirmDiscardUnsavedChangesIfNeeded() ?? true else {
+            return .terminateCancel
+        }
+        return .terminateNow
     }
 
     @objc private func quitApp() {
