@@ -56,6 +56,8 @@ struct LyricTimingSession: Equatable, Sendable {
             previousLineTimestamp: Double?,
             previousNextWordIndex: Int
         )
+        case lineSnapshot(lineId: UUID, previousLine: EditableLine)
+        case deletedLine(index: Int, line: EditableLine, previousNextLineIndex: Int, previousStampingMode: StampingMode, previousNextWordIndex: Int)
     }
 
     var lines: [EditableLine]
@@ -288,6 +290,7 @@ struct LyricTimingSession: Equatable, Sendable {
     mutating func updateLineText(at index: Int, to newText: String) {
         guard lines.indices.contains(index) else { return }
         guard lines[index].text != newText else { return }
+        stampUndoStack.append(.lineSnapshot(lineId: lines[index].id, previousLine: lines[index]))
         lines[index].text = newText
         if !lines[index].words.isEmpty {
             let joined = Self.normalizedTextForWordComparison(lines[index].words.map(\.text).joined())
@@ -320,6 +323,14 @@ struct LyricTimingSession: Equatable, Sendable {
 
     mutating func deleteLine(at index: Int) {
         guard lines.indices.contains(index) else { return }
+        let removed = lines[index]
+        stampUndoStack.append(.deletedLine(
+            index: index,
+            line: removed,
+            previousNextLineIndex: nextLineIndex,
+            previousStampingMode: stampingMode,
+            previousNextWordIndex: nextWordIndex
+        ))
         lines.remove(at: index)
         if nextLineIndex > index {
             nextLineIndex -= 1
@@ -457,6 +468,17 @@ struct LyricTimingSession: Equatable, Sendable {
                     nextWordIndex = wordIndex
                 }
                 return true
+            case let .lineSnapshot(lineId, previousLine):
+                guard let lineIndex = lines.firstIndex(where: { $0.id == lineId }) else { continue }
+                lines[lineIndex] = previousLine
+                return true
+            case let .deletedLine(index, line, previousNextLineIndex, previousStampingMode, previousNextWordIndex):
+                let insertAt = min(max(0, index), lines.count)
+                lines.insert(line, at: insertAt)
+                nextLineIndex = min(previousNextLineIndex, lines.count)
+                stampingMode = previousStampingMode
+                nextWordIndex = previousNextWordIndex
+                return true
             }
         }
         return false
@@ -466,6 +488,7 @@ struct LyricTimingSession: Equatable, Sendable {
 
     mutating func nudgeLine(at index: Int, by delta: Double) {
         guard lines.indices.contains(index) else { return }
+        stampUndoStack.append(.lineSnapshot(lineId: lines[index].id, previousLine: lines[index]))
         let oldTimestamp = lines[index].timestamp ?? 0.0
         let earliestMoving = lines[index].words.compactMap(\.timestamp).reduce(oldTimestamp, min)
         let appliedDelta = Self.clampTime(earliestMoving + delta) - earliestMoving
@@ -508,6 +531,9 @@ struct LyricTimingSession: Equatable, Sendable {
 
     mutating func setLineEndTimestamp(at index: Int, to seconds: Double?) {
         guard lines.indices.contains(index) else { return }
+        if lines[index].endTimestamp != seconds.map(Self.clampTime) {
+            stampUndoStack.append(.lineEndTimestamp(lineId: lines[index].id, previousEndTimestamp: lines[index].endTimestamp))
+        }
         lines[index].endTimestamp = seconds.map(Self.clampTime)
     }
 

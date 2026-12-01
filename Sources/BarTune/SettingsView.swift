@@ -408,6 +408,13 @@ struct SettingsView: View {
             }
 
             Section {
+                Picker("Display", selection: $state.overlayDisplayPreference) {
+                    ForEach(OverlayDisplayPreference.allCases) { pref in
+                        Text(pref.title).tag(pref)
+                    }
+                }
+                Toggle("Hide in Fullscreen / auto-hidden menu bar", isOn: $state.hideInFullscreen)
+
                 Picker("When hovering left menu bar", selection: $state.hoverMode) {
                     ForEach(HoverMode.allCases) { mode in
                         Text(mode.title).tag(mode)

@@ -85,6 +85,21 @@ final class OverlayWindowController {
                 self?.refreshVisibility()
             }
             .store(in: &cancellables)
+
+        state.$overlayDisplayPreference
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.repositionPanel()
+                self?.refreshVisibility()
+            }
+            .store(in: &cancellables)
+
+        state.$hideInFullscreen
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.refreshVisibility()
+            }
+            .store(in: &cancellables)
     }
 
     private func observeScreens() {
@@ -99,12 +114,16 @@ final class OverlayWindowController {
         }
     }
 
-    static func overlayScreen() -> NSScreen? {
-        // Prefer the built-in notched screen if available, otherwise fall back to main screen.
-        if let notched = NSScreen.screens.first(where: { $0.auxiliaryTopLeftArea != nil }) {
-            return notched
+    static func overlayScreen(preference: OverlayDisplayPreference = .automatic) -> NSScreen? {
+        switch preference {
+        case .automatic, .builtInNotched:
+            if let notched = NSScreen.screens.first(where: { $0.auxiliaryTopLeftArea != nil }) {
+                return notched
+            }
+            return NSScreen.main ?? NSScreen.screens.first
+        case .primary:
+            return NSScreen.screens.first ?? NSScreen.main
         }
-        return NSScreen.main ?? NSScreen.screens.first
     }
 
     static func overlayDisplayMaxFPS(screen: NSScreen? = nil) -> Int {
@@ -113,7 +132,7 @@ final class OverlayWindowController {
     }
 
     private func computeOverlayFrame() -> NSRect {
-        guard let screen = Self.overlayScreen() else {
+        guard let screen = Self.overlayScreen(preference: state.overlayDisplayPreference) else {
             hoverTriggerRect = .zero
             return NSRect(x: 40, y: 0, width: 400, height: 24)
         }
@@ -270,7 +289,13 @@ final class OverlayWindowController {
     private func refreshVisibility() {
         guard let panel else { return }
         let hiddenByHover = (state.hoverMode == .hideAll) && isHovered
-        let visible = state.shouldShowOverlay && !hiddenByHover && !isMenuLikelyOpen
+        let hiddenByFullscreen: Bool = {
+            guard state.hideInFullscreen,
+                  let screen = Self.overlayScreen(preference: state.overlayDisplayPreference)
+            else { return false }
+            return screen.auxiliaryTopLeftArea == nil && (screen.frame.maxY - screen.visibleFrame.maxY) < 1
+        }()
+        let visible = state.shouldShowOverlay && !hiddenByHover && !isMenuLikelyOpen && !hiddenByFullscreen
         state.hoverState.isOverlayHidden = !visible
         let targetAlpha: CGFloat = visible ? 1.0 : 0.0
 

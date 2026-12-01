@@ -27,6 +27,22 @@ enum HoverMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum OverlayDisplayPreference: String, CaseIterable, Identifiable {
+    case automatic
+    case builtInNotched
+    case primary
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .automatic: return "Automatic (Notched First)"
+        case .builtInNotched: return "Built-in Notched Display"
+        case .primary: return "Primary Display"
+        }
+    }
+}
+
 enum ThemeMode: String, CaseIterable, Identifiable {
     case system = "system"
     case albumAccent = "albumAccent"
@@ -382,6 +398,8 @@ final class OverlayHoverState: ObservableObject {
 final class LyricsState: ObservableObject {
     private enum Keys {
         static let hoverMode = "bartune.hoverMode"
+        static let overlayDisplayPreference = "bartune.overlayDisplayPreference"
+        static let hideInFullscreen = "bartune.hideInFullscreen"
         static let spotlightWidth = "bartune.spotlightWidth"
         static let karaokeEnabled = "bartune.karaokeEnabled"
         static let showEqualizer = "bartune.showEqualizer"
@@ -562,6 +580,12 @@ final class LyricsState: ObservableObject {
                 cursorLocalX = nil
             }
         }
+    }
+    @Published var overlayDisplayPreference: OverlayDisplayPreference {
+        didSet { userDefaults.set(overlayDisplayPreference.rawValue, forKey: Keys.overlayDisplayPreference) }
+    }
+    @Published var hideInFullscreen: Bool {
+        didSet { userDefaults.set(hideInFullscreen, forKey: Keys.hideInFullscreen) }
     }
 
     @Published var spotlightWidth: Double {
@@ -864,6 +888,14 @@ final class LyricsState: ObservableObject {
         } else {
             self.hoverMode = .spotlight
         }
+
+        if let raw = ud.string(forKey: Keys.overlayDisplayPreference),
+           let parsed = OverlayDisplayPreference(rawValue: raw) {
+            self.overlayDisplayPreference = parsed
+        } else {
+            self.overlayDisplayPreference = .automatic
+        }
+        self.hideInFullscreen = ud.object(forKey: Keys.hideInFullscreen) as? Bool ?? true
 
         let storedWidth = ud.double(forKey: Keys.spotlightWidth)
         self.spotlightWidth = storedWidth > 0 ? storedWidth : 68.0
