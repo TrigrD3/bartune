@@ -658,4 +658,21 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(state.hoverState.cursorLocalX, 42.0)
         XCTAssertEqual(stateChangedCount, 0)
     }
+
+    func testOverlayDisplayPreferenceAndHideInFullscreenPersist() throws {
+        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
+        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { ud.removePersistentDomain(forName: suiteName) }
+
+        let state = LyricsState(userDefaults: ud)
+        XCTAssertEqual(state.overlayDisplayPreference, .automatic)
+        XCTAssertTrue(state.hideInFullscreen)
+
+        state.overlayDisplayPreference = .primary
+        state.hideInFullscreen = false
+
+        let reloaded = LyricsState(userDefaults: ud)
+        XCTAssertEqual(reloaded.overlayDisplayPreference, .primary)
+        XCTAssertFalse(reloaded.hideInFullscreen)
+    }
 }

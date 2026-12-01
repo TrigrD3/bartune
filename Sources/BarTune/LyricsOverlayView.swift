@@ -236,9 +236,9 @@ struct LyricsOverlayView: View {
     private var activeUnsungColor: Color {
         switch state.themeMode {
         case .albumTint:
-            return Color.white.opacity(0.40)
+            return Color.white.opacity(0.55)
         case .system, .albumAccent:
-            return Color.primary.opacity(0.36)
+            return Color.primary.opacity(0.52)
         }
     }
 
@@ -423,7 +423,7 @@ private struct SyncStatusBadgeView: View {
         if compact && !badge.isAnimating {
             Image(systemName: badge.symbolName)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(badge.isSynced ? Color.green : foreground)
+                .foregroundStyle(foreground)
                 .transition(.opacity.combined(with: .scale(scale: 0.85)))
         } else {
             TimelineView(.animation(minimumInterval: lowCPUMode ? 0.30 : 0.12, paused: isOverlayHidden || !badge.isAnimating)) { timeline in

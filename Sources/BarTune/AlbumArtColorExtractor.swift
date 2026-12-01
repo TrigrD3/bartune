@@ -10,7 +10,16 @@ struct ExtractedAlbumColors: Sendable {
     let backdropB: Double
 
     var accentNSColor: NSColor {
-        NSColor(srgbRed: accentR, green: accentG, blue: accentB, alpha: 1.0)
+        let r = accentR, g = accentG, b = accentB
+        return NSColor(name: nil) { appearance in
+            let base = NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            guard !isDark else { return base }
+            var h: CGFloat = 0, s: CGFloat = 0, bri: CGFloat = 0, a: CGFloat = 0
+            base.getHue(&h, saturation: &s, brightness: &bri, alpha: &a)
+            return NSColor(hue: h, saturation: min(1.0, max(s, 0.65)), brightness: min(bri, 0.55), alpha: 1.0)
+                .usingColorSpace(.sRGB) ?? base
+        }
     }
 
     var backdropNSColor: NSColor {

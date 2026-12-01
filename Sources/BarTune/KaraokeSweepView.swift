@@ -515,6 +515,25 @@ final class KaraokeSweepNSView: NSView {
         return ctx.makeImage()
     }
 
+    private var isRightToLeft: Bool {
+        Self.isRightToLeftText(lastAppliedProps?.text ?? "")
+    }
+
+    private static func isRightToLeftText(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x0590...0x05FF).contains(v)
+                || (0x0600...0x06FF).contains(v)
+                || (0x0750...0x077F).contains(v)
+                || (0x08A0...0x08FF).contains(v)
+                || (0xFB50...0xFDFF).contains(v)
+                || (0xFE70...0xFEFF).contains(v) {
+                return true
+            }
+        }
+        return false
+    }
+
     private func updateStaticGeometry(height: CGFloat) {
         let imageWidth = currentMetrics.imageWidth
         let textHeight = currentMetrics.textHeight
@@ -545,14 +564,24 @@ final class KaraokeSweepNSView: NSView {
 
         let featherWidth = KaraokeSweepView.sweepFeatherWidth(textWidth: currentMetrics.exactWidth)
         let maskHeight = textHeight + 16
+        let rtl = isRightToLeft
         for (group, solid, feather) in [
             (sweepMaskGroup, sweepSolidLayer, sweepFeatherLayer),
             (popSweepMaskGroup, popSweepSolidLayer, popSweepFeatherLayer),
         ] {
             group.bounds = CGRect(x: 0, y: 0, width: 1, height: maskHeight)
             group.position.y = -8
-            solid.frame = CGRect(x: -(imageWidth + featherWidth + 8), y: 0, width: imageWidth + 8, height: maskHeight)
-            feather.frame = CGRect(x: -featherWidth, y: 0, width: featherWidth, height: maskHeight)
+            if rtl {
+                solid.frame = CGRect(x: featherWidth, y: 0, width: imageWidth + 8, height: maskHeight)
+                feather.frame = CGRect(x: 0, y: 0, width: featherWidth, height: maskHeight)
+                feather.startPoint = CGPoint(x: 1, y: 0.5)
+                feather.endPoint = CGPoint(x: 0, y: 0.5)
+            } else {
+                solid.frame = CGRect(x: -(imageWidth + featherWidth + 8), y: 0, width: imageWidth + 8, height: maskHeight)
+                feather.frame = CGRect(x: -featherWidth, y: 0, width: featherWidth, height: maskHeight)
+                feather.startPoint = CGPoint(x: 0, y: 0.5)
+                feather.endPoint = CGPoint(x: 1, y: 0.5)
+            }
         }
 
         let fontSize = lastAppliedProps?.measureFont?.pointSize ?? 13
@@ -758,7 +787,14 @@ final class KaraokeSweepNSView: NSView {
     ) {
         let exactWidth = currentMetrics.exactWidth
         let featherWidth = KaraokeSweepView.sweepFeatherWidth(textWidth: exactWidth)
+        let rtl = isRightToLeft
         func edgeX(for progress: Double, finished: Bool) -> Double {
+            if rtl {
+                if finished || progress >= 1.0 - 1e-9 {
+                    return Double(-featherWidth)
+                }
+                return Double(exactWidth) - progress * Double(exactWidth)
+            }
             if finished || progress >= 1.0 - 1e-9 {
                 return Double(exactWidth + featherWidth)
             }
@@ -779,12 +815,12 @@ final class KaraokeSweepNSView: NSView {
 
         for key in keys {
             // Keep edge strictly <= progress * exactWidth until the final instant, then extend by featherWidth to light the end solid.
-            let x = key.progress * Double(exactWidth)
+            let x = rtl ? (Double(exactWidth) - key.progress * Double(exactWidth)) : (key.progress * Double(exactWidth))
             values.append(NSNumber(value: x))
             keyTimes.append(NSNumber(value: min(1.0, max(0.0, key.time / totalDuration))))
         }
         if let last = keys.last, last.progress >= 1.0 - 1e-9 {
-            values.append(NSNumber(value: Double(exactWidth + featherWidth)))
+            values.append(NSNumber(value: rtl ? Double(-featherWidth) : Double(exactWidth + featherWidth)))
             keyTimes.append(NSNumber(value: 1.0))
         }
 
