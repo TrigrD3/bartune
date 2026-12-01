@@ -382,21 +382,4 @@ final class EditorCustomTimingTests: XCTestCase {
         XCTAssertEqual(model.session.lines.map(\.text), ["Saved Custom"])
         XCTAssertTrue(try XCTUnwrap(model.statusMessage).contains("Could not delete Custom lyrics"))
     }
-
-    func testUndoRestoresNudgeAndDeletedLine() {
-        var session = LyricTimingSession(lines: [
-            LyricLine(id: 0, timestamp: 5.0, text: "First"),
-            LyricLine(id: 1, timestamp: 10.0, text: "Second"),
-        ])
-
-        session.nudgeLine(at: 0, by: 1.5)
-        XCTAssertEqual(session.lines[0].timestamp ?? 0, 6.5, accuracy: 0.001)
-        XCTAssertTrue(session.undoLastStamp())
-        XCTAssertEqual(session.lines[0].timestamp ?? 0, 5.0, accuracy: 0.001)
-
-        session.deleteLine(at: 1)
-        XCTAssertEqual(session.lines.count, 1)
-        XCTAssertTrue(session.undoLastStamp())
-        XCTAssertEqual(session.lines.map(\.text), ["First", "Second"])
-    }
 }

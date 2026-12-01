@@ -121,7 +121,7 @@ struct CustomLyricsStore: Sendable {
                 else { return nil }
                 return record
             }
-            .sorted { $0.updatedAt > $1.updatedAt }
+            .sorted { $0.savedAt > $1.savedAt }
     }
 }
 
