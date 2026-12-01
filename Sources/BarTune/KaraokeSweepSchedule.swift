@@ -252,15 +252,31 @@ struct KaraokeSweepSchedule: Equatable {
         startPosition: Double,
         playbackRate: Double
     ) -> [ProgressKeyframe] {
-        let knots = sweepKnotPositions(line: line, nextTimestamp: nextTimestamp, boundaries: boundaries)
+        let precomputedKnots: (times: [Double], shares: [Double])?
+        let knots: [Double]
+        if !line.words.isEmpty {
+            let lineEnd = line.duration.map { line.timestamp + $0 } ?? nextTimestamp
+            let computed = LyricsState.wordProgressKnots(words: line.words, lineEnd: lineEnd, boundaries: boundaries)
+            precomputedKnots = computed
+            knots = computed.times
+        } else {
+            precomputedKnots = nil
+            knots = sweepKnotPositions(line: line, nextTimestamp: nextTimestamp, boundaries: boundaries)
+        }
         guard let endPosition = knots.last else { return [] }
+        let effectiveDuration = precomputedKnots == nil
+            ? LyricsState.effectiveLineDuration(line: line, nextTimestamp: nextTimestamp)
+            : 0
         func eval(_ pos: Double) -> Double {
-            LyricsState.computeLineProgress(
-                line: line,
-                nextTimestamp: nextTimestamp,
-                position: pos,
-                boundaries: boundaries
-            )
+            if let precomputedKnots {
+                return LyricsState.evaluateWordProgress(
+                    times: precomputedKnots.times,
+                    shares: precomputedKnots.shares,
+                    position: pos
+                )
+            }
+            let elapsed = max(0.0, pos - line.timestamp)
+            return min(1.0, max(0.0, elapsed / effectiveDuration))
         }
 
         // Collect segment anchors: startPosition, interior knots, endPosition.

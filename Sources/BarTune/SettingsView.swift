@@ -459,7 +459,7 @@ struct SettingsView: View {
             Section("Preview") {
                 VisualizerPreviewStrip(
                     state: state,
-                    isAnimating: selectedTab == .appearance && state.animateVisualizer
+                    isAnimating: selectedTab == .appearance && state.animateVisualizer && state.isPlaying
                 )
                 .padding(.vertical, 4)
             }
@@ -1725,7 +1725,12 @@ struct SettingsView: View {
     }
 
     private func refreshPermissions() {
-        permissions = AppPermissionsChecker.current()
+        Task {
+            let snapshot = await Task.detached(priority: .userInitiated) {
+                AppPermissionsChecker.current()
+            }.value
+            permissions = snapshot
+        }
     }
 
     private func permissionRow(title: String, status: PermissionAuthorizationState, settingsURL: String) -> some View {
@@ -2000,6 +2005,7 @@ private struct AudioSyncDiagnosticsContent: View {
 private struct CachedSongFileSheet: View {
     let song: CachedSongSummary
     @Environment(\.dismiss) private var dismiss
+    @State private var lines: [LyricLine] = []
 
     private var fileURL: URL {
         LyricsDiskCache.default.fileURL(forCacheKey: song.cacheKey)
@@ -2009,13 +2015,13 @@ private struct CachedSongFileSheet: View {
         AudioSyncedLyricsCache.default.fileURL(forCacheKey: song.cacheKey)
     }
 
-    private var lines: [LyricLine] {
+    nonisolated private static func loadLines(cacheKey: String, syncFileURL: URL) -> [LyricLine] {
         if let syncedData = try? Data(contentsOf: syncFileURL),
            let record = try? JSONDecoder().decode(AudioSyncedLyricsRecord.self, from: syncedData),
            !record.lines.isEmpty {
             return record.lines
         }
-        return LyricsDiskCache.default.loadByCacheKey(song.cacheKey)?.lines ?? []
+        return LyricsDiskCache.default.loadByCacheKey(cacheKey)?.lines ?? []
     }
 
     var body: some View {
@@ -2080,6 +2086,13 @@ private struct CachedSongFileSheet: View {
         }
         .padding(16)
         .frame(width: 520, height: 380)
+        .task(id: song.cacheKey) {
+            let cacheKey = song.cacheKey
+            let syncURL = syncFileURL
+            lines = await Task.detached(priority: .userInitiated) {
+                Self.loadLines(cacheKey: cacheKey, syncFileURL: syncURL)
+            }.value
+        }
     }
 
     private func formatTimestamp(_ seconds: Double) -> String {

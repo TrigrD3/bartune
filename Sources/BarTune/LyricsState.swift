@@ -395,6 +395,11 @@ final class OverlayHoverState: ObservableObject {
 }
 
 @MainActor
+final class OverlayVisibilityState: ObservableObject {
+    @Published var isOverlayHidden: Bool = false
+}
+
+@MainActor
 final class LyricsState: ObservableObject {
     private enum Keys {
         static let hoverMode = "bartune.hoverMode"
@@ -514,9 +519,30 @@ final class LyricsState: ObservableObject {
         didSet { syncPlaybackClockSnapshot() }
     }
     let hoverState = OverlayHoverState()
+    let visibilityState = OverlayVisibilityState()
     var cursorLocalX: CGFloat? {
         get { hoverState.cursorLocalX }
-        set { hoverState.cursorLocalX = newValue }
+        set {
+            let current = hoverState.cursorLocalX
+            switch (current, newValue) {
+            case (nil, nil):
+                return
+            case let (lhs?, rhs?):
+                guard abs(lhs - rhs) > 0.25 else { return }
+            default:
+                break
+            }
+            hoverState.cursorLocalX = newValue
+        }
+    }
+
+    func setOverlayHidden(_ hidden: Bool) {
+        if visibilityState.isOverlayHidden != hidden {
+            visibilityState.isOverlayHidden = hidden
+        }
+        if hoverState.isOverlayHidden != hidden {
+            hoverState.isOverlayHidden = hidden
+        }
     }
     @Published var trackSummary: String = "Not Playing"
     @Published private(set) var currentTrack: TrackInfo? = nil
@@ -1222,8 +1248,65 @@ final class LyricsState: ObservableObject {
         return true
     }
 
+    private static func updateRomanizedLines(
+        _ newLines: [LyricLine],
+        previousRaw: [LyricLine],
+        existingRomanized: [LyricLine],
+        using transform: (String) -> String,
+        wordSpans: (([String]) -> [JapaneseRomanizer.RomanizedWordSpan])? = nil
+    ) -> [LyricLine] {
+        guard !existingRomanized.isEmpty, existingRomanized.count == previousRaw.count else {
+            return romanizeLines(newLines, using: transform, wordSpans: wordSpans)
+        }
+        var priorById: [Int: (raw: LyricLine, rom: LyricLine)] = [:]
+        priorById.reserveCapacity(previousRaw.count)
+        for idx in previousRaw.indices {
+            priorById[previousRaw[idx].id] = (previousRaw[idx], existingRomanized[idx])
+        }
+        return newLines.map { line in
+            guard let prior = priorById[line.id],
+                  prior.raw.text == line.text,
+                  prior.raw.words.count == line.words.count
+            else {
+                return romanizeLines([line], using: transform, wordSpans: wordSpans)[0]
+            }
+            if line.words == prior.raw.words {
+                return LyricLine(
+                    id: line.id,
+                    timestamp: line.timestamp,
+                    duration: line.duration,
+                    text: prior.rom.text,
+                    words: prior.rom.words
+                )
+            }
+            if line.words.isEmpty {
+                return LyricLine(
+                    id: line.id,
+                    timestamp: line.timestamp,
+                    duration: line.duration,
+                    text: prior.rom.text
+                )
+            }
+            if prior.rom.words.count == line.words.count,
+               zip(prior.raw.words, line.words).allSatisfy({ $0.text == $1.text }) {
+                let updatedWords = zip(line.words, prior.rom.words).map { rawWord, romWord in
+                    WordTimestamp(timestamp: rawWord.timestamp, duration: rawWord.duration, text: romWord.text)
+                }
+                return LyricLine(
+                    id: line.id,
+                    timestamp: line.timestamp,
+                    duration: line.duration,
+                    text: prior.rom.text,
+                    words: updatedWords
+                )
+            }
+            return romanizeLines([line], using: transform, wordSpans: wordSpans)[0]
+        }
+    }
+
     func applyAudioSyncedLines(_ lines: [LyricLine]) {
         guard !lines.isEmpty else { return }
+        let previousRaw = rawLines
         rawLines = lines
         rawLinesAreSortedByTimestamp = Self.areTimestampsNonDecreasing(lines)
         hasLyrics = true
@@ -1231,17 +1314,29 @@ final class LyricsState: ObservableObject {
         isKoreanSong = KoreanRomanizer.isKoreanTrack(lines)
         isChineseSong = ChineseRomanizer.isChineseTrack(lines)
         romanizedLines = (romanizeJapanese && isJapaneseSong)
-            ? Self.romanizeLines(
+            ? Self.updateRomanizedLines(
                 lines,
+                previousRaw: previousRaw,
+                existingRomanized: romanizedLines,
                 using: JapaneseRomanizer.romanizeLine,
                 wordSpans: JapaneseRomanizer.romanizeWordSpans
             )
             : []
         koreanRomanizedLines = (romanizeKorean && isKoreanSong)
-            ? Self.romanizeLines(lines, using: KoreanRomanizer.romanizeLine)
+            ? Self.updateRomanizedLines(
+                lines,
+                previousRaw: previousRaw,
+                existingRomanized: koreanRomanizedLines,
+                using: KoreanRomanizer.romanizeLine
+            )
             : []
         chineseRomanizedLines = (romanizeChinese && isChineseSong)
-            ? Self.romanizeLines(lines, using: ChineseRomanizer.romanizeLine)
+            ? Self.updateRomanizedLines(
+                lines,
+                previousRaw: previousRaw,
+                existingRomanized: chineseRomanizedLines,
+                using: ChineseRomanizer.romanizeLine
+            )
             : []
         if !translationsById.isEmpty {
             translatedLines = Self.projectTranslatedLines(
@@ -1336,7 +1431,7 @@ final class LyricsState: ObservableObject {
             if clockChanged {
                 playbackClockRevision &+= 1
             }
-            if !isPlaying {
+            if !isPlaying, clockChanged {
                 pausedPositionSubject.send(max(0.0, position))
             }
         }
@@ -1344,7 +1439,9 @@ final class LyricsState: ObservableObject {
             self.playbackRate = playbackRate
         }
         defersPlaybackClockSync = false
-        syncPlaybackClockSnapshot()
+        if !keepsClock || clockChanged {
+            syncPlaybackClockSnapshot()
+        }
         let lines = activeLines
         if isPlaying, !lines.isEmpty {
             syncActiveLine(for: displayPosition(for: position), in: lines)
@@ -1354,6 +1451,29 @@ final class LyricsState: ObservableObject {
         if !keepsClock, clockChanged {
             playbackClockSubject.send(playbackClockRevision)
         }
+    }
+
+    /// Wall-clock seconds until the next lyric line boundary, or `nil` when no transition timer is needed.
+    func nextLineTransitionInterval() -> TimeInterval? {
+        guard isEnabled, hasLyrics, isPlaying else { return nil }
+        let lines = activeLines
+        guard !lines.isEmpty else { return nil }
+        let selectionPos = displayPosition(for: extrapolatedPlaybackPosition()) + lineTransitionLead
+        let targetTimestamp: Double? = if let activeLine {
+            if rawLinesAreSortedByTimestamp {
+                (activeLineNextTimestamp > activeLine.timestamp && activeLineNextTimestamp != activeLine.timestamp + 4.5)
+                    ? activeLineNextTimestamp
+                    : lines.first(where: { $0.timestamp > selectionPos })?.timestamp
+            } else {
+                lines.lazy.map(\.timestamp).filter { $0 > selectionPos }.min()
+            }
+        } else {
+            rawLinesAreSortedByTimestamp ? lines.first?.timestamp : lines.lazy.map(\.timestamp).min()
+        }
+        guard let target = targetTimestamp else { return nil }
+        let rate = max(0.1, playbackRate)
+        let delta = (target - selectionPos) / rate
+        return min(2.0, max(0.02, delta))
     }
 
     private static func areTimestampsNonDecreasing(_ lines: [LyricLine]) -> Bool {
@@ -1488,13 +1608,17 @@ final class LyricsState: ObservableObject {
         )
     }
 
-    func wordBoundaries(for line: LyricLine, font: NSFont) -> [Double]? {
+    func wordBoundaries(for line: LyricLine, font: NSFont, ctLine: CTLine? = nil) -> [Double]? {
         guard !line.words.isEmpty else { return nil }
         let key = BoundaryKey(line: line, fontName: font.fontName, fontSize: font.pointSize)
         if let cached = boundaryCache, cached.key == key {
             return cached.fractions
         }
-        let fractions = Self.wordBoundaryFractions(words: line.words, lineText: line.text, font: font)
+        let fractions: [Double]? = if let ctLine {
+            Self.wordBoundaryFractions(words: line.words, lineText: line.text, ctLine: ctLine)
+        } else {
+            Self.wordBoundaryFractions(words: line.words, lineText: line.text, font: font)
+        }
         boundaryCache = (key, fractions)
         return fractions
     }
@@ -1502,6 +1626,12 @@ final class LyricsState: ObservableObject {
     /// Share of the rendered line width at each word boundary (`words.count + 1` values), measured with
     /// CoreText; nil when the words don't spell out the line text.
     static func wordBoundaryFractions(words: [WordTimestamp], lineText: String, font: NSFont) -> [Double]? {
+        guard !words.isEmpty, !lineText.isEmpty else { return nil }
+        let ctLine = CTLineCreateWithAttributedString(NSAttributedString(string: lineText, attributes: [.font: font]))
+        return wordBoundaryFractions(words: words, lineText: lineText, ctLine: ctLine)
+    }
+
+    static func wordBoundaryFractions(words: [WordTimestamp], lineText: String, ctLine: CTLine) -> [Double]? {
         guard !words.isEmpty, !lineText.isEmpty else { return nil }
         let joined = words.map(\.text).joined()
         let leadingTrimLength: Int
@@ -1514,11 +1644,11 @@ final class LyricsState: ObservableObject {
         } else {
             return nil
         }
-        let ctLine = CTLineCreateWithAttributedString(NSAttributedString(string: lineText, attributes: [.font: font]))
         let width = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
         guard width > 0 else { return nil }
         let length = (lineText as NSString).length
         var fractions: [Double] = [0]
+        fractions.reserveCapacity(words.count + 1)
         var rawIndex = 0
         for word in words {
             rawIndex += (word.text as NSString).length
@@ -1588,6 +1718,8 @@ final class LyricsState: ObservableObject {
 
         var times: [Double] = []
         var shares: [Double] = []
+        times.reserveCapacity(words.count * 2)
+        shares.reserveCapacity(words.count * 2)
         func addKnot(_ time: Double, _ share: Double) {
             if let lastTime = times.last, let lastShare = shares.last, time <= lastTime + 0.001, share <= lastShare { return }
             times.append(max(time, (times.last ?? -.infinity) + 0.001))
@@ -1619,17 +1751,25 @@ final class LyricsState: ObservableObject {
         return (times, shares)
     }
 
-    nonisolated private static func computeWordProgress(
-        words: [WordTimestamp],
-        position: Double,
-        lineEnd: Double,
-        boundaries: [Double]?
+    nonisolated static func evaluateWordProgress(
+        times: [Double],
+        shares: [Double],
+        position: Double
     ) -> Double {
-        let (times, shares) = wordProgressKnots(words: words, lineEnd: lineEnd, boundaries: boundaries)
-
         guard let lastTime = times.last, position < lastTime else { return 1.0 }
         guard position > times[0] else { return shares[0] }
-        let k = times.lastIndex { $0 <= position } ?? 0
+        // Binary search for the rightmost knot index k with times[k] <= position.
+        var low = 0
+        var high = times.count - 1
+        while low < high {
+            let mid = (low + high + 1) >> 1
+            if times[mid] <= position {
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        let k = low
         let h = times[k + 1] - times[k]
         let delta = shares[k + 1] - shares[k]
         guard delta > 0 else { return shares[k] }
@@ -1642,6 +1782,16 @@ final class LyricsState: ObservableObject {
         let h01 = -2 * s3 + 3 * s2
         let h11 = s3 - s2
         return h00 * shares[k] + h10 * h * m0 + h01 * shares[k + 1] + h11 * h * m1
+    }
+
+    nonisolated private static func computeWordProgress(
+        words: [WordTimestamp],
+        position: Double,
+        lineEnd: Double,
+        boundaries: [Double]?
+    ) -> Double {
+        let (times, shares) = wordProgressKnots(words: words, lineEnd: lineEnd, boundaries: boundaries)
+        return evaluateWordProgress(times: times, shares: shares, position: position)
     }
 
     nonisolated private static func segmentTangents(at k: Int, times: [Double], values: [Double]) -> (Double, Double) {

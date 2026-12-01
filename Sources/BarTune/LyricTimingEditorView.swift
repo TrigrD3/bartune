@@ -38,11 +38,31 @@ extension EditableLine {
     }
 }
 
-/// Isolated observable so high-frequency active-word updates never re-render `LyricTimingEditorView.body`.
+/// Isolated observables so high-frequency active-word updates never re-render `LyricTimingEditorView.body` or unrelated line badges.
 @MainActor
-final class EditorPlayingHighlight: ObservableObject {
+final class EditorPlayingLineState: ObservableObject {
     @Published var playingLineId: UUID?
+}
+
+@MainActor
+final class EditorPlayingWordState: ObservableObject {
     @Published var playingWordId: UUID?
+}
+
+@MainActor
+final class EditorPlayingHighlight {
+    let lineState = EditorPlayingLineState()
+    let wordState = EditorPlayingWordState()
+
+    var playingLineId: UUID? {
+        get { lineState.playingLineId }
+        set { lineState.playingLineId = newValue }
+    }
+
+    var playingWordId: UUID? {
+        get { wordState.playingWordId }
+        set { wordState.playingWordId = newValue }
+    }
 }
 
 @MainActor
@@ -1781,7 +1801,7 @@ struct LyricTimingEditorView: View {
                             }
                         }
                     }
-                    .onReceive(model.playingHighlight.$playingLineId) { newId in
+                    .onReceive(model.playingHighlight.lineState.$playingLineId) { newId in
                         if model.followPlayback, model.session.stampingMode == .off, !model.isEditingField, let newId {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 proxy.scrollTo(newId, anchor: .center)
@@ -1931,7 +1951,7 @@ struct LyricTimingEditorView: View {
                                 }
                             }
                             .listStyle(.inset)
-                            .onReceive(model.playingHighlight.$playingWordId) { newWordId in
+                            .onReceive(model.playingHighlight.wordState.$playingWordId) { newWordId in
                                 if model.followPlayback, model.session.stampingMode == .off, !model.isEditingField, let newWordId {
                                     withAnimation(.easeInOut(duration: 0.15)) {
                                         wordProxy.scrollTo(newWordId, anchor: .center)
@@ -2053,10 +2073,16 @@ struct LyricTimingEditorView: View {
 private struct LinePlayingBadge: View {
     let lineId: UUID
     let isNextStamp: Bool
-    @ObservedObject var highlight: EditorPlayingHighlight
+    @ObservedObject var lineState: EditorPlayingLineState
+
+    init(lineId: UUID, isNextStamp: Bool, highlight: EditorPlayingHighlight) {
+        self.lineId = lineId
+        self.isNextStamp = isNextStamp
+        self.lineState = highlight.lineState
+    }
 
     var body: some View {
-        let isPlayingLine = highlight.playingLineId == lineId
+        let isPlayingLine = lineState.playingLineId == lineId
         Image(systemName: isNextStamp ? "arrowtriangle.right.fill" : (isPlayingLine ? "waveform" : "circle.fill"))
             .font(.system(size: (isNextStamp || isPlayingLine) ? 10 : 5))
             .foregroundStyle(isNextStamp ? Color.orange : (isPlayingLine ? Color.accentColor : Color.clear))
@@ -2198,7 +2224,7 @@ private struct LineEditorRow: View {
 private struct WordEditorRow: View {
     let word: EditableWord
     let romajiPreview: String
-    @ObservedObject var highlight: EditorPlayingHighlight
+    @ObservedObject var wordState: EditorPlayingWordState
     let isNextStamp: Bool
     let isOutOfOrder: Bool
     let onSelectForStamp: () -> Void
@@ -2206,8 +2232,30 @@ private struct WordEditorRow: View {
     let onSetTime: (Double?) -> Void
     let onFieldEditingChanged: (Bool) -> Void
 
+    init(
+        word: EditableWord,
+        romajiPreview: String,
+        highlight: EditorPlayingHighlight,
+        isNextStamp: Bool,
+        isOutOfOrder: Bool,
+        onSelectForStamp: @escaping () -> Void,
+        onNudge: @escaping (Double) -> Void,
+        onSetTime: @escaping (Double?) -> Void,
+        onFieldEditingChanged: @escaping (Bool) -> Void
+    ) {
+        self.word = word
+        self.romajiPreview = romajiPreview
+        self.wordState = highlight.wordState
+        self.isNextStamp = isNextStamp
+        self.isOutOfOrder = isOutOfOrder
+        self.onSelectForStamp = onSelectForStamp
+        self.onNudge = onNudge
+        self.onSetTime = onSetTime
+        self.onFieldEditingChanged = onFieldEditingChanged
+    }
+
     var body: some View {
-        let isPlayingWord = highlight.playingWordId == word.id
+        let isPlayingWord = wordState.playingWordId == word.id
         HStack(spacing: 6) {
             Image(systemName: isNextStamp ? "arrowtriangle.right.fill" : (isPlayingWord ? "waveform" : "arrowtriangle.right.fill"))
                 .font(.system(size: 9))
@@ -2254,7 +2302,7 @@ private struct WordEditorRow: View {
         .padding(.horizontal, 4)
         .background(
             RoundedRectangle(cornerRadius: 5)
-                .fill(isNextStamp ? Color.orange.opacity(0.16) : (highlight.playingWordId == word.id ? Color.accentColor.opacity(0.16) : Color.clear))
+                .fill(isNextStamp ? Color.orange.opacity(0.16) : (wordState.playingWordId == word.id ? Color.accentColor.opacity(0.16) : Color.clear))
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -3232,31 +3280,26 @@ private struct ViewportTimelineCanvas: View {
             let hasPeakData = segment.minPeaks.count == segment.levels.count
                 && segment.maxPeaks.count == segment.levels.count
 
-            // Auto-gain to the visible peak so quiet macOS/Spotify listening volumes still fill the lane cleanly.
+            // Auto-gain to the visible peak and compute visible vocal dB floor/ceiling in one pass.
             var visiblePeak: Float = 0.05
-            if hasPeakData {
-                for idx in firstFrame...lastFrame {
+            var lo: Float = 0
+            var hi: Float = -100
+            for idx in firstFrame...lastFrame {
+                if hasPeakData {
                     let absP = max(abs(segment.minPeaks[idx]), abs(segment.maxPeaks[idx]))
                     if absP > visiblePeak { visiblePeak = absP }
                 }
+                let lv = segment.levels[idx]
+                if lv < lo { lo = lv }
+                if lv > hi { hi = lv }
             }
             let gain = CGFloat(0.92 / max(0.05, visiblePeak))
 
-            // Compute visible vocal dB floor/ceiling so isolated vocal onsets and ends pop cleanly above instruments.
             var minVocalDB: Float = -50.0
             var maxVocalDB: Float = -10.0
-            if firstFrame <= lastFrame {
-                var lo: Float = 0
-                var hi: Float = -100
-                for idx in firstFrame...lastFrame {
-                    let lv = segment.levels[idx]
-                    if lv < lo { lo = lv }
-                    if lv > hi { hi = lv }
-                }
-                if hi > lo + 4.0 {
-                    minVocalDB = lo + (hi - lo) * 0.25
-                    maxVocalDB = hi
-                }
+            if hi > lo + 4.0 {
+                minVocalDB = lo + (hi - lo) * 0.25
+                maxVocalDB = hi
             }
             var mixPeakPath = Path()
             var vocalPath = Path()

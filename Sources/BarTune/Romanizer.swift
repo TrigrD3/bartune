@@ -2,6 +2,8 @@ import Foundation
 
 enum JapaneseRomanizer {
     private static let jaLocale = Locale(identifier: "ja") as CFLocale
+    private static let tokenizerLock = NSLock()
+    private static var sharedTokenizer: CFStringTokenizer?
 
     static func containsKana(_ text: String) -> Bool {
         for scalar in text.unicodeScalars {
@@ -69,6 +71,7 @@ enum JapaneseRomanizer {
             return words.enumerated().map { RomanizedWordSpan(text: $0.element, sourceRange: $0.offset...$0.offset) }
         }
         var wordStarts: [Int] = []
+        wordStarts.reserveCapacity(words.count)
         var location = 0
         for word in words {
             wordStarts.append(location)
@@ -76,9 +79,16 @@ enum JapaneseRomanizer {
         }
         var grouped = Array(repeating: [String](), count: words.count)
         var endIndices = Array(0..<words.count)
+        var ownerCursor = 0
         for part in romanizedParts(text, forAlignment: forAlignment) {
-            let owner = wordStarts.lastIndex { $0 <= part.location } ?? 0
-            let lastWord = wordStarts.lastIndex { $0 < part.end } ?? owner
+            while ownerCursor + 1 < wordStarts.count && wordStarts[ownerCursor + 1] <= part.location {
+                ownerCursor += 1
+            }
+            let owner = ownerCursor
+            var lastWord = owner
+            while lastWord + 1 < wordStarts.count && wordStarts[lastWord + 1] < part.end {
+                lastWord += 1
+            }
             grouped[owner].append(part.text)
             if lastWord > endIndices[owner] {
                 endIndices[owner] = lastWord
@@ -110,13 +120,23 @@ enum JapaneseRomanizer {
         let cfText = text as CFString
         let fullRange = CFRange(location: 0, length: CFStringGetLength(cfText))
 
-        guard let tokenizer = CFStringTokenizerCreate(
+        tokenizerLock.lock()
+        defer { tokenizerLock.unlock() }
+
+        let tokenizer: CFStringTokenizer
+        if let existing = sharedTokenizer {
+            CFStringTokenizerSetString(existing, cfText, fullRange)
+            tokenizer = existing
+        } else if let created = CFStringTokenizerCreate(
             kCFAllocatorDefault,
             cfText,
             fullRange,
             kCFStringTokenizerUnitWord,
             jaLocale
-        ) else {
+        ) {
+            sharedTokenizer = created
+            tokenizer = created
+        } else {
             return [(0, nsText.length, text)]
         }
 

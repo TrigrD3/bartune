@@ -74,6 +74,10 @@ struct KaraokeSweepView: NSViewRepresentable {
         nsView.apply(self)
     }
 
+    static func dismantleNSView(_ nsView: KaraokeSweepNSView, coordinator _: ()) {
+        nsView.tearDown()
+    }
+
     /// Returns a copy whose playback clock and playing state reflect `state`'s latest settled values.
     @MainActor
     func refreshingClock(from state: LyricsState) -> KaraokeSweepView {
@@ -124,7 +128,6 @@ final class KaraokeSweepNSView: NSView {
         let textHeight: CGFloat
         let ascent: CGFloat
         let descent: CGFloat
-        let ctLine: CTLine?
     }
 
     private let scrollContainerLayer = CALayer()
@@ -164,9 +167,10 @@ final class KaraokeSweepNSView: NSView {
         imageWidth: 1,
         textHeight: 16,
         ascent: 13,
-        descent: 3,
-        ctLine: nil
+        descent: 3
     )
+    private var lastAppliedScale: CGFloat?
+    private var lastAppliedMaxFPS: Int?
     private var lastAppliedProps: KaraokeSweepView?
     private var wasPlaying = false
     private var resolvedSungCGColor: CGColor = NSColor.white.cgColor
@@ -237,7 +241,21 @@ final class KaraokeSweepNSView: NSView {
 
     func handleScreenChange() {
         guard let props = lastAppliedProps else { return }
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let maxFPS = displayMaxFPS
+        guard scale != lastAppliedScale || maxFPS != lastAppliedMaxFPS else { return }
         apply(props)
+    }
+
+    func tearDown() {
+        removeAllLayerAnimations()
+        clockCancellable?.cancel()
+        clockCancellable = nil
+        screenParamsCancellable?.cancel()
+        screenParamsCancellable = nil
+        windowScreenCancellable?.cancel()
+        windowScreenCancellable = nil
+        lastAppliedProps = nil
     }
 
     override func layout() {
@@ -379,9 +397,10 @@ final class KaraokeSweepNSView: NSView {
         )
 
         let renderChanged = forceRedraw || renderKey != currentRenderKey
+        var builtCTLine: CTLine?
         if renderChanged {
             currentRenderKey = renderKey
-            rebuildTextImages(
+            builtCTLine = rebuildTextImages(
                 props: props,
                 font: font,
                 unsungColor: resolvedUnsung,
@@ -391,8 +410,12 @@ final class KaraokeSweepNSView: NSView {
             updateStaticGeometry(height: height)
         }
 
+        let resolvedMaxFPS = displayMaxFPS
+        lastAppliedScale = scale
+        lastAppliedMaxFPS = resolvedMaxFPS
+
         let resolvedLine = props.line ?? LyricLine(id: -1, timestamp: 0, duration: nil, text: props.text)
-        let boundaries: [Double]? = props.line.flatMap { props.state.wordBoundaries(for: $0, font: font) }
+        let boundaries: [Double]? = props.line.flatMap { props.state.wordBoundaries(for: $0, font: font, ctLine: builtCTLine) }
 
         let scheduleKey = KaraokeSweepSchedule.ScheduleKey(
             line: resolvedLine,
@@ -412,7 +435,7 @@ final class KaraokeSweepNSView: NSView {
             typingCaretEnabled: props.typingCaretEnabled,
             lowCPUMode: props.lowCPUMode,
             sweepFrameRate: props.sweepFrameRate,
-            displayMaxFPS: displayMaxFPS
+            displayMaxFPS: resolvedMaxFPS
         )
 
         let previousScheduleKey = currentScheduleKey
@@ -438,7 +461,7 @@ final class KaraokeSweepNSView: NSView {
         unsungColor: NSColor,
         sungColor: NSColor,
         scale: CGFloat
-    ) {
+    ) -> CTLine? {
         let text = props.text
         let needsWhiteCopy = props.wordPopEnabled && props.karaokeEnabled
         let sungAttr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: sungColor])
@@ -455,13 +478,12 @@ final class KaraokeSweepNSView: NSView {
             imageWidth: imageWidth,
             textHeight: textHeight,
             ascent: ascent,
-            descent: descent,
-            ctLine: text.isEmpty ? nil : ctLine
+            descent: descent
         )
 
         let unsungAttr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: unsungColor])
         let unsungImg = renderTextCGImage(unsungAttr, width: imageWidth, height: textHeight, descent: descent, scale: scale)
-        let sungImg = renderTextCGImage(sungAttr, width: imageWidth, height: textHeight, descent: descent, scale: scale)
+        let sungImg = renderTextCGImage(ctLine: ctLine, width: imageWidth, height: textHeight, descent: descent, scale: scale)
         let whiteImg: CGImage? = if needsWhiteCopy {
             renderTextCGImage(
                 NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white]),
@@ -488,10 +510,27 @@ final class KaraokeSweepNSView: NSView {
         popSungLayer.contentsScale = scale
         popBrightnessLayer.contentsScale = scale
         CATransaction.commit()
+        return text.isEmpty ? nil : ctLine
     }
 
     private func renderTextCGImage(
         _ attr: NSAttributedString,
+        width: CGFloat,
+        height: CGFloat,
+        descent: CGFloat,
+        scale: CGFloat
+    ) -> CGImage? {
+        renderTextCGImage(
+            ctLine: CTLineCreateWithAttributedString(attr),
+            width: width,
+            height: height,
+            descent: descent,
+            scale: scale
+        )
+    }
+
+    private func renderTextCGImage(
+        ctLine: CTLine,
         width: CGFloat,
         height: CGFloat,
         descent: CGFloat,
@@ -510,7 +549,6 @@ final class KaraokeSweepNSView: NSView {
         ) else { return nil }
         ctx.scaleBy(x: scale, y: scale)
         ctx.textPosition = CGPoint(x: 0, y: descent)
-        let ctLine = CTLineCreateWithAttributedString(attr)
         CTLineDraw(ctLine, ctx)
         return ctx.makeImage()
     }
@@ -958,7 +996,7 @@ final class KaraokeSweepNSView: NSView {
         tailAnim.beginTime = beginTime + finiteEnd
         tailAnim.repeatCount = .infinity
         tailAnim.calculationMode = .linear
-        tailAnim.preferredFrameRateRange = frameRange
+        tailAnim.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 24, preferred: 20)
         caretLayer.add(tailAnim, forKey: "caretBlinkTail")
     }
 
