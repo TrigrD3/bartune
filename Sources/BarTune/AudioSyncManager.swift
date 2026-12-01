@@ -74,9 +74,14 @@ enum AudioLevel {
     /// Scales a chunk so its peak reaches 0.95. Capture follows the player's volume, and a quiet
     /// player leaves too little signal for recognition. Near-silence is left as is so its noise isn't amplified.
     static func normalizedForRecognition(_ samples: [Float], maxGain: Float = 100) -> [Float] {
-        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
-        let gain = normalizationGain(peak: peak, maxGain: maxGain)
-        return gain == 1 ? samples : samples.map { $0 * gain }
+        guard !samples.isEmpty else { return samples }
+        var peak: Float = 0
+        vDSP_maxmgv(samples, 1, &peak, vDSP_Length(samples.count))
+        var gain = normalizationGain(peak: peak, maxGain: maxGain)
+        guard gain != 1 else { return samples }
+        var scaled = [Float](repeating: 0, count: samples.count)
+        vDSP_vsmul(samples, 1, &gain, &scaled, 1, vDSP_Length(samples.count))
+        return scaled
     }
 
     static func normalizationGain(peak: Float, maxGain: Float = 100) -> Float {
@@ -842,6 +847,9 @@ final class AudioSyncManager {
     private(set) var vocalPitchContour = VocalPitchContour()
     private var publishedVocalEnvelope = VocalEnvelope()
     private var publishedVocalEnvelopeRevision: UInt64 = 0
+    private var publishedVocalEnvelopeNeedsResync = false
+    private var publishedEnvelopeBatchSequence: UInt64 = 0
+    private var vocalEnvelopeSubscriberCount = 0
     private var vocalEnvelopeCache = LRUMemoryCache<VocalEnvelope>(capacity: 12)
     private var cachedDisplayEnvelope: (trackId: String, revision: UInt64, envelope: VocalEnvelope?)?
     private let vocalEnvelopeDidChangeSubject = PassthroughSubject<String, Never>()
@@ -849,10 +857,42 @@ final class AudioSyncManager {
     private var pendingVocalEnvelopeNotification: Task<Void, Never>?
 
     var vocalEnvelopeDidChange: AnyPublisher<String, Never> {
-        vocalEnvelopeDidChangeSubject.eraseToAnyPublisher()
+        vocalEnvelopeDidChangeSubject
+            .handleEvents(
+                receiveSubscription: { [weak self] _ in
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated {
+                            self?.vocalEnvelopeSubscriberCount += 1
+                        }
+                    } else {
+                        Task { @MainActor [weak self] in
+                            self?.vocalEnvelopeSubscriberCount += 1
+                        }
+                    }
+                },
+                receiveCancel: { [weak self] in
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated {
+                            guard let self else { return }
+                            self.vocalEnvelopeSubscriberCount = max(0, self.vocalEnvelopeSubscriberCount - 1)
+                        }
+                    } else {
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.vocalEnvelopeSubscriberCount = max(0, self.vocalEnvelopeSubscriberCount - 1)
+                        }
+                    }
+                }
+            )
+            .eraseToAnyPublisher()
     }
 
     private func notifyVocalEnvelopeChanged(for trackId: String, throttled: Bool) {
+        guard vocalEnvelopeSubscriberCount > 0 else {
+            publishedVocalEnvelopeNeedsResync = true
+            publishedVocalEnvelopeRevision &+= 1
+            return
+        }
         let now = dependencies.vocalEnvelopeNow()
         let deadline = nextVocalEnvelopeNotifyAt
         if throttled, now < deadline {
@@ -868,14 +908,24 @@ final class AudioSyncManager {
         pendingVocalEnvelopeNotification?.cancel()
         pendingVocalEnvelopeNotification = nil
         nextVocalEnvelopeNotifyAt = now.advanced(by: .milliseconds(200))
-        // Copy the queue's envelope only here: a copy held per batch would make each append copy it again.
-        publishedVocalEnvelope = batchState.vocalEnvelopeSnapshot()
+        if publishedVocalEnvelopeNeedsResync {
+            let (snapshot, seq) = batchState.vocalEnvelopeSnapshotWithSequence()
+            publishedVocalEnvelope = snapshot
+            publishedEnvelopeBatchSequence = seq
+            publishedVocalEnvelopeNeedsResync = false
+        }
         publishedVocalEnvelopeRevision &+= 1
         vocalEnvelopeDidChangeSubject.send(trackId)
     }
 
     func vocalEnvelope(for trackId: String?) -> VocalEnvelope? {
         if let trackId, trackId == activeTrackId {
+            if publishedVocalEnvelopeNeedsResync {
+                let (snapshot, seq) = batchState.vocalEnvelopeSnapshotWithSequence()
+                publishedVocalEnvelope = snapshot
+                publishedEnvelopeBatchSequence = seq
+                publishedVocalEnvelopeNeedsResync = false
+            }
             if let cached = cachedDisplayEnvelope,
                cached.trackId == trackId,
                cached.revision == publishedVocalEnvelopeRevision {
@@ -1796,8 +1846,17 @@ final class AudioSyncManager {
         if commit.triggerNoAudioWarning {
             showNoAudioWarning()
         }
-        if commit.vocalEnvelopeChanged {
-            notifyVocalEnvelopeChanged(for: trackId, throttled: commit.hadPreviousEnvelopeFrames)
+        if let delta = commit.vocalEnvelopeDelta {
+            if vocalEnvelopeSubscriberCount > 0 {
+                if !publishedVocalEnvelopeNeedsResync, commit.batchSequence > publishedEnvelopeBatchSequence {
+                    publishedVocalEnvelope.applyDelta(delta)
+                    publishedEnvelopeBatchSequence = commit.batchSequence
+                }
+                notifyVocalEnvelopeChanged(for: trackId, throttled: commit.hadPreviousEnvelopeFrames)
+            } else {
+                publishedVocalEnvelopeNeedsResync = true
+                publishedVocalEnvelopeRevision &+= 1
+            }
         }
 
         if commit.batchSequence > lastAppliedBatchSequence,
@@ -2082,6 +2141,7 @@ final class AudioSyncManager {
         guard syncGeneration == generation, activeTrackId == trackId, isLiveSyncActive,
               state.audioSyncEngine == .lyricsAlignment
         else { return }
+        publishedVocalEnvelopeNeedsResync = true
         notifyVocalEnvelopeChanged(for: trackId, throttled: true)
     }
 
@@ -2105,13 +2165,21 @@ final class AudioSyncManager {
         if let separator, !mid.isEmpty, side.count == mid.count {
             let start = ProcessInfo.processInfo.systemUptime
             let stemRate = VocalSeparation.sampleRate
-            if let left = resample(zip(mid, side).map(+), sampleRate, stemRate),
-               let right = resample(zip(mid, side).map(-), sampleRate, stemRate),
-               let stem = try? separator.vocals(left: left, right: right) {
-                let vocals = zip(stem.left, stem.right).map { ($0 + $1) / 2 }
-                if let samples = resample(vocals, stemRate, target), !samples.isEmpty {
-                    return (samples, Int(target), ProcessInfo.processInfo.systemUptime - start)
+            var leftMix = [Float](repeating: 0, count: mid.count)
+            var rightMix = [Float](repeating: 0, count: mid.count)
+            let n = vDSP_Length(mid.count)
+            mid.withUnsafeBufferPointer { mBuf in
+                side.withUnsafeBufferPointer { sBuf in
+                    guard let m = mBuf.baseAddress, let s = sBuf.baseAddress else { return }
+                    vDSP_vadd(m, 1, s, 1, &leftMix, 1, n)
+                    vDSP_vsub(s, 1, m, 1, &rightMix, 1, n)
                 }
+            }
+            if let left = resample(leftMix, sampleRate, stemRate),
+               let right = resample(rightMix, sampleRate, stemRate),
+               let vocals = try? separator.monoVocals(left: left, right: right),
+               let samples = resample(vocals, stemRate, target), !samples.isEmpty {
+                return (samples, Int(target), ProcessInfo.processInfo.systemUptime - start)
             }
         }
         guard sampleRate > target else { return (mid, Int(sampleRate), nil) }
@@ -2157,17 +2225,37 @@ final class AudioSyncManager {
         current: [RecognizedAudioWord],
         margin: Double = 1.0
     ) -> [RecognizedAudioWord] {
+        guard !current.isEmpty else { return prior }
+        let sortedCurrent = current.sorted { $0.startTime < $1.startTime }
+        let maxCurrentDuration = sortedCurrent.reduce(0.0) { max($0, $1.duration) }
         let kept = prior.filter { old in
-            !current.contains { fresh in
+            let searchStart = old.startTime - margin - maxCurrentDuration
+            var lo = 0
+            var hi = sortedCurrent.count
+            while lo < hi {
+                let mid = (lo + hi) >> 1
+                if sortedCurrent[mid].startTime < searchStart {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            let overlapEnd = old.endTime + margin
+            for idx in lo..<sortedCurrent.count {
+                let fresh = sortedCurrent[idx]
+                if fresh.startTime >= overlapEnd { break }
                 if let oldLineId = old.sourceLineId,
                    let freshLineId = fresh.sourceLineId,
                    oldLineId != freshLineId {
+                    continue
+                }
+                if fresh.startTime - margin < old.endTime && old.startTime < fresh.endTime + margin {
                     return false
                 }
-                return fresh.startTime - margin < old.endTime && old.startTime < fresh.endTime + margin
             }
+            return true
         }
-        return (kept + current).sorted { $0.startTime < $1.startTime }
+        return (kept + sortedCurrent).sorted { $0.startTime < $1.startTime }
     }
 
     private var allHeardWords: [RecognizedAudioWord] {
@@ -3060,10 +3148,6 @@ final class AudioSyncManager {
     /// Applies precomputed alignment, lock state, and cache writes on `@MainActor`.
     private func applyLyricsAlignmentUpdate(_ update: LyricsAlignmentUpdate, trackId: String) {
         lockedThisPlay = update.lockedThisPlay
-        diagnostics.update {
-            $0.waveformRefinement = update.refinementStats
-            $0.chorusRecoveredCount = update.chorusRecoveredCount
-        }
         switch update.outcome {
         case .staleOffsetDiscarded:
             clearSessionAlignment()
@@ -3071,6 +3155,8 @@ final class AudioSyncManager {
             let lines = baseLines
             let fallback = AudioAlignmentResult(lines: lines, matchedLineCount: 0, matchedWordCount: 0, medianOffset: nil)
             diagnostics.update {
+                $0.waveformRefinement = update.refinementStats
+                $0.chorusRecoveredCount = update.chorusRecoveredCount
                 $0.totalRecognizedWords = 0
                 $0.recentWords.removeAll()
                 $0.record(alignment: fallback, sourceLines: lines)
@@ -3079,6 +3165,10 @@ final class AudioSyncManager {
             state.applyAudioSyncedLines(lines)
             state.audioSyncStatus = .syncing(engine: .lyricsAlignment, alignedLines: 0, totalLines: lines.count)
         case .unsupportedScript:
+            diagnostics.update {
+                $0.waveformRefinement = update.refinementStats
+                $0.chorusRecoveredCount = update.chorusRecoveredCount
+            }
             stopActiveSession()
             state.audioSyncStatus = .unavailable("Lyrics script is not supported by Lyrics Alignment")
         case let .updated(
@@ -3091,7 +3181,11 @@ final class AudioSyncManager {
             recordToSave
         ):
             let lines = baseLines
-            diagnostics.update { $0.record(alignment: result, sourceLines: lines) }
+            diagnostics.update {
+                $0.waveformRefinement = update.refinementStats
+                $0.chorusRecoveredCount = update.chorusRecoveredCount
+                $0.record(alignment: result, sourceLines: lines)
+            }
             acceptedSessionLines = newAcceptedSessionLines
             cachedAlignedLineCount = newCachedAlignedLineCount
             cachedChromaTemplates = newCachedChromaTemplates
@@ -3121,16 +3215,136 @@ final class AudioSyncManager {
 
     private func persistCurrentAlignmentIfReady() {
         let engine = state.audioSyncEngine
-        guard engine != .off, !baseLines.isEmpty, !recognizedWords.isEmpty else {
+        guard engine != .off, !baseLines.isEmpty, !recognizedWords.isEmpty, let trackId = activeTrackId else {
             flushPendingAlignmentIfNeeded()
             return
         }
-        let heard = refinedHeardWords()
-        let result = currentAlignment(precomputedHeardWords: heard)
-        if result.matchedLineCount > 0, result.matchedLineCount > cachedAlignedLineCount {
-            persistAlignment(result, engine: engine, immediate: true, precomputedHeardWords: heard)
-        } else {
+        if pendingAlignmentSave != nil {
             flushPendingAlignmentIfNeeded()
+            return
+        }
+        let snapshotGeneration = syncGeneration
+        let snapshotBaseLines = baseLines
+        let snapshotWords = recognizedWords
+        let snapshotEnvelope = batchState.vocalEnvelopeSnapshot()
+        let snapshotPitch = vocalPitchContour
+        let snapshotChroma = chromaProfile
+        let snapshotAttemptedIDs = attemptedLineIDs
+        let snapshotAnchored = anchoredLines
+        let snapshotPriorUnlocked = priorUnlockedLines
+        let snapshotAccepted = acceptedSessionLines
+        let snapshotLockedThisPlay = lockedThisPlay
+        let snapshotExistingTemplates = cachedChromaTemplates
+        let snapshotCachedMatchedCount = cachedAlignedLineCount
+        let snapshotPriorHeard = priorHeardWords
+        let snapshotConfident = confidentLineIDs
+        let snapshotNearlyConfident = nearlyConfidentLineIDs
+        let snapshotAttemptedThisPlay = attemptedThisPlay
+        let snapshotSyllables = state.syllableTiming
+        let cacheQueue = dependencies.cacheQueue
+        let cache = self.cache
+        let cacheLimit = dependencies.audioSyncCacheLimit
+
+        Task.detached(priority: .utility) { [weak self] in
+            if engine == .lyricsAlignment {
+                let update = Self.computeLyricsAlignmentUpdate(AlignmentInput(
+                    trackId: trackId,
+                    baseLines: snapshotBaseLines,
+                    anchoredLines: snapshotAnchored,
+                    priorUnlockedLines: snapshotPriorUnlocked,
+                    priorHeardWords: snapshotPriorHeard,
+                    lockedThisPlay: snapshotLockedThisPlay,
+                    acceptedSessionLines: snapshotAccepted,
+                    attemptedLineIDs: snapshotAttemptedIDs,
+                    attemptedThisPlay: snapshotAttemptedThisPlay,
+                    confidentLineIDs: snapshotConfident,
+                    nearlyConfidentLineIDs: snapshotNearlyConfident,
+                    newAttempts: [],
+                    recognizedWords: snapshotWords,
+                    vocalEnvelope: snapshotEnvelope,
+                    vocalPitchContour: snapshotPitch,
+                    chromaProfile: snapshotChroma,
+                    cachedChromaTemplates: snapshotExistingTemplates,
+                    cachedAlignedLineCount: snapshotCachedMatchedCount,
+                    splitsSyllables: snapshotSyllables,
+                    reporter: nil
+                ))
+                guard case let .updated(
+                    result, _, _, _, newCachedCount, newTemplates, recordToSave
+                ) = update.outcome,
+                    let recordToSave,
+                    result.matchedLineCount > snapshotCachedMatchedCount
+                else {
+                    await MainActor.run { [weak self] in
+                        self?.flushPendingAlignmentIfNeeded()
+                    }
+                    return
+                }
+                let shouldDirectSave = await MainActor.run { [weak self] () -> Bool in
+                    guard let self else { return true }
+                    if self.syncGeneration == snapshotGeneration, self.activeTrackId == trackId {
+                        self.cachedChromaTemplates = newTemplates
+                        self.cachedAlignedLineCount = max(self.cachedAlignedLineCount, newCachedCount)
+                        self.enqueueAlignmentRecordSave(recordToSave, immediate: true)
+                        return false
+                    }
+                    return true
+                }
+                if shouldDirectSave {
+                    let limit = cacheLimit()
+                    await Self.enqueueUnlessCancelled(on: cacheQueue) {
+                        cache.save(recordToSave, maxEntriesOverride: limit)
+                    }
+                }
+                return
+            }
+
+            let allHeard = Self.mergeHeardWords(prior: snapshotPriorHeard, current: snapshotWords)
+            let (refinedWords, _) = WaveformTimingRefiner.refine(
+                allHeard,
+                envelope: snapshotEnvelope,
+                pitchContour: snapshotPitch,
+                timingError: 0.06
+            )
+            let aligned = LyricsAudioAligner.align(
+                lines: snapshotBaseLines,
+                recognizedWords: refinedWords,
+                regroupsCJKWords: false,
+                splitsSyllables: snapshotSyllables
+            )
+            guard aligned.matchedLineCount > 0, aligned.matchedLineCount > snapshotCachedMatchedCount else {
+                await MainActor.run { [weak self] in
+                    self?.flushPendingAlignmentIfNeeded()
+                }
+                return
+            }
+            let sourceCount = snapshotBaseLines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+            let record = AudioSyncedLyricsRecord(
+                trackId: trackId,
+                engine: engine,
+                syncedAt: Date(),
+                medianOffset: aligned.medianOffset,
+                alignedLineCount: aligned.matchedLineCount,
+                alignedLineIDs: aligned.matchedLineIDs,
+                sourceLineCount: sourceCount,
+                lines: aligned.lines,
+                heardWords: refinedWords
+            )
+            let shouldDirectSave = await MainActor.run { [weak self] () -> Bool in
+                guard let self else { return true }
+                if self.syncGeneration == snapshotGeneration, self.activeTrackId == trackId {
+                    self.cachedAlignedLineCount = max(self.cachedAlignedLineCount, aligned.matchedLineCount)
+                    self.enqueueAlignmentRecordSave(record, immediate: true)
+                    return false
+                }
+                return true
+            }
+            if shouldDirectSave {
+                let limit = cacheLimit()
+                await Self.enqueueUnlessCancelled(on: cacheQueue) {
+                    cache.save(record, maxEntriesOverride: limit)
+                }
+            }
         }
     }
 
@@ -3374,6 +3588,11 @@ final class AudioSyncManager {
                 await Self.enqueueUnlessCancelled(on: cacheQueue) { cache.save(recordToSave, maxEntriesOverride: cacheLimit()) }
             }
         }
+        pendingTailFinalizations[trackId]?.task.cancel()
+        for (existingTrackId, existing) in pendingTailFinalizations where existingTrackId != trackId {
+            existing.task.cancel()
+            pendingTailFinalizations.removeValue(forKey: existingTrackId)
+        }
         pendingTailFinalizations[trackId] = (taskID, task)
     }
 
@@ -3506,7 +3725,7 @@ final class AudioSyncManager {
             let captureDelay: Double?
             let becameAudible: Bool
             let triggerNoAudioWarning: Bool
-            let vocalEnvelopeChanged: Bool
+            let vocalEnvelopeDelta: VocalEnvelope.Delta?
             let hadPreviousEnvelopeFrames: Bool
             let readyChunk: ExtractedChunk?
         }
@@ -3578,6 +3797,12 @@ final class AudioSyncManager {
             lock.lock()
             defer { lock.unlock() }
             return vocalEnvelope
+        }
+
+        func vocalEnvelopeSnapshotWithSequence() -> (VocalEnvelope, UInt64) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (vocalEnvelope, batchSequence)
         }
 
         func setLiveSyncActive(_ active: Bool) {
@@ -3880,7 +4105,7 @@ final class AudioSyncManager {
                 }
             }
 
-            var vocalEnvelopeChanged = false
+            var vocalEnvelopeDelta: VocalEnvelope.Delta?
             var hadPreviousEnvelopeFrames = false
             var readyChunk: ExtractedChunk?
 
@@ -3926,8 +4151,7 @@ final class AudioSyncManager {
                 }
 
                 let previousFrameCount = vocalEnvelope.totalFrameCount
-                let previousEnd = vocalEnvelope.segments.last?.end
-                vocalEnvelope.append(
+                vocalEnvelopeDelta = vocalEnvelope.appendReturningDelta(
                     mid: audio.samples,
                     side: audio.side,
                     sampleRate: sampleRate,
@@ -3935,10 +4159,7 @@ final class AudioSyncManager {
                     rate: chunkPlaybackRate,
                     startsNewSpan: audio.startsNewSpan
                 )
-                let updatedFrameCount = vocalEnvelope.totalFrameCount
-                if updatedFrameCount > 0,
-                   updatedFrameCount > previousFrameCount || vocalEnvelope.segments.last?.end != previousEnd {
-                    vocalEnvelopeChanged = true
+                if vocalEnvelopeDelta != nil {
                     hadPreviousEnvelopeFrames = previousFrameCount > 0
                 }
 
@@ -3972,7 +4193,7 @@ final class AudioSyncManager {
                 captureDelay: audio.captureDelay,
                 becameAudible: becameAudible,
                 triggerNoAudioWarning: triggerNoAudioWarning,
-                vocalEnvelopeChanged: vocalEnvelopeChanged,
+                vocalEnvelopeDelta: vocalEnvelopeDelta,
                 hadPreviousEnvelopeFrames: hadPreviousEnvelopeFrames,
                 readyChunk: readyChunk
             )

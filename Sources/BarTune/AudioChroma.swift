@@ -30,9 +30,9 @@ struct AudioChromaProfile: Sendable {
     private(set) var segments: [Segment] = []
 
     private static let fftCacheLock = NSLock()
-    private static var cachedFFTSetups: [vDSP_Length: (fft: FFTSetup, window: [Float])] = [:]
+    private static var cachedFFTSetups: [vDSP_Length: (fft: FFTSetup, windowEven: [Float], windowOdd: [Float])] = [:]
 
-    private static func fftResources(for log2Size: vDSP_Length) -> (fft: FFTSetup, window: [Float])? {
+    private static func fftResources(for log2Size: vDSP_Length) -> (fft: FFTSetup, windowEven: [Float], windowOdd: [Float])? {
         fftCacheLock.lock()
         defer { fftCacheLock.unlock() }
         if let existing = cachedFFTSetups[log2Size] {
@@ -40,9 +40,16 @@ struct AudioChromaProfile: Sendable {
         }
         guard let fft = vDSP_create_fftsetup(log2Size, FFTRadix(kFFTRadix2)) else { return nil }
         let size = 1 << Int(log2Size)
+        let half = size / 2
         var window = [Float](repeating: 0, count: size)
         vDSP_hann_window(&window, vDSP_Length(size), Int32(vDSP_HANN_NORM))
-        let entry = (fft: fft, window: window)
+        var windowEven = [Float](repeating: 0, count: half)
+        var windowOdd = [Float](repeating: 0, count: half)
+        for idx in 0..<half {
+            windowEven[idx] = window[idx * 2]
+            windowOdd[idx] = window[idx * 2 + 1]
+        }
+        let entry = (fft: fft, windowEven: windowEven, windowOdd: windowOdd)
         cachedFFTSetups[log2Size] = entry
         return entry
     }
@@ -61,51 +68,67 @@ struct AudioChromaProfile: Sendable {
         let size = 1 << Int(log2Size)
         guard let resources = Self.fftResources(for: log2Size) else { return }
         let fft = resources.fft
-        let window = resources.window
+        let windowEven = resources.windowEven
+        let windowOdd = resources.windowOdd
 
         let half = size / 2
+        let nHalf = vDSP_Length(half)
         let binWidth = sampleRate / Double(size)
         let firstBin = max(1, Int((65 / binWidth).rounded()))
         let lastBin = min(half - 2, Int((2093 / binWidth).rounded()))
         guard firstBin <= lastBin else { return }
 
         var real = [Float](repeating: 0, count: half)
-        var imaginary = real
-        var power = real
+        var imaginary = [Float](repeating: 0, count: half)
+        var power = [Float](repeating: 0, count: half)
         var frames = [Float](repeating: 0, count: (endFrame - startFrame) * Self.pitchClasses)
 
-        real.withUnsafeMutableBufferPointer { real in
-            imaginary.withUnsafeMutableBufferPointer { imaginary in
-                guard let even = real.baseAddress, let odd = imaginary.baseAddress else { return }
-                var split = DSPSplitComplex(realp: even, imagp: odd)
-                for frame in startFrame..<endFrame {
-                    let centerTime = Double(frame) * Self.frameSeconds
-                    let center = Int(((centerTime - startTime) * sampleRate / rate).rounded())
-                    let sampleStart = center - half
-                    // Real FFT input packs even and odd samples in separate buffers. Zero-pad
-                    // the chunk edges so the 50 ms grid can stay contiguous across chunks.
-                    if sampleStart >= 0 && sampleStart + size <= samples.count {
-                        for index in 0..<half {
-                            let offset = index * 2
-                            let source = sampleStart + offset
-                            even[index] = samples[source] * window[offset]
-                            odd[index] = samples[source + 1] * window[offset + 1]
-                        }
-                    } else {
-                        for index in 0..<half {
-                            let offset = index * 2
-                            let source = sampleStart + offset
-                            even[index] = samples.indices.contains(source) ? samples[source] * window[offset] : 0
-                            odd[index] = samples.indices.contains(source + 1) ? samples[source + 1] * window[offset + 1] : 0
+        samples.withUnsafeBufferPointer { sBuf in
+            windowEven.withUnsafeBufferPointer { weBuf in
+                windowOdd.withUnsafeBufferPointer { woBuf in
+                    real.withUnsafeMutableBufferPointer { real in
+                        imaginary.withUnsafeMutableBufferPointer { imaginary in
+                            guard let srcBase = sBuf.baseAddress,
+                                  let wEven = weBuf.baseAddress,
+                                  let wOdd = woBuf.baseAddress,
+                                  let even = real.baseAddress,
+                                  let odd = imaginary.baseAddress
+                            else { return }
+                            var split = DSPSplitComplex(realp: even, imagp: odd)
+                            for frame in startFrame..<endFrame {
+                                let centerTime = Double(frame) * Self.frameSeconds
+                                let center = Int(((centerTime - startTime) * sampleRate / rate).rounded())
+                                let sampleStart = center - half
+                                // Real FFT input packs even and odd samples in separate buffers. Zero-pad
+                                // the chunk edges so the 50 ms grid can stay contiguous across chunks.
+                                if sampleStart >= 0 && sampleStart + size <= samples.count {
+                                    vDSP_vmul(srcBase + sampleStart, 2, wEven, 1, even, 1, nHalf)
+                                    vDSP_vmul(srcBase + sampleStart + 1, 2, wOdd, 1, odd, 1, nHalf)
+                                } else {
+                                    vDSP_vclr(even, 1, nHalf)
+                                    vDSP_vclr(odd, 1, nHalf)
+                                    let validStart = max(0, sampleStart)
+                                    let validEnd = min(samples.count, sampleStart + size)
+                                    for source in validStart..<validEnd {
+                                        let local = source - sampleStart
+                                        let index = local >> 1
+                                        if (local & 1) == 0 {
+                                            even[index] = srcBase[source] * wEven[index]
+                                        } else {
+                                            odd[index] = srcBase[source] * wOdd[index]
+                                        }
+                                    }
+                                }
+                                vDSP_fft_zrip(fft, &split, 1, log2Size, FFTDirection(FFT_FORWARD))
+                                vDSP_zvmags(&split, 1, &power, 1, nHalf)
+                                power[0] = 0 // Packed DC and Nyquist are outside the chroma band.
+                                Self.foldPitchPeaks(
+                                    power, bins: firstBin...lastBin, binWidth: binWidth,
+                                    into: &frames, at: (frame - startFrame) * Self.pitchClasses
+                                )
+                            }
                         }
                     }
-                    vDSP_fft_zrip(fft, &split, 1, log2Size, FFTDirection(FFT_FORWARD))
-                    vDSP_zvmags(&split, 1, &power, 1, vDSP_Length(half))
-                    power[0] = 0 // Packed DC and Nyquist are outside the chroma band.
-                    Self.foldPitchPeaks(
-                        power, bins: firstBin...lastBin, binWidth: binWidth,
-                        into: &frames, at: (frame - startFrame) * Self.pitchClasses
-                    )
                 }
             }
         }
@@ -233,8 +256,48 @@ struct AudioChromaProfile: Sendable {
     static func bestMatch(template: [Float], in target: [Float], expectedLagFrames: Int, maxLagDeltaFrames: Int) -> Match? {
         let lower = max(0, expectedLagFrames - maxLagDeltaFrames)
         let upper = min((target.count - template.count) / pitchClasses, expectedLagFrames + maxLagDeltaFrames)
-        guard !template.isEmpty, lower <= upper else { return nil }
-        let scores = (lower...upper).map { cosineSimilarity(template: template, target: target, lagFrames: $0) }
+        guard !template.isEmpty, template.count.isMultiple(of: pitchClasses),
+              target.count.isMultiple(of: pitchClasses), lower <= upper
+        else { return nil }
+        let templateFrames = template.count / pitchClasses
+        let targetFrames = target.count / pitchClasses
+        let count = vDSP_Length(template.count)
+
+        var sourceEnergy: Float = 0
+        template.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            vDSP_svesq(base, 1, &sourceEnergy, count)
+        }
+        guard sourceEnergy > 0 else {
+            return Match(lagFrames: Double(lower), similarity: 0, margin: 0, separatePeak: 0)
+        }
+
+        var prefixEnergies = [Double](repeating: 0, count: targetFrames + 1)
+        target.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            let nClasses = vDSP_Length(pitchClasses)
+            var frameEnergy: Float = 0
+            for f in 0..<targetFrames {
+                vDSP_svesq(base + f * pitchClasses, 1, &frameEnergy, nClasses)
+                prefixEnergies[f + 1] = prefixEnergies[f] + Double(frameEnergy)
+            }
+        }
+
+        var scores: [Double] = []
+        scores.reserveCapacity(upper - lower + 1)
+        template.withUnsafeBufferPointer { templateBuf in
+            target.withUnsafeBufferPointer { targetBuf in
+                guard let source = templateBuf.baseAddress, let targetBase = targetBuf.baseAddress else { return }
+                let sourceEnergyDouble = Double(sourceEnergy)
+                for lag in lower...upper {
+                    var dot: Float = 0
+                    vDSP_dotpr(source, 1, targetBase + lag * pitchClasses, 1, &dot, count)
+                    let targetEnergy = max(0, prefixEnergies[lag + templateFrames] - prefixEnergies[lag])
+                    let norm = sqrt(sourceEnergyDouble * targetEnergy)
+                    scores.append(norm > 0 ? min(1, max(0, Double(dot) / norm)) : 0)
+                }
+            }
+        }
         guard let peakIndex = scores.indices.max(by: { scores[$0] < scores[$1] }) else { return nil }
         let peak = scores[peakIndex]
         let sortedScores = scores.sorted()

@@ -7,6 +7,27 @@ import Foundation
 protocol VocalIsolating: AnyObject, Sendable {
     /// Returns the vocal stem at 44.1 kHz, with the same length as the stereo excerpt.
     func vocals(left: [Float], right: [Float]) throws -> (left: [Float], right: [Float])
+    /// Returns a mono vocal stem at 44.1 kHz, with the same length as the stereo excerpt.
+    func monoVocals(left: [Float], right: [Float]) throws -> [Float]
+}
+
+extension VocalIsolating {
+    func monoVocals(left: [Float], right: [Float]) throws -> [Float] {
+        let stem = try vocals(left: left, right: right)
+        let count = min(stem.left.count, stem.right.count)
+        guard count > 0 else { return [] }
+        var mono = [Float](repeating: 0, count: count)
+        var half: Float = 0.5
+        let n = vDSP_Length(count)
+        stem.left.withUnsafeBufferPointer { lBuf in
+            stem.right.withUnsafeBufferPointer { rBuf in
+                guard let l = lBuf.baseAddress, let r = rBuf.baseAddress else { return }
+                vDSP_vadd(l, 1, r, 1, &mono, 1, n)
+                vDSP_vsmul(mono, 1, &half, &mono, 1, n)
+            }
+        }
+        return mono
+    }
 }
 
 enum VocalSeparation {
@@ -26,6 +47,36 @@ private enum VocalSeparationError: Error {
 }
 
 enum AudioResampler {
+    private struct RatePair: Hashable {
+        let from: Double
+        let to: Double
+    }
+
+    private final class ConverterCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var converters: [RatePair: (converter: AVAudioConverter, source: AVAudioFormat, target: AVAudioFormat)] = [:]
+
+        func converter(from sourceRate: Double, to targetRate: Double) -> (converter: AVAudioConverter, source: AVAudioFormat, target: AVAudioFormat)? {
+            let key = RatePair(from: sourceRate, to: targetRate)
+            lock.lock()
+            defer { lock.unlock() }
+            if let cached = converters[key] {
+                cached.converter.reset()
+                return cached
+            }
+            guard let source = AVAudioFormat(standardFormatWithSampleRate: sourceRate, channels: 1),
+                  let target = AVAudioFormat(standardFormatWithSampleRate: targetRate, channels: 1),
+                  let converter = AVAudioConverter(from: source, to: target)
+            else { return nil }
+            converter.sampleRateConverterQuality = AVAudioQuality.high.rawValue
+            let entry = (converter: converter, source: source, target: target)
+            converters[key] = entry
+            return entry
+        }
+    }
+
+    private static let converterCache = ConverterCache()
+
     /// Mono `samples` converted from `sourceRate` to `targetRate` with Core Audio's sample rate converter.
     static func resample(_ samples: [Float], from sourceRate: Double, to targetRate: Double) -> [Float]? {
         guard sourceRate.isFinite, targetRate.isFinite, sourceRate > 0, targetRate > 0 else { return nil }
@@ -33,22 +84,19 @@ enum AudioResampler {
         let outputFrames = (Double(samples.count) * targetRate / sourceRate).rounded(.up)
         guard outputFrames <= Double(AVAudioFrameCount.max - 64),
               let inputFrames = AVAudioFrameCount(exactly: samples.count),
-              let source = AVAudioFormat(standardFormatWithSampleRate: sourceRate, channels: 1),
-              let target = AVAudioFormat(standardFormatWithSampleRate: targetRate, channels: 1),
-              let converter = AVAudioConverter(from: source, to: target),
-              let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: inputFrames),
+              let cached = converterCache.converter(from: sourceRate, to: targetRate),
+              let input = AVAudioPCMBuffer(pcmFormat: cached.source, frameCapacity: inputFrames),
               let channel = input.floatChannelData?[0]
         else { return nil }
-        converter.sampleRateConverterQuality = AVAudioQuality.high.rawValue
         input.frameLength = inputFrames
         samples.withUnsafeBufferPointer { buffer in
             if let base = buffer.baseAddress { channel.update(from: base, count: buffer.count) }
         }
         let capacity = AVAudioFrameCount(outputFrames) + 64
-        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
+        guard let output = AVAudioPCMBuffer(pcmFormat: cached.target, frameCapacity: capacity) else { return nil }
         var supplied = false
         var error: NSError?
-        let status = converter.convert(to: output, error: &error) { _, status in
+        let status = cached.converter.convert(to: output, error: &error) { _, status in
             if supplied {
                 status.pointee = .endOfStream
                 return nil
@@ -71,6 +119,7 @@ final class SpectralSTFT: @unchecked Sendable {
     private static let log2FFT: vDSP_Length = 12
     private let setup: FFTSetup
     private let window: [Float]
+    private let halfScaledAnalysisWindow: [Float]
     private let scaledWindow: [Float]
     private let windowSquared: [Float]
 
@@ -82,6 +131,7 @@ final class SpectralSTFT: @unchecked Sendable {
         var window = [Float](repeating: 0, count: Self.nFFT)
         vDSP_hann_window(&window, vDSP_Length(Self.nFFT), Int32(vDSP_HANN_DENORM))
         self.window = window
+        halfScaledAnalysisWindow = vDSP.multiply(0.5, window)
         scaledWindow = vDSP.multiply(1 / Float(Self.nFFT), window)
         windowSquared = vDSP.multiply(window, window)
     }
@@ -107,23 +157,71 @@ final class SpectralSTFT: @unchecked Sendable {
             return out
         }
 
+        func activeMagnitudes(nbBins: Int) -> [Float] {
+            guard !real.isEmpty else { return [] }
+            let stride = SpectralSTFT.spectrumBins
+            let frameCount = real.count / stride
+            let activeCount = min(nbBins, stride)
+            var out = [Float](repeating: 0, count: frameCount * activeCount)
+            var n32 = Int32(activeCount)
+            let n = vDSP_Length(activeCount)
+            real.withUnsafeBufferPointer { rBuf in
+                imag.withUnsafeBufferPointer { iBuf in
+                    out.withUnsafeMutableBufferPointer { oBuf in
+                        guard let r = rBuf.baseAddress, let i = iBuf.baseAddress, let o = oBuf.baseAddress else { return }
+                        for frame in 0..<frameCount {
+                            let srcOffset = frame * stride
+                            let dstOffset = frame * activeCount
+                            let rp = r.advanced(by: srcOffset)
+                            let ip = i.advanced(by: srcOffset)
+                            let op = o.advanced(by: dstOffset)
+                            vDSP_vsq(rp, 1, op, 1, n)
+                            vDSP_vma(ip, 1, ip, 1, op, 1, op, 1, n)
+                            vvsqrtf(op, op, &n32)
+                        }
+                    }
+                }
+            }
+            return out
+        }
+
         func magnitude(at index: Int) -> Float {
             let re = real[index]
             let im = imag[index]
             return (re * re + im * im).squareRoot()
         }
 
-        mutating func applyMask(_ vocals: ArraySlice<Float>, magnitudes: [Float], frame: Int) {
+        mutating func applyMask(_ vocals: ArraySlice<Float>, magnitudes: [Float], frame: Int, magOffset: Int? = nil) {
             let offset = frame * SpectralSTFT.spectrumBins
-            for (bin, vocal) in vocals.enumerated() {
-                let index = offset + bin
-                let scale = min(1, max(0, vocal) / max(magnitudes[index], 1e-8))
-                real[index] *= scale
-                imag[index] *= scale
-            }
-            for bin in vocals.count..<SpectralSTFT.spectrumBins {
-                real[offset + bin] = 0
-                imag[offset + bin] = 0
+            let mOffset = magOffset ?? offset
+            let count = vocals.count
+            var eps: Float = 1e-8
+            var zero: Float = 0
+            var one: Float = 1
+            let n = vDSP_Length(count)
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: count * 2) { scratch in
+                guard let denom = scratch.baseAddress, let scales = scratch.baseAddress?.advanced(by: count) else { return }
+                vocals.withUnsafeBufferPointer { vBuf in
+                    magnitudes.withUnsafeBufferPointer { mBuf in
+                        real.withUnsafeMutableBufferPointer { rBuf in
+                            imag.withUnsafeMutableBufferPointer { iBuf in
+                                guard let v = vBuf.baseAddress, let m = mBuf.baseAddress,
+                                      let r = rBuf.baseAddress, let im = iBuf.baseAddress
+                                else { return }
+                                vDSP_vthr(m.advanced(by: mOffset), 1, &eps, denom, 1, n)
+                                vDSP_vdiv(denom, 1, v, 1, scales, 1, n)
+                                vDSP_vclip(scales, 1, &zero, &one, scales, 1, n)
+                                vDSP_vmul(r.advanced(by: offset), 1, scales, 1, r.advanced(by: offset), 1, n)
+                                vDSP_vmul(im.advanced(by: offset), 1, scales, 1, im.advanced(by: offset), 1, n)
+                                let zeroCount = SpectralSTFT.spectrumBins - count
+                                if zeroCount > 0 {
+                                    vDSP_vclr(r.advanced(by: offset + count), 1, vDSP_Length(zeroCount))
+                                    vDSP_vclr(im.advanced(by: offset + count), 1, vDSP_Length(zeroCount))
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -148,47 +246,57 @@ final class SpectralSTFT: @unchecked Sendable {
         let frameCount = samples.count / Self.hopLength + 1
         let bins = Self.spectrumBins
         var real = [Float](repeating: 0, count: frameCount * bins)
-        var imag = real
+        var imag = [Float](repeating: 0, count: frameCount * bins)
         var windowed = [Float](repeating: 0, count: Self.nFFT)
         var even = [Float](repeating: 0, count: half)
-        var odd = even
-        var halfScale: Float = 0.5
+        var odd = [Float](repeating: 0, count: half)
         let nFFT = vDSP_Length(Self.nFFT)
-        let nBins = vDSP_Length(half - 1)
+        let nHalf = vDSP_Length(half)
+        let binCopyCount = half - 1
         for frame in 0..<frameCount {
             let start = frame * Self.hopLength - half
             if start >= 0 && start + Self.nFFT <= samples.count {
                 samples.withUnsafeBufferPointer { src in
                     guard let base = src.baseAddress else { return }
-                    vDSP_vmul(base.advanced(by: start), 1, window, 1, &windowed, 1, nFFT)
+                    vDSP_vmul(base.advanced(by: start), 1, halfScaledAnalysisWindow, 1, &windowed, 1, nFFT)
                 }
                 windowed.withUnsafeBufferPointer { src in
-                    guard let base = src.baseAddress else { return }
-                    cblas_scopy(Int32(half), base, 2, &even, 1)
-                    cblas_scopy(Int32(half), base.advanced(by: 1), 2, &odd, 1)
+                    even.withUnsafeMutableBufferPointer { eBuf in
+                        odd.withUnsafeMutableBufferPointer { oBuf in
+                            guard let base = src.baseAddress,
+                                  let e = eBuf.baseAddress,
+                                  let o = oBuf.baseAddress
+                            else { return }
+                            var split = DSPSplitComplex(realp: e, imagp: o)
+                            base.withMemoryRebound(to: DSPComplex.self, capacity: half) { complexPtr in
+                                vDSP_ctoz(complexPtr, 2, &split, 1, nHalf)
+                            }
+                        }
+                    }
                 }
             } else {
                 for index in 0..<half {
                     let sample = index * 2
-                    even[index] = samples[Self.reflect(start + sample, count: samples.count)] * window[sample]
-                    odd[index] = samples[Self.reflect(start + sample + 1, count: samples.count)] * window[sample + 1]
+                    even[index] = samples[Self.reflect(start + sample, count: samples.count)] * halfScaledAnalysisWindow[sample]
+                    odd[index] = samples[Self.reflect(start + sample + 1, count: samples.count)] * halfScaledAnalysisWindow[sample + 1]
                 }
             }
             fft(real: &even, imag: &odd, direction: FFT_FORWARD)
             let offset = frame * bins
             // vDSP returns twice the unnormalized DFT, with Nyquist packed into the imaginary DC slot.
-            real[offset] = even[0] * 0.5
-            real[offset + half] = odd[0] * 0.5
+            // Pre-scaling the analysis window by 0.5 avoids multiplying every output bin by 0.5.
+            real[offset] = even[0]
+            real[offset + half] = odd[0]
             real.withUnsafeMutableBufferPointer { dst in
                 even.withUnsafeBufferPointer { src in
                     guard let d = dst.baseAddress, let s = src.baseAddress else { return }
-                    vDSP_vsmul(s.advanced(by: 1), 1, &halfScale, d.advanced(by: offset + 1), 1, nBins)
+                    d.advanced(by: offset + 1).update(from: s.advanced(by: 1), count: binCopyCount)
                 }
             }
             imag.withUnsafeMutableBufferPointer { dst in
                 odd.withUnsafeBufferPointer { src in
                     guard let d = dst.baseAddress, let s = src.baseAddress else { return }
-                    vDSP_vsmul(s.advanced(by: 1), 1, &halfScale, d.advanced(by: offset + 1), 1, nBins)
+                    d.advanced(by: offset + 1).update(from: s.advanced(by: 1), count: binCopyCount)
                 }
             }
         }
@@ -201,10 +309,11 @@ final class SpectralSTFT: @unchecked Sendable {
         let bins = Self.spectrumBins
         let frameCount = real.count / bins
         var output = [Float](repeating: 0, count: outputLength)
-        var weights = output
+        var weights = [Float](repeating: 0, count: outputLength)
         var even = [Float](repeating: 0, count: half)
-        var odd = even
+        var odd = [Float](repeating: 0, count: half)
         var interleaved = [Float](repeating: 0, count: Self.nFFT)
+        let nHalf = vDSP_Length(half)
         for frame in 0..<frameCount {
             let start = frame * Self.hopLength - half
             if start >= outputLength { break }
@@ -224,10 +333,16 @@ final class SpectralSTFT: @unchecked Sendable {
                 }
             }
             fft(real: &even, imag: &odd, direction: FFT_INVERSE)
-            interleaved.withUnsafeMutableBufferPointer { dst in
-                guard let base = dst.baseAddress else { return }
-                cblas_scopy(Int32(half), even, 1, base, 2)
-                cblas_scopy(Int32(half), odd, 1, base.advanced(by: 1), 2)
+            even.withUnsafeMutableBufferPointer { eBuf in
+                odd.withUnsafeMutableBufferPointer { oBuf in
+                    interleaved.withUnsafeMutableBufferPointer { dst in
+                        guard let e = eBuf.baseAddress, let o = oBuf.baseAddress, let base = dst.baseAddress else { return }
+                        var split = DSPSplitComplex(realp: e, imagp: o)
+                        base.withMemoryRebound(to: DSPComplex.self, capacity: half) { complexPtr in
+                            vDSP_ztoc(&split, 1, complexPtr, 2, nHalf)
+                        }
+                    }
+                }
             }
             let sampleStart = max(0, -start)
             let sampleEnd = min(Self.nFFT, outputLength - start)
@@ -250,8 +365,14 @@ final class SpectralSTFT: @unchecked Sendable {
                 }
             }
         }
-        for index in output.indices where weights[index] > 0 {
-            output[index] /= weights[index]
+        var minWeight: Float = 1e-12
+        let total = vDSP_Length(outputLength)
+        weights.withUnsafeMutableBufferPointer { wBuf in
+            output.withUnsafeMutableBufferPointer { oBuf in
+                guard let w = wBuf.baseAddress, let o = oBuf.baseAddress else { return }
+                vDSP_vthr(w, 1, &minWeight, w, 1, total)
+                vDSP_vdiv(w, 1, o, 1, o, 1, total)
+            }
         }
         return output
     }
@@ -285,22 +406,58 @@ final class SpectralVocalSeparator: VocalIsolating {
     }
 
     func vocals(left: [Float], right: [Float]) throws -> (left: [Float], right: [Float]) {
+        let (leftSpectrum, rightSpectrum, inverseGain) = try separateSpectra(left: left, right: right)
+        try Task.checkCancellation()
+        let leftStem = stft.istft(real: leftSpectrum.real, imag: leftSpectrum.imag, outputLength: left.count)
+        let rightStem = stft.istft(real: rightSpectrum.real, imag: rightSpectrum.imag, outputLength: right.count)
+        // The envelope and pitch contour still measure the stem at the original capture level.
+        guard inverseGain != 1 else { return (leftStem, rightStem) }
+        return (vDSP.multiply(inverseGain, leftStem), vDSP.multiply(inverseGain, rightStem))
+    }
+
+    func monoVocals(left: [Float], right: [Float]) throws -> [Float] {
+        var (leftSpectrum, rightSpectrum, inverseGain) = try separateSpectra(left: left, right: right)
+        try Task.checkCancellation()
+        var scale = 0.5 * inverseGain
+        let count = vDSP_Length(leftSpectrum.real.count)
+        leftSpectrum.real.withUnsafeMutableBufferPointer { lr in
+            rightSpectrum.real.withUnsafeBufferPointer { rr in
+                guard let l = lr.baseAddress, let r = rr.baseAddress else { return }
+                vDSP_vadd(l, 1, r, 1, l, 1, count)
+                vDSP_vsmul(l, 1, &scale, l, 1, count)
+            }
+        }
+        leftSpectrum.imag.withUnsafeMutableBufferPointer { li in
+            rightSpectrum.imag.withUnsafeBufferPointer { ri in
+                guard let l = li.baseAddress, let r = ri.baseAddress else { return }
+                vDSP_vadd(l, 1, r, 1, l, 1, count)
+                vDSP_vsmul(l, 1, &scale, l, 1, count)
+            }
+        }
+        return stft.istft(real: leftSpectrum.real, imag: leftSpectrum.imag, outputLength: left.count)
+    }
+
+    private func separateSpectra(
+        left: [Float],
+        right: [Float]
+    ) throws -> (left: SpectralSTFT.Spectrum, right: SpectralSTFT.Spectrum, inverseGain: Float) {
         let window = model.windowFrameCount
         let bins = model.nbBins
         guard window > 0, (1...SpectralSTFT.nbBins).contains(bins), left.count == right.count else {
             throw VocalSeparationError.invalidWindow
         }
-        guard !left.isEmpty else { return ([], []) }
+        guard !left.isEmpty else {
+            return (SpectralSTFT.Spectrum(real: [], imag: []), SpectralSTFT.Spectrum(real: [], imag: []), 1)
+        }
         try Task.checkCancellation()
         // Open-Unmix expects full-scale audio. One gain preserves the stereo balance it uses to separate sources.
         let peak = max(vDSP.maximumMagnitude(left), vDSP.maximumMagnitude(right))
         let gain = AudioLevel.normalizationGain(peak: peak)
         var leftSpectrum = stft.stft(samples: gain == 1 ? left : vDSP.multiply(gain, left))
         var rightSpectrum = stft.stft(samples: gain == 1 ? right : vDSP.multiply(gain, right))
-        let leftMags = leftSpectrum.magnitudes
-        let rightMags = rightSpectrum.magnitudes
-        let stride = SpectralSTFT.spectrumBins
-        let frameCount = leftSpectrum.real.count / stride
+        let leftMags = leftSpectrum.activeMagnitudes(nbBins: bins)
+        let rightMags = rightSpectrum.activeMagnitudes(nbBins: bins)
+        let frameCount = leftSpectrum.real.count / SpectralSTFT.spectrumBins
         let overlap = min(16, window / 4)
         let starts = Array(Swift.stride(from: 0, to: max(1, frameCount - overlap), by: window - overlap))
         let frameSize = bins * 2
@@ -314,7 +471,7 @@ final class SpectralVocalSeparator: VocalIsolating {
                     rightMags.withUnsafeBufferPointer { rBuf in
                         guard let mix = mixBuf.baseAddress, let l = lBuf.baseAddress, let r = rBuf.baseAddress else { return }
                         for frame in 0..<count {
-                            let source = (start + frame) * stride
+                            let source = (start + frame) * bins
                             let offset = frame * frameSize
                             mix.advanced(by: offset).update(from: l.advanced(by: source), count: bins)
                             mix.advanced(by: offset + bins).update(from: r.advanced(by: source), count: bins)
@@ -329,11 +486,18 @@ final class SpectralVocalSeparator: VocalIsolating {
             guard prediction.count == mixture.count, prediction.allSatisfy(\.isFinite) else {
                 throw VocalSeparationError.invalidOutput
             }
-            for frame in 0..<(previousTail.count / frameSize) {
-                let weight = Float(frame + 1) / Float(overlap + 1)
-                let offset = frame * frameSize
-                for bin in offset..<(offset + frameSize) {
-                    prediction[bin] = previousTail[bin] * (1 - weight) + prediction[bin] * weight
+            if !previousTail.isEmpty {
+                let tailFrames = previousTail.count / frameSize
+                let nBins = vDSP_Length(frameSize)
+                prediction.withUnsafeMutableBufferPointer { predBuf in
+                    previousTail.withUnsafeBufferPointer { tailBuf in
+                        guard let p = predBuf.baseAddress, let t = tailBuf.baseAddress else { return }
+                        for frame in 0..<tailFrames {
+                            var weight = Float(frame + 1) / Float(overlap + 1)
+                            let offset = frame * frameSize
+                            vDSP_vintb(t.advanced(by: offset), 1, p.advanced(by: offset), 1, &weight, p.advanced(by: offset), 1, nBins)
+                        }
+                    }
                 }
             }
             // Leave the tail unmasked until the following window can read the mixture and blend its prediction.
@@ -341,17 +505,12 @@ final class SpectralVocalSeparator: VocalIsolating {
             previousTail = Array(prediction[(ready * frameSize)..<(count * frameSize)])
             for frame in 0..<ready {
                 let offset = frame * frameSize
-                leftSpectrum.applyMask(prediction[offset..<(offset + bins)], magnitudes: leftMags, frame: start + frame)
-                rightSpectrum.applyMask(prediction[(offset + bins)..<(offset + frameSize)], magnitudes: rightMags, frame: start + frame)
+                let magOffset = (start + frame) * bins
+                leftSpectrum.applyMask(prediction[offset..<(offset + bins)], magnitudes: leftMags, frame: start + frame, magOffset: magOffset)
+                rightSpectrum.applyMask(prediction[(offset + bins)..<(offset + frameSize)], magnitudes: rightMags, frame: start + frame, magOffset: magOffset)
             }
         }
-        try Task.checkCancellation()
-        let leftStem = stft.istft(real: leftSpectrum.real, imag: leftSpectrum.imag, outputLength: left.count)
-        let rightStem = stft.istft(real: rightSpectrum.real, imag: rightSpectrum.imag, outputLength: right.count)
-        // The envelope and pitch contour still measure the stem at the original capture level.
-        guard gain != 1 else { return (leftStem, rightStem) }
-        let inverseGain = 1 / gain
-        return (vDSP.multiply(inverseGain, leftStem), vDSP.multiply(inverseGain, rightStem))
+        return (leftSpectrum, rightSpectrum, gain == 1 ? 1 : (1 / gain))
     }
 }
 
@@ -403,6 +562,19 @@ final class CoreMLVocalMaskModel: VocalMaskPredicting, @unchecked Sendable {
                     return Array(buffer.prefix(input.count))
                 }
                 var values = [Float](repeating: 0, count: input.count)
+                if binStride == 1, let srcBase = buffer.baseAddress {
+                    values.withUnsafeMutableBufferPointer { dstBuf in
+                        guard let dstBase = dstBuf.baseAddress else { return }
+                        for frame in 0..<windowFrameCount {
+                            for channel in 0..<2 {
+                                let start = frame * frameStride + channel * channelStride
+                                let offset = (frame * 2 + channel) * nbBins
+                                dstBase.advanced(by: offset).update(from: srcBase.advanced(by: start), count: nbBins)
+                            }
+                        }
+                    }
+                    return values
+                }
                 for frame in 0..<windowFrameCount {
                     for channel in 0..<2 {
                         let start = frame * frameStride + channel * channelStride

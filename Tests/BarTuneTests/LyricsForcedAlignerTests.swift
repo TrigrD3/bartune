@@ -1243,7 +1243,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertFalse(aligner.hasHeldAudio)
 
         XCTAssertTrue(try aligner.finishRun().isEmpty)
-        XCTAssertEqual(model.windows.count, 2, "a finished run is not scored again")
+        XCTAssertEqual(model.windows.count, 1, "held-back frames are reused without re-scoring")
     }
 
     func testFinishRunScoresAWindowWhoseFinalPredictionFailed() async throws {
@@ -1272,7 +1272,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
         // Run 1 frame f is track 0.24 (f - 50): line 0 is heard 1.12 s late, so line 1 may start after 12 s.
         // Run 2 frame f is track 12.1 + 0.24 (f - 50): line 1 is heard at 12.58 s.
-        model.peaksForCall = [[63: 14, 64: 4], [:], [52: 14, 53: 4]]
+        model.peaksForCall = [[63: 14, 64: 4], [52: 14, 53: 4]]
         let aligner = LyricsForcedAligner(lines: lines, model: model, lineWindow: 3.0, holdBack: 2.0)
 
         _ = try await aligner.transcribe(chunk(start: 0))
