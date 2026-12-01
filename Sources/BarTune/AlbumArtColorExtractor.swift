@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 
 struct ExtractedAlbumColors: Sendable {
     let accentR: Double
@@ -58,12 +59,18 @@ actor AlbumArtColorExtractor {
     }
 
     private static func analyzeImageData(_ data: Data) -> ExtractedAlbumColors? {
-        guard let image = NSImage(data: data),
-              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        let size = 24
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return nil
         }
-
-        let size = 24
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceThumbnailMaxPixelSize: size,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+            return nil
+        }
         let bytesPerPixel = 4
         let bytesPerRow = size * bytesPerPixel
         var pixels = [UInt8](repeating: 0, count: size * size * bytesPerPixel)

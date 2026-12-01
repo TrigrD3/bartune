@@ -149,6 +149,9 @@ enum LRCParser {
     }
 
     private static func parseEnhancedWords(_ body: String, lineStart: Double) -> (String, [WordTimestamp]) {
+        guard body.contains("<") else {
+            return (body, [])
+        }
         let nsBody = body as NSString
         let fullRange = NSRange(location: 0, length: nsBody.length)
         let matches = wordTagRegex.matches(in: body, range: fullRange)

@@ -34,11 +34,12 @@ enum LyricsMatcher {
     }
 
     static func normalize(_ text: String) -> String {
-        text.lowercased()
-            .unicodeScalars
-            .filter { CharacterSet.alphanumerics.contains($0) }
-            .map(String.init)
-            .joined()
+        var scalars = String.UnicodeScalarView()
+        scalars.reserveCapacity(text.unicodeScalars.count)
+        for scalar in text.lowercased().unicodeScalars where CharacterSet.alphanumerics.contains(scalar) {
+            scalars.append(scalar)
+        }
+        return String(scalars)
     }
 
     static func artistMatches(candidateArtists: [String], expectedArtist: String) -> Bool {
@@ -69,8 +70,9 @@ enum LyricsMatcher {
         let expRange = NSRange(location: 0, length: (expectedTitle as NSString).length)
         for entry in unwantedASCIIKeywordRegexes {
             let inCand = entry.regex.firstMatch(in: candidateTitle, range: candRange) != nil
+            guard inCand else { continue }
             let inExp = entry.regex.firstMatch(in: expectedTitle, range: expRange) != nil
-            if inCand && !inExp {
+            if !inExp {
                 return true
             }
         }
@@ -107,10 +109,12 @@ enum LyricsMatcher {
         return stripped
     }
 
+    private static let alternateBracketRegex = try? NSRegularExpression(pattern: #"[\(\[\（\【]([^\)\]\）\】]+)[\)\]\）\】]"#)
+
     private static func alternateTitleSegments(_ title: String) -> [String] {
         var segments: [String] = []
 
-        if let regex = try? NSRegularExpression(pattern: #"[\(\[\（\【]([^\)\]\）\】]+)[\)\]\）\】]"#) {
+        if let regex = alternateBracketRegex {
             let nsTitle = title as NSString
             let range = NSRange(location: 0, length: nsTitle.length)
             for match in regex.matches(in: title, range: range) where match.numberOfRanges > 1 {
@@ -213,9 +217,16 @@ enum LyricsMatcher {
         _ records: [LyricsFetcher.LRCLibRecord],
         for track: TrackInfo
     ) -> LyricsFetcher.LRCLibRecord? {
+        selectBestLRCLibRecordWithLines(records, for: track)?.record
+    }
+
+    static func selectBestLRCLibRecordWithLines(
+        _ records: [LyricsFetcher.LRCLibRecord],
+        for track: TrackInfo
+    ) -> (record: LyricsFetcher.LRCLibRecord, lines: [LyricLine])? {
         let hasValidDuration = hasValidDuration(track.duration)
         return records
-            .compactMap { record -> (record: LyricsFetcher.LRCLibRecord, isAnnotated: Bool)? in
+            .compactMap { record -> (record: LyricsFetcher.LRCLibRecord, lines: [LyricLine], isAnnotated: Bool)? in
                 guard let synced = record.syncedLyrics, !synced.isEmpty else { return nil }
                 if let trackName = record.trackName {
                     guard !isUnwantedVariant(candidateTitle: trackName, expectedTitle: track.title),
@@ -235,7 +246,7 @@ enum LyricsMatcher {
                 guard parsed.contains(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
                     return nil
                 }
-                return (record, AnnotatedLyrics.isAnnotated(parsed))
+                return (record, parsed, AnnotatedLyrics.isAnnotated(parsed))
             }
             .min { lhs, rhs in
                 // Prefer plain lyrics over annotated fan uploads, then the closest duration.
@@ -244,8 +255,8 @@ enum LyricsMatcher {
                 let d1 = abs((lhs.record.duration ?? track.duration) - track.duration)
                 let d2 = abs((rhs.record.duration ?? track.duration) - track.duration)
                 return d1 < d2
-            }?
-            .record
+            }
+            .map { (record: $0.record, lines: $0.lines) }
     }
 }
 
@@ -268,19 +279,22 @@ enum AnnotatedLyrics {
         return segments.dropFirst().contains { !JapaneseRomanizer.containsJapaneseOrCJK($0) }
     }
 
+    private static let furiganaRegex = try? NSRegularExpression(
+        pattern: "([\\p{Han}々〆ヶ?？])[(（][\\p{Hiragana}\\p{Katakana}ー]+[)）]"
+    )
+
     /// Keeps each line's first segment and drops kana readings in brackets after kanji (`頭(あたま)` → `頭`).
     static func clean(_ lines: [LyricLine]) -> [LyricLine] {
         lines.map { line in
             let lyric = isAnnotated(line.text)
                 ? line.text.components(separatedBy: separator)[0]
                 : line.text
-            let text = lyric
-                .replacingOccurrences(
-                    of: "([\\p{Han}々〆ヶ?？])[(（][\\p{Hiragana}\\p{Katakana}ー]+[)）]",
-                    with: "$1",
-                    options: .regularExpression
-                )
-                .trimmingCharacters(in: .whitespaces)
+            var text = lyric
+            if let regex = furiganaRegex {
+                let range = NSRange(location: 0, length: (text as NSString).length)
+                text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
+            }
+            text = text.trimmingCharacters(in: .whitespaces)
             guard text != line.text else { return line }
             return LyricLine(id: line.id, timestamp: line.timestamp, duration: line.duration, text: text)
         }

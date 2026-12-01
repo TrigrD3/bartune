@@ -66,6 +66,7 @@ actor LyricsTranslator {
     private let diskCache: LyricsDiskCache
     private let dataLoader: DataLoader
     private var memoryCache: LRUMemoryCache<[LyricLine]>
+    private var inFlight: [String: Task<[LyricLine], Never>] = [:]
 
     init(
         diskCache: LyricsDiskCache = .default,
@@ -120,36 +121,93 @@ actor LyricsTranslator {
         if let mem = memoryCache[cacheKey] {
             return mem
         }
+        if let existing = inFlight[cacheKey] {
+            return await existing.value
+        }
+
+        let task = Task { [weak self] () -> [LyricLine] in
+            guard let self else { return lines }
+            return await self.performTranslate(lines: lines, cacheKey: cacheKey, targetLanguage: targetLanguage)
+        }
+        inFlight[cacheKey] = task
+        defer { inFlight.removeValue(forKey: cacheKey) }
+        return await task.value
+    }
+
+    private func performTranslate(
+        lines: [LyricLine],
+        cacheKey: String,
+        targetLanguage: TranslationLanguage
+    ) async -> [LyricLine] {
+        if let mem = memoryCache[cacheKey] {
+            return mem
+        }
         if let disk = diskCache.load(trackId: cacheKey) {
             memoryCache[cacheKey] = disk
             return disk
         }
 
-        // Batch lines in chunks of 25 to stay well within URL query limits.
+        // Batch lines in chunks of 25 to stay well within URL query limits, with bounded concurrency.
+        let chunkSize = 25
+        let chunks: [(index: Int, lines: [LyricLine])] = stride(from: 0, to: lines.count, by: chunkSize)
+            .enumerated()
+            .map { index, start in
+                let end = min(start + chunkSize, lines.count)
+                return (index: index, lines: Array(lines[start..<end]))
+            }
+        var translatedByChunk = [[LyricLine]?](repeating: nil, count: chunks.count)
+        var allBatchesSucceeded = true
+        let maxConcurrency = 4
+
+        await withTaskGroup(of: (Int, [LyricLine]?).self) { group in
+            var nextChunk = 0
+            func enqueue(_ item: (index: Int, lines: [LyricLine])) {
+                let chunkTexts = item.lines.map { line -> String in
+                    let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? "♪" : trimmed.replacingOccurrences(of: "\n", with: " ")
+                }
+                group.addTask {
+                    guard !Task.isCancelled,
+                          let translatedChunk = await self.translateBatch(chunkTexts, to: targetLanguage),
+                          translatedChunk.count == item.lines.count
+                    else { return (item.index, nil) }
+                    return (item.index, LyricsTranslationParser.applyTranslatedLines(translatedChunk, to: item.lines))
+                }
+            }
+
+            while nextChunk < min(maxConcurrency, chunks.count) {
+                enqueue(chunks[nextChunk])
+                nextChunk += 1
+            }
+
+            for await (idx, translated) in group {
+                translatedByChunk[idx] = translated
+                if translated == nil {
+                    allBatchesSucceeded = false
+                }
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+                if nextChunk < chunks.count {
+                    enqueue(chunks[nextChunk])
+                    nextChunk += 1
+                }
+            }
+        }
+
+        if Task.isCancelled {
+            return lines
+        }
+
         var resultLines: [LyricLine] = []
         resultLines.reserveCapacity(lines.count)
-        var allBatchesSucceeded = true
-        let chunkSize = 25
-
-        for start in stride(from: 0, to: lines.count, by: chunkSize) {
-            if Task.isCancelled {
-                return lines
-            }
-            let end = min(start + chunkSize, lines.count)
-            let chunk = Array(lines[start..<end])
-            let chunkTexts = chunk.map { line -> String in
-                let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? "♪" : trimmed.replacingOccurrences(of: "\n", with: " ")
-            }
-
-            if let translatedChunk = await translateBatch(chunkTexts, to: targetLanguage),
-               translatedChunk.count == chunk.count {
-                resultLines.append(
-                    contentsOf: LyricsTranslationParser.applyTranslatedLines(translatedChunk, to: chunk)
-                )
+        for (idx, chunk) in chunks.enumerated() {
+            if let translated = translatedByChunk[idx] {
+                resultLines.append(contentsOf: translated)
             } else {
                 allBatchesSucceeded = false
-                resultLines.append(contentsOf: chunk)
+                resultLines.append(contentsOf: chunk.lines)
             }
         }
 

@@ -237,14 +237,15 @@ enum BrowserMediaParser {
         return bySecond.values.sorted { $0.start < $1.start }
     }
 
+    private static let chapterTrackNumberRegex = try? NSRegularExpression(pattern: #"^\d{1,3}\s*[\.\)\-]\s+"#)
+
     static func cleanChapterTitle(_ raw: String) -> String {
         var title = cleanTitle(raw)
         // Strip leading track numbers like "01. ", "1) ", "01 - "
-        title = title.replacingOccurrences(
-            of: #"^\d{1,3}\s*[\.\)\-]\s+"#,
-            with: "",
-            options: .regularExpression
-        )
+        if let regex = chapterTrackNumberRegex {
+            let range = NSRange(location: 0, length: (title as NSString).length)
+            title = regex.stringByReplacingMatches(in: title, range: range, withTemplate: "")
+        }
         return title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -254,7 +255,8 @@ enum BrowserMediaParser {
         currentTime: Double
     ) -> (chapter: YouTubeChapter, duration: Double, position: Double)? {
         guard chapters.count >= 2, videoDuration >= minChapterVideoDuration else { return nil }
-        let sorted = chapters.sorted { $0.start < $1.start }
+        let isSorted = zip(chapters, chapters.dropFirst()).allSatisfy { $0.start <= $1.start }
+        let sorted = isSorted ? chapters : chapters.sorted { $0.start < $1.start }
         var activeIndex: Int?
         for (idx, chapter) in sorted.enumerated() where chapter.start <= currentTime {
             activeIndex = idx
@@ -479,6 +481,7 @@ final class BrowserMediaMonitor: @unchecked Sendable {
     // Compiled AppleScripts cached per browser/tab (accessed serially on SpotifyMonitor's scriptQueue).
     private var compiledListScripts: [String: NSAppleScript] = [:]
     private var compiledProbeScripts: [ProbeScriptKey: NSAppleScript] = [:]
+    private var compiledProbeOrder: [ProbeScriptKey] = []
     private(set) var lastActiveTab: ActiveBrowserTarget?
 
     private let listTabsHandler: ((BrowserTarget) -> [BrowserTabDescriptor])?
@@ -493,18 +496,22 @@ final class BrowserMediaMonitor: @unchecked Sendable {
     }
 
     func poll(runningBundleIds: Set<String>, includeYouTubeVideos: Bool = false) -> PlaybackSnapshot? {
+        var skippedTab: (bundleId: String, tab: BrowserTabDescriptor)?
         if let active = lastActiveTab,
            runningBundleIds.contains(active.browser.bundleId),
-           BrowserMediaParser.isSupportedMusicURL(active.expectedURL, includeYouTubeVideos: includeYouTubeVideos),
-           let snapshot = probeAndRecord(
-               tab: active.tab,
-               in: active.browser,
-               includeYouTubeVideos: includeYouTubeVideos
-           ) {
-            return snapshot
+           BrowserMediaParser.isSupportedMusicURL(active.expectedURL, includeYouTubeVideos: includeYouTubeVideos) {
+            if let snapshot = probeAndRecord(
+                tab: active.tab,
+                in: active.browser,
+                includeYouTubeVideos: includeYouTubeVideos
+            ) {
+                return snapshot
+            }
+            skippedTab = (active.browser.bundleId, active.tab)
         }
         for browser in Self.browsers where runningBundleIds.contains(browser.bundleId) {
-            if let snapshot = pollBrowser(browser, includeYouTubeVideos: includeYouTubeVideos) {
+            let skip = (skippedTab?.bundleId == browser.bundleId) ? skippedTab?.tab : nil
+            if let snapshot = pollBrowser(browser, includeYouTubeVideos: includeYouTubeVideos, skipping: skip) {
                 return snapshot
             }
         }
@@ -516,9 +523,18 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         return nil
     }
 
-    func pollBrowser(_ browser: BrowserTarget, includeYouTubeVideos: Bool = false) -> PlaybackSnapshot? {
+    func pollBrowser(
+        _ browser: BrowserTarget,
+        includeYouTubeVideos: Bool = false,
+        skipping skippedTab: BrowserTabDescriptor? = nil
+    ) -> PlaybackSnapshot? {
         let tabs = listTabs(for: browser)
         for tab in tabs where BrowserMediaParser.isSupportedMusicURL(tab.url, includeYouTubeVideos: includeYouTubeVideos) {
+            if let skippedTab,
+               tab.windowIndex == skippedTab.windowIndex,
+               tab.tabIndex == skippedTab.tabIndex {
+                continue
+            }
             if let snapshot = probeAndRecord(tab: tab, in: browser, includeYouTubeVideos: includeYouTubeVideos) {
                 return snapshot
             }
@@ -565,20 +581,33 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         """
         tell application "\(browser.appName)"
             set outLines to {}
-            set wCount to count of windows
-            repeat with wi from 1 to wCount
-                try
-                    set tCount to count of tabs of window wi
-                    repeat with ti from 1 to tCount
-                        try
-                            set u to URL of tab ti of window wi
-                            if u is not missing value and u is not "" then
-                                set end of outLines to (wi as string) & (character id 31) & (ti as string) & (character id 31) & u
-                            end if
-                        end try
+            try
+                set allURLs to URL of every tab of every window
+                repeat with wi from 1 to count of allURLs
+                    set winURLs to item wi of allURLs
+                    repeat with ti from 1 to count of winURLs
+                        set u to item ti of winURLs
+                        if u is not missing value and u is not "" then
+                            set end of outLines to (wi as string) & (character id 31) & (ti as string) & (character id 31) & u
+                        end if
                     end repeat
-                end try
-            end repeat
+                end repeat
+            on error
+                set wCount to count of windows
+                repeat with wi from 1 to wCount
+                    try
+                        set tCount to count of tabs of window wi
+                        repeat with ti from 1 to tCount
+                            try
+                                set u to URL of tab ti of window wi
+                                if u is not missing value and u is not "" then
+                                    set end of outLines to (wi as string) & (character id 31) & (ti as string) & (character id 31) & u
+                                end if
+                            end try
+                        end repeat
+                    end try
+                end repeat
+            end try
             set AppleScript's text item delimiters to (character id 30)
             set res to outLines as string
             set AppleScript's text item delimiters to ""
@@ -888,14 +917,20 @@ final class BrowserMediaMonitor: @unchecked Sendable {
             includeYouTubeVideos: includeYouTubeVideos
         )
         if let cached = compiledProbeScripts[key] {
+            if let idx = compiledProbeOrder.firstIndex(of: key) {
+                compiledProbeOrder.remove(at: idx)
+                compiledProbeOrder.append(key)
+            }
             return cached
         }
         let source = Self.probeScriptSource(for: browser, tab: tab, includeYouTubeVideos: includeYouTubeVideos)
         guard let compiled = NSAppleScript(source: source) else { return nil }
-        if compiledProbeScripts.count >= 32 {
-            compiledProbeScripts.removeAll()
+        if compiledProbeScripts.count >= 32, let oldest = compiledProbeOrder.first {
+            compiledProbeOrder.removeFirst()
+            compiledProbeScripts.removeValue(forKey: oldest)
         }
         compiledProbeScripts[key] = compiled
+        compiledProbeOrder.append(key)
         return compiled
     }
 
