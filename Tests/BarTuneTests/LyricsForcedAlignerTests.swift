@@ -2320,6 +2320,42 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(words.last?.startTime ?? 0, 18.8, accuracy: 0.02)
     }
 
+    func testAlignerThrowsInsteadOfCrashingOnEmptyOrNonFiniteLogProbs() async {
+        final class BrokenModel: CTCAcousticModel, @unchecked Sendable {
+            let windowSampleCount = 16000
+            let frameCount = 50
+            let vocabSize = 31
+            var output: [Float]
+
+            init(output: [Float]) {
+                self.output = output
+            }
+
+            func logProbabilities(window: [Float]) -> [Float] {
+                output
+            }
+        }
+
+        let lines = [LyricLine(id: 0, timestamp: 1.0, text: "hello world")]
+        let emptyModel = BrokenModel(output: [])
+        let emptyAligner = LyricsForcedAligner(lines: lines, model: emptyModel)
+        do {
+            _ = try await emptyAligner.transcribe(chunk(start: 0, isFinal: true))
+            XCTFail("Expected empty logProbs to throw")
+        } catch {
+            // Expected
+        }
+
+        let nanModel = BrokenModel(output: [Float](repeating: .nan, count: 50 * 31))
+        let nanAligner = LyricsForcedAligner(lines: lines, model: nanModel)
+        do {
+            _ = try await nanAligner.transcribe(chunk(start: 0, isFinal: true))
+            XCTFail("Expected non-finite logProbs to throw")
+        } catch {
+            // Expected
+        }
+    }
+
     private func chunk(start: Double, isFinal: Bool = false, startsNewSpan: Bool = false) -> AudioSyncManager.AudioChunkRequest {
         AudioSyncManager.AudioChunkRequest(
             samples: (0..<(12 * 16000)).map { Float($0 % 7 + 1) / 8 },

@@ -331,6 +331,24 @@ final class VocalSeparatorTests: XCTestCase {
         XCTAssertIdentical(cache.load(compiledURL: other, modificationDate: later) { _ in replacement }, replacement)
     }
 
+    func testApplyMaskWithPrecomputedMagnitudesMatchesScalarMagnitude() {
+        let stft = SpectralSTFT()
+        let samples = (0..<4096).map { sinf(Float($0) * 0.05) * 0.5 }
+        var expected = stft.stft(samples: samples)
+        var actual = expected
+        let mags = expected.magnitudes
+        let bins = SpectralSTFT.spectrumBins
+        let mask = [Float](repeating: 0.25, count: bins)
+
+        expected.applyMask(mask[...], frame: 0)
+        actual.applyMask(mask[...], magnitudes: mags, frame: 0)
+
+        for i in 0..<bins {
+            XCTAssertEqual(actual.real[i], expected.real[i], accuracy: 1e-6)
+            XCTAssertEqual(actual.imag[i], expected.imag[i], accuracy: 1e-6)
+        }
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("bartune-vocal-separator-\(UUID().uuidString)", isDirectory: true)

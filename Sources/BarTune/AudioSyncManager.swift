@@ -1332,8 +1332,13 @@ final class AudioSyncManager {
             }
         }
         let targetBundles = Self.targetBundleIdentifiers(for: trackId, sourceBundleId: activeSourceBundleId)
-        // ScreenCaptureKit supports 48 kHz, but the separator's native 44.1 kHz needs resampling.
-        let sampleRate = sessionUsesVocalIsolation ? 48000 : 16000
+        let usesProcessTap: Bool = if #available(macOS 14.2, *) {
+            capture is ProcessTapAudioCapture
+        } else {
+            false
+        }
+        // Process Taps support 44.1 kHz directly (Open-Unmix's native rate); ScreenCaptureKit uses 48 kHz.
+        let sampleRate = sessionUsesVocalIsolation ? (usesProcessTap ? 44100 : 48000) : 16000
         Task { [weak self] in
             guard let self,
                   self.syncGeneration == generation,
