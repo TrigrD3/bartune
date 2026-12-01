@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var lyricTimingEditorController: LyricTimingEditorWindowController?
     private var lastLoadedTrack: TrackInfo?
     private var lastFetchedLines: [LyricLine] = []
+    private var customLyricsGeneration: Int = 0
 
     private var statusItem: NSStatusItem?
     private var trackMenuItem: NSMenuItem?
@@ -466,10 +467,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func loadLyrics(for track: TrackInfo) async {
         // Apply Custom lyrics immediately when selected, without waiting for network fetch.
-        let store = customLyricsStore
-        let initialCustomLines = await Task.detached(priority: .userInitiated) {
-            store.load(trackId: track.id)?.lines
-        }.value
+        // Capture generation so a save during the load can be detected.
+        let initialCustomLines: [LyricLine]? = await {
+            let savedGeneration = customLyricsGeneration
+            let store = customLyricsStore // captured by value, Sendable
+            let lines = await Task.detached(priority: .userInitiated) { [trackId = track.id, store] in
+                store.load(trackId: trackId)?.lines
+            }.value
+            guard customLyricsGeneration == savedGeneration else { return nil }
+            return lines
+        }()
         guard !Task.isCancelled, lastFetchedTrackId == track.id else { return }
 
         if state.lyricSourceChoice(for: track.id) == .custom,
@@ -507,11 +514,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 continue
             }
             lastFetchedLines = lyrics
-            let resolvedTrack = lastLoadedTrack ?? track
-            let latestCustomLines = await Task.detached(priority: .userInitiated) {
-                store.load(trackId: track.id)?.lines
-            }.value
+            let savedGeneration = customLyricsGeneration
+            let store = customLyricsStore // captured by value, Sendable
+            let latestCustomLines: [LyricLine]? = await {
+                let lines = await Task.detached(priority: .userInitiated) { [trackId = track.id, store] in
+                    store.load(trackId: trackId)?.lines
+                }.value
+                guard customLyricsGeneration == savedGeneration else { return nil }
+                return lines
+            }()
             guard !Task.isCancelled, lastFetchedTrackId == track.id else { return }
+            let resolvedTrack = lastLoadedTrack ?? track
             apply(resolvedAction(for: resolvedTrack, fetchedLines: lyrics, customLines: latestCustomLines), for: resolvedTrack)
             return
         }
@@ -604,6 +617,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             explicitEndLineIndices: explicitEndLineIndices
         )
         try customLyricsStore.save(record)
+        customLyricsGeneration += 1
         state.setLyricSourceChoice(.custom, for: track.id)
         guard let loadedTrack = lastLoadedTrack, loadedTrack.id == track.id else { return }
         apply(.useCustom(lines), for: loadedTrack)
@@ -612,6 +626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @discardableResult
     func deleteCustomLyrics(for track: TrackInfo) throws -> [LyricLine] {
         try customLyricsStore.remove(trackId: track.id)
+        customLyricsGeneration += 1
         if state.lyricSourceChoice(for: track.id) == .custom {
             state.setLyricSourceChoice(nil, for: track.id)
         }
