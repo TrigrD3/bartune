@@ -620,4 +620,25 @@ final class LyricsStateTests: XCTestCase {
         let text = try romanizedText(of: line) { $0.romanizeChinese = true }
         XCTAssertEqual(text.split(separator: " ").count, 3, text)
     }
+
+    func testTrackOffsetsEvictionNeverRemovesJustSavedTrack() throws {
+        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
+        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { ud.removePersistentDomain(forName: suiteName) }
+
+        var initialOffsets: [String: Double] = [:]
+        for i in 0..<500 {
+            initialOffsets["track:\(i)"] = 0.25
+        }
+        ud.set(initialOffsets, forKey: "bartune.trackOffsets")
+
+        let state = LyricsState(userDefaults: ud)
+        let newTrack = TrackInfo(id: "track:newest", title: "Newest", artist: "Artist", album: "", duration: 180, artworkURL: nil)
+        state.setTrack(newTrack, lyrics: [])
+        state.offsetSeconds = 0.5
+
+        let persisted = ud.dictionary(forKey: "bartune.trackOffsets") as? [String: Double]
+        XCTAssertEqual(persisted?["track:newest"], 0.5)
+        XCTAssertEqual(persisted?.count, 500)
+    }
 }

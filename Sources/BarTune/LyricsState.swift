@@ -504,7 +504,8 @@ final class LyricsState: ObservableObject {
                 trackOffsets.removeValue(forKey: trackId)
             } else {
                 trackOffsets[trackId] = offsetSeconds
-                if trackOffsets.count > Self.maxStoredOffsets, let victim = trackOffsets.keys.first {
+                if trackOffsets.count > Self.maxStoredOffsets,
+                   let victim = trackOffsets.keys.first(where: { $0 != trackId }) {
                     trackOffsets.removeValue(forKey: victim)
                 }
             }

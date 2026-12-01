@@ -254,7 +254,6 @@ enum AppReleaseURLValidator {
 
         return host == "objects.githubusercontent.com"
             || host == "release-assets.githubusercontent.com"
-            || host.hasSuffix(".githubusercontent.com")
     }
 
     static func isSafeFilename(_ name: String) -> Bool {
@@ -468,9 +467,34 @@ struct AppUpdateService: Sendable {
     private let fileDownloader: FileDownloader
     private let destinationDirectory: DestinationProvider
 
+    private final class TrustedDownloadDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        // swiftlint:disable unneeded_escaping
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            guard let url = request.url, AppReleaseURLValidator.isTrustedDownloadURL(url) else {
+                completionHandler(nil)
+                return
+            }
+            completionHandler(request)
+        }
+        // swiftlint:enable unneeded_escaping
+    }
+
+    private static let trustedDownloadDelegate = TrustedDownloadDelegate()
+    private static let trustedDownloadSession = URLSession(
+        configuration: .ephemeral,
+        delegate: trustedDownloadDelegate,
+        delegateQueue: nil
+    )
+
     init(
         dataLoader: @escaping DataLoader = { try await URLSession.shared.data(for: $0) },
-        fileDownloader: @escaping FileDownloader = { try await URLSession.shared.download(for: $0) },
+        fileDownloader: @escaping FileDownloader = { try await AppUpdateService.trustedDownloadSession.download(for: $0) },
         destinationDirectory: @escaping DestinationProvider = { AppUpdateService.defaultDownloadsDirectory() }
     ) {
         self.dataLoader = dataLoader
@@ -552,6 +576,10 @@ struct AppUpdateService: Sendable {
         }
 
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            if (300...399).contains(http.statusCode),
+               let location = http.value(forHTTPHeaderField: "Location") {
+                throw AppUpdateError.untrustedURL(location)
+            }
             throw AppUpdateError.httpError(http.statusCode)
         }
         if let finalResponseURL = response.url {
@@ -594,6 +622,10 @@ struct AppUpdateService: Sendable {
 
         let (data, response) = try await dataLoader(request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            if (300...399).contains(http.statusCode),
+               let location = http.value(forHTTPHeaderField: "Location") {
+                throw AppUpdateError.untrustedURL(location)
+            }
             throw AppUpdateError.httpError(http.statusCode)
         }
         if let finalResponseURL = response.url, !AppReleaseURLValidator.isTrustedDownloadURL(finalResponseURL) {

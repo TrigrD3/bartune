@@ -7,9 +7,10 @@ struct EqualizerIconView: View {
     let lowCPUMode: Bool
     let style: VisualizerStyle
     let width: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: lowCPUMode ? 0.30 : 0.10, paused: !isPlaying)) { timeline in
+        TimelineView(.animation(minimumInterval: lowCPUMode ? 0.30 : 0.10, paused: !isPlaying || reduceMotion)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let w = CGFloat(width)
             switch style {
@@ -478,6 +479,7 @@ private struct MarqueeTrackLabelView: View {
     let isPlaying: Bool
     let lowCPUMode: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var startDate: Date = .now
 
     private var measuredTextWidth: CGFloat {
@@ -488,10 +490,11 @@ private struct MarqueeTrackLabelView: View {
 
     var body: some View {
         let textWidth = measuredTextWidth
-        let needsScroll = textWidth > maxWidth + 1
-        let displayWidth = needsScroll ? maxWidth : textWidth
+        let needsScroll = textWidth > maxWidth + 1 && !reduceMotion
+        let displayWidth = textWidth > maxWidth + 1 ? maxWidth : textWidth
+        let interval = lowCPUMode ? (1.0 / 10.0) : (1.0 / 30.0)
 
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying || !needsScroll)) { timeline in
+        TimelineView(.animation(minimumInterval: interval, paused: !isPlaying || !needsScroll)) { timeline in
             let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
             let xOffset = MarqueeScrollCalculator.offset(
                 at: elapsed,

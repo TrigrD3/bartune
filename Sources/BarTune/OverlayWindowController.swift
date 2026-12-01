@@ -10,7 +10,9 @@ final class OverlayWindowController {
     private var cancellables = Set<AnyCancellable>()
 
     private var mouseMoveMonitor: Any?
+    private var localMouseMoveMonitor: Any?
     private var mouseDownMonitor: Any?
+    private var localMouseDownMonitor: Any?
     private var keyDownMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var hoverCheckTimer: Timer?
@@ -31,8 +33,12 @@ final class OverlayWindowController {
     }
 
     deinit {
+        hoverCheckTimer?.invalidate()
+        unhoverWorkItem?.cancel()
         if let m = mouseMoveMonitor { NSEvent.removeMonitor(m) }
+        if let m = localMouseMoveMonitor { NSEvent.removeMonitor(m) }
         if let m = mouseDownMonitor { NSEvent.removeMonitor(m) }
+        if let m = localMouseDownMonitor { NSEvent.removeMonitor(m) }
         if let m = keyDownMonitor { NSEvent.removeMonitor(m) }
         if let observer = screenObserver { NotificationCenter.default.removeObserver(observer) }
     }
@@ -166,11 +172,19 @@ final class OverlayWindowController {
                 self?.evaluateMouseLocation()
             }
         }
+        localMouseMoveMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+            self?.evaluateMouseLocation()
+            return event
+        }
 
         mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in
                 self?.handleGlobalMouseDown()
             }
+        }
+        localMouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            self?.handleGlobalMouseDown()
+            return event
         }
 
         keyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in

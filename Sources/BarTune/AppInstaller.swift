@@ -8,6 +8,7 @@ enum AppInstallError: LocalizedError, Equatable {
     case mountFailed(String)
     case appNotFoundInImage
     case bundleIdentifierMismatch(expected: String, found: String?)
+    case codeSignatureInvalid(String)
     case replaceFailed(String)
 
     var errorDescription: String? {
@@ -24,6 +25,8 @@ enum AppInstallError: LocalizedError, Equatable {
             return "The downloaded disk image doesn't contain BarTune.app."
         case let .bundleIdentifierMismatch(expected, found):
             return "The app in the disk image is \(found ?? "unidentified"), not \(expected)."
+        case let .codeSignatureInvalid(detail):
+            return "The downloaded app failed code signature verification: \(detail)"
         case let .replaceFailed(detail):
             return "Couldn't replace BarTune: \(detail)"
         }
@@ -41,22 +44,29 @@ struct AppInstaller: Sendable {
     let installedAppURL: URL
     let bundleIdentifier: String
     let caskroomDirectories: [URL]
+    let verifyCodeSignature: Bool
     let runCommand: CommandRunner
 
     init(
         installedAppURL: URL,
         bundleIdentifier: String,
         caskroomDirectories: [URL] = AppInstaller.caskroomDirectories,
+        verifyCodeSignature: Bool = false,
         runCommand: @escaping CommandRunner = AppInstaller.run
     ) {
         self.installedAppURL = installedAppURL
         self.bundleIdentifier = bundleIdentifier
         self.caskroomDirectories = caskroomDirectories
+        self.verifyCodeSignature = verifyCodeSignature
         self.runCommand = runCommand
     }
 
     static func current() -> AppInstaller {
-        AppInstaller(installedAppURL: Bundle.main.bundleURL, bundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+        AppInstaller(
+            installedAppURL: Bundle.main.bundleURL,
+            bundleIdentifier: Bundle.main.bundleIdentifier ?? "",
+            verifyCodeSignature: true
+        )
     }
 
     /// Why this copy of BarTune can't replace itself, or nil when it can.
@@ -109,16 +119,22 @@ struct AppInstaller: Sendable {
         guard foundIdentifier == bundleIdentifier else {
             throw AppInstallError.bundleIdentifierMismatch(expected: bundleIdentifier, found: foundIdentifier)
         }
+        if verifyCodeSignature {
+            do {
+                try runCommand("/usr/bin/codesign", ["--verify", "--deep", "--strict", newAppURL.path])
+            } catch {
+                throw AppInstallError.codeSignatureInvalid(error.localizedDescription)
+            }
+        }
 
         try replaceInstalledApp(with: newAppURL)
     }
 
-    /// Copies next to the installed app first so the swap is two renames on one volume.
+    /// Copies next to the installed app first, then atomically swaps it into place.
     func replaceInstalledApp(with sourceAppURL: URL) throws {
         let fileManager = FileManager.default
         let folder = installedAppURL.deletingLastPathComponent()
         let stagedURL = folder.appendingPathComponent(".BarTune-update-\(UUID().uuidString).app", isDirectory: true)
-        let backupURL = folder.appendingPathComponent(".BarTune-previous-\(UUID().uuidString).app", isDirectory: true)
 
         do {
             try runCommand("/usr/bin/ditto", [sourceAppURL.path, stagedURL.path])
@@ -128,33 +144,40 @@ struct AppInstaller: Sendable {
         }
 
         do {
-            try fileManager.moveItem(at: installedAppURL, to: backupURL)
+            _ = try fileManager.replaceItemAt(installedAppURL, withItemAt: stagedURL)
         } catch {
             try? fileManager.removeItem(at: stagedURL)
             throw AppInstallError.replaceFailed(error.localizedDescription)
         }
-
-        do {
-            try fileManager.moveItem(at: stagedURL, to: installedAppURL)
-        } catch {
-            try? fileManager.moveItem(at: backupURL, to: installedAppURL)
-            try? fileManager.removeItem(at: stagedURL)
-            throw AppInstallError.replaceFailed(error.localizedDescription)
-        }
-
-        try? fileManager.removeItem(at: backupURL)
     }
 
     static func run(_ executable: String, _ arguments: [String]) throws {
+        try run(executable, arguments, timeoutSeconds: 60)
+    }
+
+    static func run(_ executable: String, _ arguments: [String], timeoutSeconds: TimeInterval) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         let errorPipe = Pipe()
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = errorPipe
+        let exitSemaphore = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            exitSemaphore.signal()
+        }
         try process.run()
+        if exitSemaphore.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+            process.terminate()
+            _ = exitSemaphore.wait(timeout: .now() + 2)
+            throw NSError(
+                domain: "BarTune.AppInstaller",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "\((executable as NSString).lastPathComponent) timed out after \(Int(timeoutSeconds))s"]
+            )
+        }
         let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             let message = String(data: errorData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -173,8 +196,12 @@ struct AppInstaller: Sendable {
     static func relaunch(appURL: URL) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         process.arguments = [
-            "-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$2\"",
+            "-c",
+            "i=0; while /bin/kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 100 ]; do /bin/sleep 0.2; i=$((i+1)); done; /usr/bin/open \"$2\"",
             "sh", String(ProcessInfo.processInfo.processIdentifier), appURL.path,
         ]
         try process.run()
