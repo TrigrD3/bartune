@@ -248,7 +248,7 @@ final class StereoAudioResampler {
                     chunkChannelData[ch].update(from: base.advanced(by: offset), count: chunkFrames)
                 }
             }
-            for ch in channelCount..<Int(inputFormat.channelCount) {
+            for ch in channelCount..<Int(self.inputFormat.channelCount) {
                 chunkChannelData[ch].initialize(repeating: 0, count: chunkFrames)
             }
             offset += chunkFrames
@@ -893,7 +893,7 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
         var bufferProcessor: BufferProcessor?
         var pipelineGeneration: UInt64 = 0
 
-        func teardownPipeline(backend: ProcessTapBackend, ioQueue: DispatchQueue? = nil) {
+        func teardownPipeline(backend: ProcessTapBackend, ioQueue: DispatchQueue) {
             pipelineGeneration &+= 1
             tapFormatListener = nil
             if let ioProcID {
@@ -902,11 +902,7 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
             }
             if let processor = bufferProcessor {
                 bufferProcessor = nil
-                if let ioQueue {
-                    ioQueue.async { processor.retire() }
-                } else {
-                    processor.retire()
-                }
+                ioQueue.async { processor.retire() }
             }
             if aggregateDeviceID != kAudioObjectUnknown {
                 backend.destroyAggregateDevice(deviceID: aggregateDeviceID)
@@ -919,7 +915,7 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
             tappedProcessIDs = []
         }
 
-        func teardownAll(backend: ProcessTapBackend, ioQueue: DispatchQueue? = nil) {
+        func teardownAll(backend: ProcessTapBackend, ioQueue: DispatchQueue) {
             processListListener = nil
             defaultOutputListener = nil
             teardownPipeline(backend: backend, ioQueue: ioQueue)
@@ -1094,7 +1090,7 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
         }
         guard matched != resources.tappedProcessIDs else { return }
         guard !matched.isEmpty else {
-            resources.teardownPipeline(backend: backend)
+            resources.teardownPipeline(backend: backend, ioQueue: ioQueue)
             return
         }
 
@@ -1130,7 +1126,7 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
                 return
             }
             guard !matched.isEmpty else {
-                self.resources.teardownPipeline(backend: self.backend)
+                self.resources.teardownPipeline(backend: self.backend, ioQueue: self.ioQueue)
                 return
             }
             do {

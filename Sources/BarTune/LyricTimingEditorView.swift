@@ -1582,7 +1582,6 @@ struct LyricTimingEditorView: View {
             } label: {
                 Label("Undo Stamp", systemImage: "arrow.uturn.backward")
             }
-            .keyboardShortcut("z", modifiers: .command)
             .disabled(!model.session.canUndoStamp)
 
             Toggle(isOn: $showTimeline) {

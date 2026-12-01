@@ -640,5 +640,7 @@ final class LyricsStateTests: XCTestCase {
         let persisted = ud.dictionary(forKey: "bartune.trackOffsets") as? [String: Double]
         XCTAssertEqual(persisted?["track:newest"], 0.5)
         XCTAssertEqual(persisted?.count, 500)
+        // Deterministic eviction check: if the just-saved track is first in key order, it must still be skipped.
+        XCTAssertEqual(LyricsState.evictionVictim(in: ["track:newest", "track:older"], excluding: "track:newest"), "track:older")
     }
 }

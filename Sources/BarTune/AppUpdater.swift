@@ -464,6 +464,7 @@ struct AppUpdateService: Sendable {
     static let releasesPageURLString = "https://github.com/TrigrD3/bartune/releases"
 
     private let dataLoader: DataLoader
+    private let checksumDataLoader: DataLoader
     private let fileDownloader: FileDownloader
     private let destinationDirectory: DestinationProvider
 
@@ -493,11 +494,12 @@ struct AppUpdateService: Sendable {
     )
 
     init(
-        dataLoader: @escaping DataLoader = { try await URLSession.shared.data(for: $0) },
+        dataLoader: DataLoader? = nil,
         fileDownloader: @escaping FileDownloader = { try await AppUpdateService.trustedDownloadSession.download(for: $0) },
         destinationDirectory: @escaping DestinationProvider = { AppUpdateService.defaultDownloadsDirectory() }
     ) {
-        self.dataLoader = dataLoader
+        self.dataLoader = dataLoader ?? { try await URLSession.shared.data(for: $0) }
+        self.checksumDataLoader = dataLoader ?? { try await AppUpdateService.trustedDownloadSession.data(for: $0) }
         self.fileDownloader = fileDownloader
         self.destinationDirectory = destinationDirectory
     }
@@ -518,7 +520,7 @@ struct AppUpdateService: Sendable {
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue("BarTune/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await dataLoader(request)
+        let (data, response) = try await checksumDataLoader(request)
         if let http = response as? HTTPURLResponse {
             if http.statusCode == 404 {
                 throw AppUpdateError.noReleaseFound
@@ -620,7 +622,7 @@ struct AppUpdateService: Sendable {
         var request = URLRequest(url: checksumAssetURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("BarTune/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await dataLoader(request)
+        let (data, response) = try await checksumDataLoader(request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             if (300...399).contains(http.statusCode),
                let location = http.value(forHTTPHeaderField: "Location") {
@@ -725,6 +727,7 @@ final class AppUpdaterModel: ObservableObject {
     private let relaunch: @MainActor (URL) throws -> Void
     private let defaults: UserDefaults
     private let isAppleSilicon: Bool
+    var confirmBeforeInstall: @MainActor () -> Bool = { true }
     private var operationID = 0
 
     #if arch(arm64)
@@ -877,6 +880,7 @@ final class AppUpdaterModel: ObservableObject {
     @discardableResult
     func installDownloadedUpdate() -> Task<Void, Never>? {
         guard case let .downloaded(release, fileURL) = state else { return nil }
+        guard confirmBeforeInstall() else { return nil }
 
         operationID += 1
         let id = operationID

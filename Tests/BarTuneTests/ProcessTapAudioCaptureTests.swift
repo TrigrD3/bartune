@@ -1300,16 +1300,24 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         XCTAssertTrue(mid.allSatisfy(\.isFinite))
         XCTAssertTrue(side.allSatisfy(\.isFinite))
 
+        var activeCount = 0
+        let activeProcessor = ProcessTapAudioCapture.BufferProcessor(resampler: resampler) { _ in
+            activeCount += 1
+        }
+        let batchAudio = ProcessTapAudioBuffer(
+            channels: [[Float](repeating: 0.2, count: 12000), [Float](repeating: 0.2, count: 12000)],
+            hostTimeNanos: nil,
+            startsNewSpan: true
+        )
+        activeProcessor.receive(batchAudio)
+        XCTAssertGreaterThan(activeCount, 0, "An unretired processor must deliver a batch over 0.2 s")
+
         var deliveredCount = 0
         let processor = ProcessTapAudioCapture.BufferProcessor(resampler: resampler) { _ in
             deliveredCount += 1
         }
         processor.retire()
-        processor.receive(ProcessTapAudioBuffer(
-            channels: [[Float](repeating: 0.2, count: 4800), [Float](repeating: 0.2, count: 4800)],
-            hostTimeNanos: nil,
-            startsNewSpan: true
-        ))
+        processor.receive(batchAudio)
         XCTAssertEqual(deliveredCount, 0)
     }
 }

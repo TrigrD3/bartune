@@ -497,6 +497,10 @@ final class LyricsState: ObservableObject {
     }
     @Published var isEnabled: Bool = true
     @Published var hasLyrics: Bool = false
+    static func evictionVictim(in keys: some Sequence<String>, excluding trackId: String) -> String? {
+        keys.first { $0 != trackId }
+    }
+
     @Published var offsetSeconds: Double = 0.0 {
         didSet {
             guard !isRestoringOffset, let trackId = currentTrackId else { return }
@@ -505,7 +509,7 @@ final class LyricsState: ObservableObject {
             } else {
                 trackOffsets[trackId] = offsetSeconds
                 if trackOffsets.count > Self.maxStoredOffsets,
-                   let victim = trackOffsets.keys.first(where: { $0 != trackId }) {
+                   let victim = Self.evictionVictim(in: trackOffsets.keys, excluding: trackId) {
                     trackOffsets.removeValue(forKey: victim)
                 }
             }

@@ -496,11 +496,13 @@ private struct MarqueeTrackLabelView: View {
 
         TimelineView(.animation(minimumInterval: interval, paused: !isPlaying || !needsScroll)) { timeline in
             let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
-            let xOffset = MarqueeScrollCalculator.offset(
-                at: elapsed,
-                textWidth: textWidth,
-                containerWidth: maxWidth
-            )
+            let xOffset: CGFloat = needsScroll
+                ? MarqueeScrollCalculator.offset(
+                    at: elapsed,
+                    textWidth: textWidth,
+                    containerWidth: maxWidth
+                )
+                : 0
 
             HStack(spacing: MarqueeScrollCalculator.gap) {
                 labelText
