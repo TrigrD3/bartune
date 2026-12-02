@@ -903,100 +903,116 @@ final class LyricsCacheTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testCustomLyricsGenerationPreventsStaleRead() async throws {
-        // Regression test: when saveCustomLyrics or deleteCustomLyrics is called
-        // from a background task while a fetch is running, the generation counter
-        // ensures the detached custom-lyrics read sees the current file.
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    /// Holds the first custom-lyrics read open until the test releases it, and counts reads.
+    private final class HeldCustomRead: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        private let gate: AsyncStream<Void>
+        private let opener: AsyncStream<Void>.Continuation
 
-        let state = LyricsState(userDefaults: defaults)
-        let customDir = tempDir.appendingPathComponent("gen-custom", isDirectory: true)
-        let customStore = CustomLyricsStore(directory: customDir)
-        let lyricsCache = LyricsDiskCache(directory: tempDir.appendingPathComponent("gen-cache", isDirectory: true), maxEntries: 10)
+        init() {
+            (gate, opener) = AsyncStream<Void>.makeStream()
+        }
 
-        // Pre-cache fetched lyrics so the fetch succeeds immediately.
-        let track = TrackInfo(id: "spotify:track:gen-test", title: "Generation Test", artist: "Artist", album: "", duration: 200, artworkURL: nil)
-        let fetchedLines = [LyricLine(id: 0, timestamp: 10.0, text: "Fetched")]
-        lyricsCache.save(trackId: track.id, lines: fetchedLines)
+        var calls: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
 
-        let appDelegate = AppDelegate(
-            state: state,
-            lyricsFetcher: LyricsFetcher(diskCache: lyricsCache),
-            lyricsRetryDelays: [.zero],
-            audioSyncCache: AudioSyncedLyricsCache(directory: tempDir.appendingPathComponent("gen-sync", isDirectory: true)),
-            customLyricsStore: customStore
-        )
+        func release() {
+            opener.yield()
+        }
 
-        // Trigger a fetch (starts loadLyrics which runs a detached custom-lyrics read).
-        appDelegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 0))
-
-        // Save custom lyrics concurrently while the fetch is running.
-        let customLines = [LyricLine(id: 0, timestamp: 10.2, duration: 3.0, text: "Custom")]
-        try appDelegate.saveCustomLyrics(customLines, for: track)
-
-        // Wait for the fetch to complete.
-        await appDelegate.waitForPendingFetch()
-
-        // The custom lyrics should be visible because the detached read uses the current instance.
-        XCTAssertEqual(state.lyricSourceChoice(for: track.id), .custom)
-        XCTAssertEqual(state.rawLyricLines, customLines)
+        func read(_ trackId: String, _ store: CustomLyricsStore) async -> [LyricLine]? {
+            let lines = store.load(trackId: trackId)?.lines
+            lock.lock()
+            count += 1
+            let isFirst = count == 1
+            lock.unlock()
+            if isFirst {
+                for await _ in gate {
+                    break
+                }
+            }
+            return lines
+        }
     }
 
     @MainActor
-    func testCustomLyricsStaleReadDiscardedWhenGenerationChanged() async throws {
-        // Verify that when saveCustomLyrics increments the generation between
-        // the initial load and the check, the stale initial lyrics are discarded.
+    private func makeCustomLyricsAppDelegate(
+        state: LyricsState,
+        name: String,
+        cachedTrack: TrackInfo,
+        held: HeldCustomRead
+    ) -> (AppDelegate, CustomLyricsStore) {
+        let customStore = CustomLyricsStore(directory: tempDir.appendingPathComponent("\(name)-custom", isDirectory: true))
+        let lyricsCache = LyricsDiskCache(directory: tempDir.appendingPathComponent("\(name)-cache", isDirectory: true), maxEntries: 10)
+        lyricsCache.save(trackId: cachedTrack.id, lines: [LyricLine(id: 0, timestamp: 10.0, text: "Fetched")])
+        let offlineLoader: LyricsFetcher.DataLoader = { _ in throw URLError(.notConnectedToInternet) }
+        let appDelegate = AppDelegate(
+            state: state,
+            lyricsFetcher: LyricsFetcher(diskCache: lyricsCache, dataLoader: offlineLoader),
+            lyricsRetryDelays: [.zero],
+            audioSyncCache: AudioSyncedLyricsCache(directory: tempDir.appendingPathComponent("\(name)-sync", isDirectory: true)),
+            customLyricsStore: customStore
+        )
+        appDelegate.customLyricsReader = { trackId, store in await held.read(trackId, store) }
+        return (appDelegate, customStore)
+    }
+
+    @MainActor
+    func testSaveDuringCustomLyricsReadIsNotOverwrittenByStaleRead() async throws {
         let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
-
         let state = LyricsState(userDefaults: defaults)
-        let customDir = tempDir.appendingPathComponent("gen2-custom", isDirectory: true)
-        let customStore = CustomLyricsStore(directory: customDir)
-        let lyricsCache = LyricsDiskCache(directory: tempDir.appendingPathComponent("gen2-cache", isDirectory: true), maxEntries: 10)
+        let track = TrackInfo(id: "spotify:track:gen-same", title: "Same", artist: "Artist", album: "", duration: 200, artworkURL: nil)
+        let held = HeldCustomRead()
+        let (appDelegate, customStore) = makeCustomLyricsAppDelegate(state: state, name: "gen-same", cachedTrack: track, held: held)
 
-        // Pre-save initial custom lyrics so the detached read can load them.
-        let track = TrackInfo(id: "spotify:track:gen2-test", title: "Gen2 Test", artist: "Artist", album: "", duration: 200, artworkURL: nil)
-        let initialCustomLines = [LyricLine(id: 0, timestamp: 10.0, duration: 3.0, text: "Initial custom")]
-        try customStore.save(CustomLyricsRecord(
-            trackId: track.id, title: track.title, artist: track.artist,
-            savedAt: Date(), lines: initialCustomLines
-        ))
-
-        let appDelegate = AppDelegate(
-            state: state,
-            lyricsFetcher: LyricsFetcher(diskCache: lyricsCache),
-            lyricsRetryDelays: [.zero],
-            audioSyncCache: AudioSyncedLyricsCache(directory: tempDir.appendingPathComponent("gen2-sync", isDirectory: true)),
-            customLyricsStore: customStore
-        )
-
-        // Set the initial source choice to custom so the initial load path is taken.
+        let oldLines = [LyricLine(id: 0, timestamp: 10.2, duration: 3.0, text: "Old custom")]
+        try customStore.save(CustomLyricsRecord(trackId: track.id, title: track.title, artist: track.artist, savedAt: Date(), lines: oldLines))
         state.setLyricSourceChoice(.custom, for: track.id)
 
-        // Trigger fetch — initial custom lyrics should be loaded.
+        // The read loads "Old custom" and is held; the save lands while it is open.
         appDelegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 0))
+        while held.calls == 0 {
+            await Task.yield()
+        }
+        let newLines = [LyricLine(id: 0, timestamp: 10.2, duration: 3.0, text: "New custom")]
+        try appDelegate.saveCustomLyrics(newLines, for: track)
+        held.release()
         await appDelegate.waitForPendingFetch()
-        XCTAssertEqual(state.rawLyricLines, initialCustomLines, "Initial custom lyrics should be applied")
 
-        // Now save different custom lyrics while a new fetch is pending.
-        let newCustomLines = [LyricLine(id: 0, timestamp: 10.2, duration: 3.0, text: "New custom")]
-        try appDelegate.saveCustomLyrics(newCustomLines, for: track)
+        XCTAssertEqual(state.rawLyricLines.map(\.text), ["New custom"], "A read that spans a save must not restore the older file")
+    }
 
-        // Start a new fetch (simulating a track change or re-trigger).
-        let newTrack = TrackInfo(id: "spotify:track:gen2-test-new", title: "Gen2 Test New", artist: "Artist", album: "", duration: 200, artworkURL: nil)
-        appDelegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: newTrack, position: 0))
+    @MainActor
+    func testSavingAnotherTrackDoesNotInvalidateCurrentCustomLyricsRead() async throws {
+        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let state = LyricsState(userDefaults: defaults)
+        let track = TrackInfo(id: "spotify:track:gen-a", title: "A", artist: "Artist", album: "", duration: 200, artworkURL: nil)
+        let otherTrack = TrackInfo(id: "spotify:track:gen-b", title: "B", artist: "Artist", album: "", duration: 200, artworkURL: nil)
+        let held = HeldCustomRead()
+        let (appDelegate, customStore) = makeCustomLyricsAppDelegate(state: state, name: "gen-other", cachedTrack: track, held: held)
 
-        // The fetch should NOT see initial custom lyrics since they are for a different track.
+        let trackLines = [LyricLine(id: 0, timestamp: 10.2, duration: 3.0, text: "A custom")]
+        try customStore.save(CustomLyricsRecord(trackId: track.id, title: track.title, artist: track.artist, savedAt: Date(), lines: trackLines))
+        state.setLyricSourceChoice(.custom, for: track.id)
+
+        appDelegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 0))
+        while held.calls == 0 {
+            await Task.yield()
+        }
+        try appDelegate.saveCustomLyrics([LyricLine(id: 0, timestamp: 5.0, duration: 2.0, text: "B custom")], for: otherTrack)
+        held.release()
         await appDelegate.waitForPendingFetch()
-        // The initial custom lyrics should have been discarded due to generation mismatch.
-        XCTAssertTrue(
-            state.rawLyricLines.isEmpty || state.rawLyricLines.map(\.text).first != "Initial custom",
-            "Stale initial lyrics should be discarded when generation changed"
-        )
+
+        XCTAssertEqual(state.rawLyricLines.map(\.text), ["A custom"])
+        XCTAssertEqual(held.calls, 1, "Saving another track must not force a reread of this one")
     }
 }
 
