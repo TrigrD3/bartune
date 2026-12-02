@@ -28,15 +28,24 @@ struct TrackInfo: Equatable {
     }
 }
 
+enum VocalRole: String, Codable, Equatable, Sendable {
+    case lead
+    case backing
+}
+
 struct WordTimestamp: Equatable, Codable {
     let timestamp: Double // seconds
     let duration: Double? // seconds (exact duration when provided by YRC)
     let text: String
+    let vocalRole: VocalRole?
 
-    init(timestamp: Double, duration: Double? = nil, text: String) {
+    var effectiveVocalRole: VocalRole { vocalRole ?? .lead }
+
+    init(timestamp: Double, duration: Double? = nil, text: String, vocalRole: VocalRole? = nil) {
         self.timestamp = timestamp
         self.duration = duration
         self.text = text
+        self.vocalRole = vocalRole
     }
 }
 
@@ -46,13 +55,552 @@ struct LyricLine: Identifiable, Equatable, Codable {
     let duration: Double? // seconds (exact line duration when provided by YRC)
     let text: String
     let words: [WordTimestamp]
+    let vocalRole: VocalRole?
+    let parentLineId: Int?
 
-    init(id: Int, timestamp: Double, duration: Double? = nil, text: String, words: [WordTimestamp] = []) {
+    var effectiveVocalRole: VocalRole { vocalRole ?? .lead }
+    var isBackingVocal: Bool { vocalRole == .backing }
+
+    init(
+        id: Int,
+        timestamp: Double,
+        duration: Double? = nil,
+        text: String,
+        words: [WordTimestamp] = [],
+        vocalRole: VocalRole? = nil,
+        parentLineId: Int? = nil
+    ) {
         self.id = id
         self.timestamp = timestamp
         self.duration = duration
         self.text = text
         self.words = words
+        self.vocalRole = vocalRole
+        self.parentLineId = parentLineId
+    }
+}
+
+enum VocalRoleClassifier {
+    private static let structuralTagRegex = try! NSRegularExpression(
+        pattern: #"^(?:[x×]\s*\d+|\d+\s*[x×]|(?:pre-?|post-?)?(?:chorus|verse|bridge|intro|outro|hook|refrain|interlude|instrumental|solo|break|repeat)(?:\s*\d+)?)$"#,
+        options: .caseInsensitive
+    )
+
+    private static let creditLineRegex = try! NSRegularExpression(
+        pattern: #"^(?:作词|作曲|编曲|制作人|Lyrics\s+by|Composed\s+by|Arranged\s+by)\s*[:：]"#,
+        options: .caseInsensitive
+    )
+
+    static func isIntroCreditLine(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let ns = trimmed as NSString
+        return creditLineRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)) != nil
+    }
+
+    static func isStructuralTag(_ innerText: String) -> Bool {
+        let trimmed = innerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let ns = trimmed as NSString
+        return structuralTagRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)) != nil
+    }
+
+    private static func isKanji(_ scalar: UnicodeScalar) -> Bool {
+        switch scalar.value {
+        case 0x4E00...0x9FFF, 0x3400...0x4DBF, 0xF900...0xFAFF:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isKanaOnly(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            let isKana = (0x3040...0x309F).contains(v)
+                || (0x30A0...0x30FF).contains(v)
+                || v == 0x30FC // ー
+                || v == 0x30FB // ・
+                || CharacterSet.whitespaces.contains(scalar)
+            if !isKana { return false }
+        }
+        return true
+    }
+
+    /// True if trimmed text is wrapped in one or more balanced `(...)` / `（...）` groups
+    /// with no outside words and at least one non-structural group.
+    static func isWholeLineParenthetical(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        var depth = 0
+        var groupStart: String.Index?
+        var hasNonStructuralGroup = false
+
+        for idx in trimmed.indices {
+            let ch = trimmed[idx]
+            if ch == "(" || ch == "（" {
+                if depth == 0 {
+                    groupStart = trimmed.index(after: idx)
+                }
+                depth += 1
+            } else if ch == ")" || ch == "）" {
+                depth -= 1
+                if depth < 0 { return false }
+                if depth == 0, let start = groupStart {
+                    let inner = String(trimmed[start..<idx])
+                    if !isStructuralTag(inner) {
+                        hasNonStructuralGroup = true
+                    }
+                    groupStart = nil
+                }
+            } else if depth == 0 {
+                if !ch.isWhitespace {
+                    return false
+                }
+            }
+        }
+
+        return depth == 0 && hasNonStructuralGroup
+    }
+
+    private static func explicitEnd(of line: LyricLine) -> Double? {
+        if let duration = line.duration {
+            return line.timestamp + duration
+        }
+        if let lastWord = line.words.last, let wordDur = lastWord.duration {
+            return lastWord.timestamp + wordDur
+        }
+        return nil
+    }
+
+    /// Marks whole-line parenthetical lines and shorter lines overlapping an active preceding lead line as `.backing`.
+    static func classifyLines(_ lines: [LyricLine]) -> [LyricLine] {
+        var result: [LyricLine] = []
+        result.reserveCapacity(lines.count)
+        var lastLead: (line: LyricLine, end: Double?)?
+
+        func isBackingLine(_ line: LyricLine, against lead: (line: LyricLine, end: Double?)?) -> Bool {
+            if isWholeLineParenthetical(line.text) {
+                return true
+            }
+            guard let lead, let leadEnd = lead.end, leadEnd - line.timestamp >= 0.15 else {
+                return false
+            }
+            let isShorter = line.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+                < lead.line.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+            guard isShorter else { return false }
+            if let lineEnd = explicitEnd(of: line) {
+                return lineEnd <= leadEnd + 0.35
+                    || (min(leadEnd, lineEnd) - line.timestamp) / max(0.2, lineEnd - line.timestamp) >= 0.5
+            }
+            return true
+        }
+
+        func emit(_ line: LyricLine, role: VocalRole) -> LyricLine {
+            LyricLine(
+                id: line.id,
+                timestamp: line.timestamp,
+                duration: line.duration,
+                text: line.text,
+                words: line.words,
+                vocalRole: role,
+                parentLineId: line.parentLineId
+            )
+        }
+
+        var index = 0
+        while index < lines.count {
+            let groupStart = lines[index].timestamp
+            var groupEnd = index + 1
+            while groupEnd < lines.count, abs(lines[groupEnd].timestamp - groupStart) <= 0.01 {
+                groupEnd += 1
+            }
+
+            if groupEnd - index == 1 {
+                let line = lines[index]
+                if let existingRole = line.vocalRole {
+                    result.append(line)
+                    if existingRole == .lead {
+                        lastLead = (line, explicitEnd(of: line))
+                    }
+                } else if isBackingLine(line, against: lastLead) {
+                    result.append(emit(line, role: .backing))
+                } else {
+                    let leadLine = emit(line, role: .lead)
+                    result.append(leadLine)
+                    lastLead = (leadLine, explicitEnd(of: leadLine))
+                }
+                index = groupEnd
+                continue
+            }
+
+            // Evaluate same-start harmonies together so classification is independent of source order.
+            let group = Array(lines[index..<groupEnd])
+            var groupLead: (line: LyricLine, end: Double?)?
+
+            let explicitLeads = group.filter { $0.vocalRole == .lead }
+            if let primaryExplicit = explicitLeads.max(by: {
+                let lhsLen = $0.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+                let rhsLen = $1.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+                if lhsLen != rhsLen { return lhsLen < rhsLen }
+                return (explicitEnd(of: $0) ?? $0.timestamp) < (explicitEnd(of: $1) ?? $1.timestamp)
+            }) {
+                groupLead = (primaryExplicit, explicitEnd(of: primaryExplicit))
+            } else {
+                let candidates = group.filter { $0.vocalRole == nil && !isWholeLineParenthetical($0.text) }
+                if candidates.count == 1, let single = candidates.first {
+                    groupLead = (single, explicitEnd(of: single))
+                } else if candidates.count > 1 {
+                    let sorted = candidates.sorted {
+                        let lhsLen = $0.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+                        let rhsLen = $1.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+                        if lhsLen != rhsLen { return lhsLen > rhsLen }
+                        return (explicitEnd(of: $0) ?? -Double.infinity) > (explicitEnd(of: $1) ?? -Double.infinity)
+                    }
+                    let firstLen = sorted[0].text.trimmingCharacters(in: .whitespacesAndNewlines).count
+                    let secondLen = sorted[1].text.trimmingCharacters(in: .whitespacesAndNewlines).count
+                    let firstEnd = explicitEnd(of: sorted[0])
+                    let secondEnd = explicitEnd(of: sorted[1])
+                    let isClearWinner = firstLen > secondLen
+                        || (firstEnd != nil && secondEnd != nil && (firstEnd ?? 0) > (secondEnd ?? 0) + 0.01)
+                    if isClearWinner {
+                        groupLead = (sorted[0], firstEnd)
+                    }
+                }
+            }
+
+            var groupLeads: [LyricLine] = []
+            for line in group {
+                if let existingRole = line.vocalRole {
+                    result.append(line)
+                    if existingRole == .lead {
+                        groupLeads.append(line)
+                    }
+                    continue
+                }
+                if isWholeLineParenthetical(line.text) {
+                    result.append(emit(line, role: .backing))
+                    continue
+                }
+                if let groupLead, groupLead.line.id == line.id {
+                    if isBackingLine(line, against: lastLead) {
+                        result.append(emit(line, role: .backing))
+                    } else {
+                        let leadLine = emit(line, role: .lead)
+                        result.append(leadLine)
+                        groupLeads.append(leadLine)
+                    }
+                    continue
+                }
+                let anchor = groupLead ?? lastLead
+                if isBackingLine(line, against: anchor) {
+                    result.append(emit(line, role: .backing))
+                } else {
+                    let leadLine = emit(line, role: .lead)
+                    result.append(leadLine)
+                    groupLeads.append(leadLine)
+                }
+            }
+            if let deterministicLead = groupLeads.max(by: {
+                let lhsEnd = explicitEnd(of: $0) ?? $0.timestamp
+                let rhsEnd = explicitEnd(of: $1) ?? $1.timestamp
+                if abs(lhsEnd - rhsEnd) > 0.001 { return lhsEnd < rhsEnd }
+                let lhsLen = $0.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+                let rhsLen = $1.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+                if lhsLen != rhsLen { return lhsLen < rhsLen }
+                return $0.id > $1.id
+            }) {
+                lastLead = (deterministicLead, explicitEnd(of: deterministicLead))
+            }
+            index = groupEnd
+        }
+
+        return result
+    }
+
+    private static func collapseInlineWhitespace(_ value: String) -> String {
+        var result = ""
+        result.reserveCapacity(value.count)
+        var inSpace = false
+        for ch in value {
+            if ch.isWhitespace {
+                if !inSpace {
+                    result.append(" ")
+                    inSpace = true
+                }
+            } else {
+                result.append(ch)
+                inSpace = false
+            }
+        }
+        return result
+    }
+
+    /// Extracts balanced inline `(...)` / `（...）` backing segments from a lead line into linked `.backing` lines.
+    static func splitInlineBacking(
+        from line: LyricLine,
+        nextTimestamp: Double
+    ) -> (lead: LyricLine, backing: [LyricLine])? {
+        guard !line.isBackingVocal, !isWholeLineParenthetical(line.text) else { return nil }
+
+        let text = line.text
+        var spans: [(outerStart: String.Index, outerEnd: String.Index, inner: String)] = []
+        var depth = 0
+        var openIdx: String.Index?
+
+        for idx in text.indices {
+            let ch = text[idx]
+            if ch == "(" || ch == "（" {
+                if depth == 0 {
+                    openIdx = idx
+                }
+                depth += 1
+            } else if ch == ")" || ch == "）" {
+                guard depth > 0 else { return nil }
+                depth -= 1
+                if depth == 0, let start = openIdx {
+                    let innerStart = text.index(after: start)
+                    let outerEnd = text.index(after: idx)
+                    let inner = String(text[innerStart..<idx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    openIdx = nil
+
+                    if inner.isEmpty || isStructuralTag(inner) {
+                        continue
+                    }
+
+                    // Skip CJK furigana: kanji immediately preceding `(` with kana-only inside.
+                    if start > text.startIndex {
+                        let prevChar = text[text.index(before: start)]
+                        if let prevScalar = prevChar.unicodeScalars.last,
+                           prevChar.unicodeScalars.count == 1,
+                           isKanji(prevScalar),
+                           isKanaOnly(inner) {
+                            continue
+                        }
+                    }
+
+                    spans.append((outerStart: start, outerEnd: outerEnd, inner: inner))
+                }
+            }
+        }
+
+        guard depth == 0, !spans.isEmpty else { return nil }
+
+        var leadParts: [String] = []
+        var cursor = text.startIndex
+        for span in spans {
+            if cursor < span.outerStart {
+                leadParts.append(String(text[cursor..<span.outerStart]))
+            }
+            cursor = span.outerEnd
+        }
+        if cursor < text.endIndex {
+            leadParts.append(String(text[cursor..<text.endIndex]))
+        }
+
+        let leadText = leadParts
+            .joined()
+            .components(separatedBy: .whitespaces)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !leadText.isEmpty else { return nil }
+
+        let lineEnd = line.duration.map { line.timestamp + $0 } ?? max(line.timestamp + 0.2, nextTimestamp)
+        let lineDuration = max(0.2, lineEnd - line.timestamp)
+        let totalChars = max(1, text.count)
+
+        let wordsCoverText = !line.words.isEmpty && line.words.map(\.text).joined() == text
+        var wordCharRanges: [(word: WordTimestamp, startOffset: Int, endOffset: Int)] = []
+        if wordsCoverText {
+            var offset = 0
+            for word in line.words {
+                let len = word.text.count
+                wordCharRanges.append((word: word, startOffset: offset, endOffset: offset + len))
+                offset += len
+            }
+        }
+
+        func charOffset(of index: String.Index) -> Int {
+            text.distance(from: text.startIndex, to: index)
+        }
+
+        var backingLines: [LyricLine] = []
+        backingLines.reserveCapacity(spans.count)
+
+        for (spanIdx, span) in spans.enumerated() {
+            let spanStartOffset = charOffset(of: span.outerStart)
+            let spanEndOffset = charOffset(of: span.outerEnd)
+            let innerStartOffset = spanStartOffset + 1
+            let innerEndOffset = max(innerStartOffset, spanEndOffset - 1)
+            let backingId = -((line.id + 1) * 100 + spanIdx + 1)
+
+            if wordsCoverText {
+                var backingWords: [WordTimestamp] = []
+                for (wIdx, entry) in wordCharRanges.enumerated() {
+                    let overlapStart = max(innerStartOffset, entry.startOffset)
+                    let overlapEnd = min(innerEndOffset, entry.endOffset)
+                    guard overlapStart < overlapEnd else { continue }
+
+                    let wStart = entry.word.timestamp
+                    let wFallbackEnd = (wIdx + 1 < wordCharRanges.count) ? wordCharRanges[wIdx + 1].word.timestamp : lineEnd
+                    let wEnd = entry.word.duration.map { wStart + $0 } ?? max(wStart + 0.03, wFallbackEnd)
+                    let wDur = max(0.03, wEnd - wStart)
+                    let wLen = max(1, entry.endOffset - entry.startOffset)
+
+                    if overlapStart == entry.startOffset && overlapEnd == entry.endOffset {
+                        if !entry.word.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                            backingWords.append(WordTimestamp(
+                                timestamp: entry.word.timestamp,
+                                duration: entry.word.duration,
+                                text: entry.word.text,
+                                vocalRole: .backing
+                            ))
+                        }
+                    } else {
+                        let startFrac = Double(overlapStart - entry.startOffset) / Double(wLen)
+                        let endFrac = Double(overlapEnd - entry.startOffset) / Double(wLen)
+                        let subStart = wStart + wDur * startFrac
+                        let subDur = max(0.03, wDur * (endFrac - startFrac))
+                        let sIdx = entry.word.text.index(entry.word.text.startIndex, offsetBy: overlapStart - entry.startOffset)
+                        let eIdx = entry.word.text.index(entry.word.text.startIndex, offsetBy: overlapEnd - entry.startOffset)
+                        let subText = String(entry.word.text[sIdx..<eIdx])
+                        if !subText.trimmingCharacters(in: .whitespaces).isEmpty {
+                            backingWords.append(WordTimestamp(
+                                timestamp: subStart,
+                                duration: subDur,
+                                text: subText,
+                                vocalRole: .backing
+                            ))
+                        }
+                    }
+                }
+
+                if let firstWord = backingWords.first, let lastWord = backingWords.last {
+                    let lastWordEnd = lastWord.duration.map { lastWord.timestamp + $0 } ?? (lastWord.timestamp + 0.2)
+                    let bDur = max(0.2, lastWordEnd - firstWord.timestamp)
+                    backingLines.append(LyricLine(
+                        id: backingId,
+                        timestamp: firstWord.timestamp,
+                        duration: bDur,
+                        text: span.inner,
+                        words: backingWords,
+                        vocalRole: .backing,
+                        parentLineId: line.id
+                    ))
+                    continue
+                }
+            }
+
+            let fracStart = Double(spanStartOffset) / Double(totalChars)
+            let fracEnd = Double(spanEndOffset) / Double(totalChars)
+            let bStart = line.timestamp + lineDuration * fracStart
+            let bDur = max(0.2, lineDuration * (fracEnd - fracStart))
+            backingLines.append(LyricLine(
+                id: backingId,
+                timestamp: bStart,
+                duration: bDur,
+                text: span.inner,
+                words: [],
+                vocalRole: .backing,
+                parentLineId: line.id
+            ))
+        }
+
+        let leadWords: [WordTimestamp]
+        if wordsCoverText {
+            let spanOffsets = spans.map { (start: charOffset(of: $0.outerStart), end: charOffset(of: $0.outerEnd)) }
+            var kept: [WordTimestamp] = []
+            var pendingSpace = false
+
+            for (wIdx, entry) in wordCharRanges.enumerated() {
+                let wStart = entry.word.timestamp
+                let wFallbackEnd = (wIdx + 1 < wordCharRanges.count) ? wordCharRanges[wIdx + 1].word.timestamp : lineEnd
+                let wEnd = entry.word.duration.map { wStart + $0 } ?? max(wStart + 0.03, wFallbackEnd)
+                let wDur = max(0.03, wEnd - wStart)
+                let wLen = max(1, entry.endOffset - entry.startOffset)
+
+                var remainingRanges: [(start: Int, end: Int)] = []
+                var pos = entry.startOffset
+                for sp in spanOffsets {
+                    if sp.end <= pos || sp.start >= entry.endOffset { continue }
+                    if pos < sp.start {
+                        remainingRanges.append((pos, sp.start))
+                    }
+                    pos = max(pos, sp.end)
+                }
+                if pos < entry.endOffset {
+                    remainingRanges.append((pos, entry.endOffset))
+                }
+
+                let isUnmodified = remainingRanges.count == 1
+                    && remainingRanges[0].start == entry.startOffset
+                    && remainingRanges[0].end == entry.endOffset
+
+                for range in remainingRanges {
+                    let sIdx = entry.word.text.index(entry.word.text.startIndex, offsetBy: range.start - entry.startOffset)
+                    let eIdx = entry.word.text.index(entry.word.text.startIndex, offsetBy: range.end - entry.startOffset)
+                    let rawSlice = String(entry.word.text[sIdx..<eIdx])
+                    let collapsed = collapseInlineWhitespace(rawSlice)
+                    if collapsed.trimmingCharacters(in: .whitespaces).isEmpty {
+                        if !collapsed.isEmpty, !kept.isEmpty, kept.last?.text.last?.isWhitespace != true {
+                            pendingSpace = true
+                        }
+                        continue
+                    }
+
+                    var piece = collapsed
+                    let prevEndedWithSpace = kept.last?.text.last?.isWhitespace == true
+                    if kept.isEmpty || prevEndedWithSpace {
+                        while piece.first?.isWhitespace == true {
+                            piece.removeFirst()
+                        }
+                        pendingSpace = false
+                    } else if pendingSpace {
+                        if piece.first?.isWhitespace != true {
+                            piece = " " + piece
+                        }
+                        pendingSpace = false
+                    }
+
+                    guard !piece.isEmpty else { continue }
+                    let ts: Double
+                    let dur: Double?
+                    if isUnmodified {
+                        ts = entry.word.timestamp
+                        dur = entry.word.duration
+                    } else {
+                        let startFrac = Double(range.start - entry.startOffset) / Double(wLen)
+                        let endFrac = Double(range.end - entry.startOffset) / Double(wLen)
+                        ts = wStart + wDur * startFrac
+                        dur = max(0.03, wDur * (endFrac - startFrac))
+                    }
+                    kept.append(WordTimestamp(
+                        timestamp: ts,
+                        duration: dur,
+                        text: piece,
+                        vocalRole: .lead
+                    ))
+                }
+            }
+            leadWords = kept
+        } else {
+            leadWords = []
+        }
+
+        let leadLine = LyricLine(
+            id: line.id,
+            timestamp: line.timestamp,
+            duration: line.duration,
+            text: leadText,
+            words: leadWords,
+            vocalRole: .lead,
+            parentLineId: line.parentLineId
+        )
+        return (lead: leadLine, backing: backingLines)
     }
 }
 
@@ -128,10 +676,20 @@ enum LRCParser {
 
         // A positive [offset:] makes lyrics appear sooner, per LRC convention.
         let shift = { (ts: Double) in max(0, ts - offsetSeconds) }
-        return entries.enumerated().map { idx, item in
+        var parsed = entries.map { item -> LyricLine in
             let words = item.2.map { WordTimestamp(timestamp: shift($0.timestamp), duration: $0.duration, text: $0.text) }
-            return LyricLine(id: idx, timestamp: shift(item.0), text: item.1, words: words)
+            return LyricLine(id: 0, timestamp: shift(item.0), text: item.1, words: words)
         }
+
+        let nonCreditLines = parsed.filter { $0.timestamp > 15.0 || !VocalRoleClassifier.isIntroCreditLine($0.text) }
+        if !nonCreditLines.isEmpty {
+            parsed = nonCreditLines
+        }
+
+        let reindexed = parsed.enumerated().map { idx, line in
+            LyricLine(id: idx, timestamp: line.timestamp, duration: line.duration, text: line.text, words: line.words)
+        }
+        return VocalRoleClassifier.classifyLines(reindexed)
     }
 
     private static func parseTimestamp(nsLine: NSString, match: NSTextCheckingResult) -> Double? {
@@ -164,7 +722,7 @@ enum LRCParser {
 
         // Text before the first word tag has no cue of its own; start it with the line.
         let prefix = nsBody.substring(to: matches[0].range.location)
-        if !prefix.isEmpty {
+        if !prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             words.append(WordTimestamp(timestamp: lineStart, text: prefix))
             cleanParts.append(prefix)
         }
@@ -244,6 +802,43 @@ enum YRCParser {
             let trimmed = joined.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
 
+            // Trim matching leading/trailing whitespace from boundary words so words.map(\.text).joined() == line.text.
+            while let first = words.first {
+                let strippedLeading = String(first.text.drop(while: { $0.isWhitespace || $0.isNewline }))
+                if strippedLeading.isEmpty {
+                    words.removeFirst()
+                } else {
+                    if strippedLeading != first.text {
+                        words[0] = WordTimestamp(
+                            timestamp: first.timestamp,
+                            duration: first.duration,
+                            text: strippedLeading,
+                            vocalRole: first.vocalRole
+                        )
+                    }
+                    break
+                }
+            }
+            while let last = words.last {
+                var strippedTrailing = last.text
+                while let ch = strippedTrailing.last, ch.isWhitespace || ch.isNewline {
+                    strippedTrailing.removeLast()
+                }
+                if strippedTrailing.isEmpty {
+                    words.removeLast()
+                } else {
+                    if strippedTrailing != last.text {
+                        words[words.count - 1] = WordTimestamp(
+                            timestamp: last.timestamp,
+                            duration: last.duration,
+                            text: strippedTrailing,
+                            vocalRole: last.vocalRole
+                        )
+                    }
+                    break
+                }
+            }
+
             result.append(LyricLine(
                 id: result.count,
                 timestamp: startMs / 1000.0,
@@ -253,10 +848,15 @@ enum YRCParser {
             ))
         }
 
-        return result.sorted { $0.timestamp < $1.timestamp }
-            .enumerated()
-            .map { idx, line in
-                LyricLine(id: idx, timestamp: line.timestamp, duration: line.duration, text: line.text, words: line.words)
-            }
+        var sorted = result.sorted { $0.timestamp < $1.timestamp }
+        let nonCreditLines = sorted.filter { $0.timestamp > 15.0 || !VocalRoleClassifier.isIntroCreditLine($0.text) }
+        if !nonCreditLines.isEmpty {
+            sorted = nonCreditLines
+        }
+
+        let reindexed = sorted.enumerated().map { idx, line in
+            LyricLine(id: idx, timestamp: line.timestamp, duration: line.duration, text: line.text, words: line.words)
+        }
+        return VocalRoleClassifier.classifyLines(reindexed)
     }
 }

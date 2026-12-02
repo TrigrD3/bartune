@@ -10,32 +10,11 @@ struct EqualizerIconView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: lowCPUMode ? 0.30 : 0.10, paused: !isPlaying || reduceMotion)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let w = CGFloat(width)
-            switch style {
-            case .bars:
-                Canvas { context, size in
-                    let barCount = max(3, min(8, Int((Double(size.width) / 4.2).rounded())))
-                    let barW: CGFloat = 2.2
-                    let spacing: CGFloat = 2.0
-                    let totalW = CGFloat(barCount) * barW + CGFloat(max(0, barCount - 1)) * spacing
-                    let startX = max(0, (size.width - totalW) / 2)
-                    for idx in 0..<barCount {
-                        let wave = isPlaying ? (0.28 + 0.72 * abs(sin(t * 4.8 + Double(idx) * 1.15))) : 0.25
-                        let h = max(3.0, 11.0 * wave)
-                        let rect = CGRect(
-                            x: startX + CGFloat(idx) * (barW + spacing),
-                            y: size.height - h,
-                            width: barW,
-                            height: h
-                        )
-                        context.fill(Path(roundedRect: rect, cornerRadius: barW / 2), with: .color(tint))
-                    }
-                }
-                .frame(width: w, height: 12)
-
-            case .wave:
+        let w = CGFloat(width)
+        switch style {
+        case .wave:
+            TimelineView(.animation(minimumInterval: lowCPUMode ? 0.30 : 0.10, paused: !isPlaying || reduceMotion)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
                 Canvas { context, size in
                     var path = Path()
                     let midY = size.height / 2
@@ -55,49 +34,343 @@ struct EqualizerIconView: View {
                     context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
                 }
                 .frame(width: w, height: 12)
+            }
+
+        case .bars, .dots, .vinyl, .note:
+            CALayerEqualizerView(
+                isPlaying: isPlaying,
+                tint: NSColor(tint),
+                style: style,
+                width: w,
+                reduceMotion: reduceMotion,
+                lowCPUMode: lowCPUMode
+            )
+            .frame(width: w, height: 12)
+        }
+    }
+}
+
+private struct CALayerEqualizerView: NSViewRepresentable {
+    let isPlaying: Bool
+    let tint: NSColor
+    let style: VisualizerStyle
+    let width: CGFloat
+    let reduceMotion: Bool
+    let lowCPUMode: Bool
+
+    func makeNSView(context: Context) -> EqualizerLayerHostView {
+        let view = EqualizerLayerHostView()
+        view.update(self)
+        return view
+    }
+
+    func updateNSView(_ nsView: EqualizerLayerHostView, context: Context) {
+        nsView.update(self)
+    }
+
+    static func dismantleNSView(_ nsView: EqualizerLayerHostView, coordinator _: ()) {
+        nsView.tearDown()
+    }
+}
+
+private final class EqualizerLayerHostView: NSView {
+    private var currentStyle: VisualizerStyle?
+    private var currentWidth: CGFloat = 0
+    private var currentIsPlaying: Bool = false
+    private var currentReduceMotion: Bool = false
+    private var currentLowCPUMode: Bool = false
+    private var currentTint: NSColor = .labelColor
+    private var itemLayers: [CALayer] = []
+    private var lastBuiltWidth: CGFloat = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func layout() {
+        super.layout()
+        if itemLayers.isEmpty || abs(bounds.width - lastBuiltWidth) > 0.5 {
+            rebuildIfNeeded(forceLayout: true)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTint()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateContentsScale()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateContentsScale()
+        applyTint()
+    }
+
+    func update(_ props: CALayerEqualizerView) {
+        let needsRebuild = currentStyle != props.style || abs(currentWidth - props.width) > 0.5 || itemLayers.isEmpty
+        let animationChanged = currentIsPlaying != props.isPlaying
+            || currentReduceMotion != props.reduceMotion
+            || currentLowCPUMode != props.lowCPUMode
+        let tintChanged = currentTint != props.tint
+
+        currentStyle = props.style
+        currentWidth = props.width
+        currentIsPlaying = props.isPlaying
+        currentReduceMotion = props.reduceMotion
+        currentLowCPUMode = props.lowCPUMode
+        currentTint = props.tint
+
+        if needsRebuild {
+            rebuildIfNeeded(forceLayout: true)
+        } else {
+            if tintChanged {
+                applyTint()
+            }
+            if animationChanged {
+                applyAnimations()
+            }
+        }
+    }
+
+    func tearDown() {
+        for item in itemLayers {
+            item.removeAllAnimations()
+            if currentStyle == .note {
+                item.contents = nil
+            }
+            item.removeFromSuperlayer()
+        }
+        itemLayers.removeAll()
+    }
+
+    private var resolvedBackingScale: CGFloat {
+        window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    }
+
+    private func updateContentsScale() {
+        let scale = resolvedBackingScale
+        switch currentStyle {
+        case .vinyl:
+            if let container = itemLayers.first, let subs = container.sublayers {
+                for sub in subs {
+                    sub.contentsScale = scale
+                }
+            }
+        case .note:
+            itemLayers.first?.contentsScale = scale
+        case .bars, .dots, .wave, .none:
+            break
+        }
+    }
+
+    private func rebuildIfNeeded(forceLayout: Bool) {
+        guard forceLayout, let root = layer, let style = currentStyle else { return }
+        tearDown()
+        lastBuiltWidth = bounds.width
+
+        let w = max(1, currentWidth > 0 ? currentWidth : bounds.width)
+        let h: CGFloat = 12
+        let scale = resolvedBackingScale
+
+        switch style {
+        case .bars:
+            let barCount = max(3, min(8, Int((Double(w) / 4.2).rounded())))
+            let barW: CGFloat = 2.2
+            let spacing: CGFloat = 2.0
+            let totalW = CGFloat(barCount) * barW + CGFloat(max(0, barCount - 1)) * spacing
+            let startX = max(0, (w - totalW) / 2)
+            for idx in 0..<barCount {
+                let bar = CALayer()
+                bar.anchorPoint = CGPoint(x: 0.5, y: 0.0)
+                bar.bounds = CGRect(x: 0, y: 0, width: barW, height: 11.0)
+                bar.position = CGPoint(x: startX + CGFloat(idx) * (barW + spacing) + barW / 2, y: 0)
+                bar.cornerRadius = barW / 2
+                root.addSublayer(bar)
+                itemLayers.append(bar)
+            }
+
+        case .dots:
+            let dotCount = max(3, min(7, Int((Double(w) / 5.5).rounded())))
+            let baseSize: CGFloat = 3.2
+            let spacing: CGFloat = 2.5
+            let totalW = CGFloat(dotCount) * baseSize + CGFloat(max(0, dotCount - 1)) * spacing
+            let startX = max(0, (w - totalW) / 2)
+            for idx in 0..<dotCount {
+                let dot = CALayer()
+                dot.bounds = CGRect(x: 0, y: 0, width: baseSize, height: baseSize)
+                dot.position = CGPoint(x: startX + CGFloat(idx) * (baseSize + spacing) + baseSize / 2, y: h / 2)
+                dot.cornerRadius = baseSize / 2
+                root.addSublayer(dot)
+                itemLayers.append(dot)
+            }
+
+        case .vinyl:
+            let container = CALayer()
+            container.bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
+            container.position = CGPoint(x: w / 2, y: h / 2)
+
+            let outer = CAShapeLayer()
+            outer.path = CGPath(ellipseIn: CGRect(x: 0.7, y: 0.7, width: 10.6, height: 10.6), transform: nil)
+            outer.fillColor = nil
+            outer.lineWidth = 1.4
+            outer.contentsScale = scale
+            container.addSublayer(outer)
+
+            let arc = CAShapeLayer()
+            let arcPath = CGMutablePath()
+            arcPath.addArc(center: CGPoint(x: 6, y: 6), radius: 3.1, startAngle: 0, endAngle: .pi * 0.7, clockwise: false)
+            arc.path = arcPath
+            arc.fillColor = nil
+            arc.lineWidth = 1.0
+            arc.contentsScale = scale
+            container.addSublayer(arc)
+
+            let centerDot = CALayer()
+            centerDot.bounds = CGRect(x: 0, y: 0, width: 2.5, height: 2.5)
+            centerDot.position = CGPoint(x: 6, y: 6)
+            centerDot.cornerRadius = 1.25
+            container.addSublayer(centerDot)
+
+            root.addSublayer(container)
+            itemLayers.append(container)
+
+        case .note:
+            let noteLayer = CALayer()
+            noteLayer.bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
+            noteLayer.position = CGPoint(x: w / 2, y: h / 2)
+            noteLayer.contentsGravity = .resizeAspect
+            noteLayer.contentsScale = scale
+            root.addSublayer(noteLayer)
+            itemLayers.append(noteLayer)
+
+        case .wave:
+            break
+        }
+
+        applyTint()
+        applyAnimations()
+    }
+
+    private func applyTint() {
+        guard let style = currentStyle else { return }
+        var resolvedTint = currentTint
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolvedTint = currentTint.usingColorSpace(.sRGB) ?? currentTint
+        }
+        let cgColor = resolvedTint.cgColor
+        switch style {
+        case .bars, .dots:
+            for item in itemLayers {
+                item.backgroundColor = cgColor
+            }
+        case .vinyl:
+            guard let container = itemLayers.first, let subs = container.sublayers, subs.count >= 3 else { return }
+            (subs[0] as? CAShapeLayer)?.strokeColor = cgColor
+            (subs[1] as? CAShapeLayer)?.strokeColor = resolvedTint.withAlphaComponent(0.65).cgColor
+            subs[2].backgroundColor = cgColor
+        case .note:
+            guard let noteLayer = itemLayers.first else { return }
+            let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            if let symbol = NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)?
+                .withSymbolConfiguration(cfg) {
+                let tinted = NSImage(size: symbol.size, flipped: false) { [resolvedTint] rect in
+                    symbol.draw(in: rect)
+                    resolvedTint.set()
+                    rect.fill(using: .sourceAtop)
+                    return true
+                }
+                noteLayer.contents = tinted
+            }
+        case .wave:
+            break
+        }
+    }
+
+    private func applyAnimations() {
+        guard let style = currentStyle else { return }
+        let shouldAnimate = currentIsPlaying && !currentReduceMotion
+        let frameRange = currentLowCPUMode
+            ? CAFrameRateRange(minimum: 10, maximum: 15, preferred: 10)
+            : CAFrameRateRange(minimum: 24, maximum: 60, preferred: 30)
+
+        for (idx, item) in itemLayers.enumerated() {
+            item.removeAllAnimations()
+            switch style {
+            case .bars:
+                if shouldAnimate {
+                    let anim = CABasicAnimation(keyPath: "transform.scale.y")
+                    anim.fromValue = 0.28
+                    anim.toValue = 1.0
+                    anim.duration = 0.34
+                    anim.autoreverses = true
+                    anim.repeatCount = .infinity
+                    anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    anim.timeOffset = Double(idx) * 0.14
+                    anim.preferredFrameRateRange = frameRange
+                    item.add(anim, forKey: "barBounce")
+                    item.transform = CATransform3DIdentity
+                } else {
+                    item.transform = CATransform3DMakeScale(1.0, 0.25, 1.0)
+                }
 
             case .dots:
-                Canvas { context, size in
-                    let dotCount = max(3, min(7, Int((Double(size.width) / 5.5).rounded())))
-                    let baseSize: CGFloat = 3.2
-                    let spacing: CGFloat = 2.5
-                    let totalW = CGFloat(dotCount) * baseSize + CGFloat(max(0, dotCount - 1)) * spacing
-                    let startX = max(0, (size.width - totalW) / 2)
-                    let midY = size.height / 2
-                    for idx in 0..<dotCount {
-                        let scale = isPlaying ? (0.52 + 0.48 * abs(sin(t * 4.4 + Double(idx) * 1.05))) : 0.55
-                        let d = baseSize * scale
-                        let cx = startX + CGFloat(idx) * (baseSize + spacing) + baseSize / 2
-                        let rect = CGRect(x: cx - d / 2, y: midY - d / 2, width: d, height: d)
-                        context.fill(Path(ellipseIn: rect), with: .color(tint))
-                    }
+                if shouldAnimate {
+                    let anim = CABasicAnimation(keyPath: "transform.scale")
+                    anim.fromValue = 0.52
+                    anim.toValue = 1.0
+                    anim.duration = 0.36
+                    anim.autoreverses = true
+                    anim.repeatCount = .infinity
+                    anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    anim.timeOffset = Double(idx) * 0.13
+                    anim.preferredFrameRateRange = frameRange
+                    item.add(anim, forKey: "dotPulse")
+                    item.transform = CATransform3DIdentity
+                } else {
+                    item.transform = CATransform3DMakeScale(0.55, 0.55, 1.0)
                 }
-                .frame(width: w, height: 12)
 
             case .vinyl:
-                let angle = isPlaying ? (t.truncatingRemainder(dividingBy: 3.0) / 3.0) * 360.0 : 0.0
-                ZStack {
-                    Circle()
-                        .stroke(tint, lineWidth: 1.4)
-                    Circle()
-                        .trim(from: 0.0, to: 0.35)
-                        .stroke(tint.opacity(0.65), lineWidth: 1.0)
-                        .padding(2.2)
-                    Circle()
-                        .fill(tint)
-                        .frame(width: 2.5, height: 2.5)
+                if shouldAnimate {
+                    let anim = CABasicAnimation(keyPath: "transform.rotation.z")
+                    anim.fromValue = 0.0
+                    anim.toValue = -Double.pi * 2.0
+                    anim.duration = 3.0
+                    anim.repeatCount = .infinity
+                    anim.preferredFrameRateRange = frameRange
+                    item.add(anim, forKey: "vinylSpin")
+                } else {
+                    item.transform = CATransform3DIdentity
                 }
-                .frame(width: 12, height: 12)
-                .rotationEffect(.degrees(angle))
-                .frame(width: w, height: 12)
 
             case .note:
-                let pulse = isPlaying ? (0.88 + 0.14 * sin(t * 5.0)) : 0.9
-                Image(systemName: "music.note")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .scaleEffect(pulse)
-                    .frame(width: w, height: 12)
+                if shouldAnimate {
+                    let anim = CABasicAnimation(keyPath: "transform.scale")
+                    anim.fromValue = 0.88
+                    anim.toValue = 1.02
+                    anim.duration = 0.65
+                    anim.autoreverses = true
+                    anim.repeatCount = .infinity
+                    anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    anim.preferredFrameRateRange = frameRange
+                    item.add(anim, forKey: "notePulse")
+                    item.transform = CATransform3DIdentity
+                } else {
+                    item.transform = CATransform3DMakeScale(0.9, 0.9, 1.0)
+                }
+
+            case .wave:
+                break
             }
         }
     }
@@ -106,6 +379,8 @@ struct EqualizerIconView: View {
 struct KaraokeLineView: View {
     let text: String
     let state: LyricsState
+    var line: LyricLine?
+    var nextTimestamp: Double?
     let font: Font
     /// Same font as `font`, for measuring word boundaries; nil keeps the character-share edge.
     var measureFont: NSFont?
@@ -125,8 +400,8 @@ struct KaraokeLineView: View {
         KaraokeSweepView(
             text: text,
             state: state,
-            line: state.activeLine,
-            nextTimestamp: state.activeLineNextTimestamp,
+            line: line ?? state.activeLine,
+            nextTimestamp: nextTimestamp ?? state.activeLineNextTimestamp,
             anchorPosition: state.playbackAnchorPosition,
             anchorDate: state.playbackAnchorDate,
             playbackRate: state.playbackRate,
@@ -271,6 +546,26 @@ struct LyricsOverlayView: View {
         }
     }
 
+    private var leadKaraokeView: some View {
+        OverlayHiddenPaused(visibilityState: state.visibilityState) { hidden in
+            KaraokeLineView(
+                text: state.currentText,
+                state: state,
+                font: state.fontOption.font(size: state.fontSize, weight: state.fontWeight),
+                measureFont: state.fontOption.nsFont(size: state.fontSize, weight: state.fontWeight),
+                unsungColor: activeUnsungColor,
+                sungColor: activeSungColor,
+                karaokeEnabled: state.karaokeAnimationEnabled,
+                isPlaying: !hidden && state.isEnabled && state.isPlaying,
+                lowCPUMode: state.lowCPUMode,
+                sweepFrameRate: state.sweepFrameRate,
+                glowEnabled: state.karaokeGlowEnabled,
+                wordPopEnabled: state.wordPopEnabled,
+                typingCaretEnabled: state.typingCaretEnabled
+            )
+        }
+    }
+
     var body: some View {
         ZStack(alignment: .leading) {
             activeBackdropColor
@@ -289,35 +584,70 @@ struct LyricsOverlayView: View {
                     }
                 }
 
-                ZStack(alignment: .leading) {
-                    OverlayHiddenPaused(visibilityState: state.visibilityState) { hidden in
-                        KaraokeLineView(
-                            text: state.currentText,
-                            state: state,
-                            font: state.fontOption.font(size: state.fontSize, weight: state.fontWeight),
-                            measureFont: state.fontOption.nsFont(size: state.fontSize, weight: state.fontWeight),
-                            unsungColor: activeUnsungColor,
-                            sungColor: activeSungColor,
-                            karaokeEnabled: state.karaokeAnimationEnabled,
-                            isPlaying: !hidden && state.isEnabled && state.isPlaying,
-                            lowCPUMode: state.lowCPUMode,
-                            sweepFrameRate: state.sweepFrameRate,
-                            glowEnabled: state.karaokeGlowEnabled,
-                            wordPopEnabled: state.wordPopEnabled,
-                            typingCaretEnabled: state.typingCaretEnabled
+                GeometryReader { geo in
+                    let totalWidth = geo.size.width
+                    let showBacking = totalWidth >= 140
+                        && state.separateBackingVocalSweep
+                        && state.activeBackingLine != nil
+                        && !state.activeBackingText.isEmpty
+                    let backingCap = min(150.0, max(0.0, totalWidth * 0.35))
+
+                    HStack(spacing: 7) {
+                        ZStack(alignment: .leading) {
+                            if state.lineTransitionStyle == .none {
+                                leadKaraokeView
+                            } else {
+                                leadKaraokeView
+                                    .id(
+                                        "\(state.currentLineId)-\(state.romanizeJapanese)-\(state.romanizeKorean)-\(state.romanizeChinese)-\(state.translateLyrics)-\(state.translationLanguage.rawValue)"
+                                    )
+                                    .transition(LineTransition.transition(for: state.lineTransitionStyle))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        // Old and new line overlap in one clipped slot, so slides travel the bar instead of spilling out of it.
+                        .clipped()
+                        .animation(
+                            LineTransition.animation(for: state.lineTransitionStyle, duration: state.lineTransitionDuration),
+                            value: state.currentLineId
                         )
+
+                        if showBacking, let backingLine = state.activeBackingLine {
+                            let backingFontSize = max(9.5, state.fontSize - 2.0)
+                            let baseNSFont = state.fontOption.nsFont(size: backingFontSize, weight: state.fontWeight)
+                            let backingMeasureFont = NSFontManager.shared.convert(baseNSFont, toHaveTrait: .italicFontMask)
+                            let measuredWidth = ceil(
+                                (state.activeBackingText as NSString).size(withAttributes: [.font: backingMeasureFont]).width
+                            ) + 8
+                            OverlayHiddenPaused(visibilityState: state.visibilityState) { hidden in
+                                KaraokeLineView(
+                                    text: state.activeBackingText,
+                                    state: state,
+                                    line: backingLine,
+                                    nextTimestamp: state.activeBackingEndTimestamp,
+                                    font: state.fontOption.font(size: backingFontSize, weight: state.fontWeight).italic(),
+                                    measureFont: backingMeasureFont,
+                                    unsungColor: activeUnsungColor.opacity(0.75),
+                                    sungColor: activeSungColor.opacity(0.85),
+                                    karaokeEnabled: state.karaokeAnimationEnabled,
+                                    isPlaying: !hidden && state.isEnabled && state.isPlaying,
+                                    lowCPUMode: state.lowCPUMode,
+                                    sweepFrameRate: state.sweepFrameRate,
+                                    glowEnabled: false,
+                                    wordPopEnabled: state.wordPopEnabled,
+                                    typingCaretEnabled: false
+                                )
+                            }
+                            .id(state.activeBackingLineId)
+                            .frame(width: min(backingCap, max(24, measuredWidth)))
+                            .clipped()
+                            .transition(.opacity.combined(with: .move(edge: .trailing)))
+                        }
                     }
-                    .id(
-                        "\(state.currentLineId)-\(state.romanizeJapanese)-\(state.romanizeKorean)-\(state.romanizeChinese)-\(state.translateLyrics)-\(state.translationLanguage.rawValue)"
-                    )
-                    .transition(LineTransition.transition(for: state.lineTransitionStyle))
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+                    .animation(.easeInOut(duration: 0.2), value: state.activeBackingLineId)
                 }
-                // Old and new line overlap in one clipped slot, so slides travel the bar instead of spilling out of it.
-                .clipped()
-                .animation(
-                    LineTransition.animation(for: state.lineTransitionStyle, duration: state.lineTransitionDuration),
-                    value: state.currentLineId
-                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if state.showTrackTitle, !state.trackSummary.isEmpty, state.trackSummary != "Not Playing" {
                     OverlayHiddenPaused(visibilityState: state.visibilityState) { hidden in
@@ -738,19 +1068,21 @@ private struct ElapsedTimeLabelView: View {
     let color: Color
     let isPlaying: Bool
 
-    @State private var clockRevision: UInt64 = 0
-
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0, paused: !isPlaying)) { timeline in
-            Text(ElapsedTimeFormatter.format(state.currentPlaybackPosition(at: timeline.date)))
-                .font(.system(size: 10.5, weight: .regular).monospacedDigit())
-                .foregroundStyle(color)
-                .fixedSize(horizontal: true, vertical: false)
+        if isPlaying {
+            TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
+                timeText(for: state.currentPlaybackPosition(at: timeline.date))
+            }
+        } else {
+            timeText(for: state.currentPlaybackPosition(at: Date()))
         }
-        .id(clockRevision)
-        .onReceive(state.playbackClockDidChange) { revision in
-            clockRevision = revision
-        }
+    }
+
+    private func timeText(for seconds: Double) -> some View {
+        Text(ElapsedTimeFormatter.format(seconds))
+            .font(.system(size: 10.5, weight: .regular).monospacedDigit())
+            .foregroundStyle(color)
+            .fixedSize(horizontal: true, vertical: false)
     }
 }
 

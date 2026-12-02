@@ -547,7 +547,9 @@ enum ChorusSelfSimilarity {
                 timestamp: best.start,
                 duration: best.template.line.duration,
                 text: target.text,
-                words: words
+                words: words,
+                vocalRole: target.vocalRole,
+                parentLineId: target.parentLineId
             )
             recovered.insert(target.id)
         }

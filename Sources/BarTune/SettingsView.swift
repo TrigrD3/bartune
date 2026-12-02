@@ -627,6 +627,12 @@ struct SettingsView: View {
                 }
                 .padding(.leading, 20)
                 .disabled(!state.karaokeAnimationEnabled)
+
+                Toggle("Separate backing vocal sweep", isOn: $state.separateBackingVocalSweep)
+                    .help("Shows overlapping or parenthetical backing vocals in an independent secondary sweep.")
+                Text("Keeps overlapping or parenthetical backing vocals in their own sweep without replacing the lead line.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } header: {
                 Text("Karaoke Sweep")
             } footer: {

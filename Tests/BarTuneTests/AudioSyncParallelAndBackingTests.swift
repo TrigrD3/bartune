@@ -1,0 +1,498 @@
+@testable import BarTune
+import XCTest
+
+final class AudioSyncParallelAndBackingTests: XCTestCase {
+    private final class MockVocalSeparator: VocalIsolating, @unchecked Sendable {
+        func vocals(left: [Float], right: [Float]) -> (left: [Float], right: [Float]) {
+            (left, right)
+        }
+    }
+
+    private final class MockChunkTranscriber: AudioChunkTranscribing, @unchecked Sendable {
+        func transcribe(_ request: AudioSyncManager.AudioChunkRequest) -> [RecognizedAudioWord] {
+            []
+        }
+
+        func finishRun(continuesAfterGap: Bool) -> [RecognizedAudioWord] {
+            []
+        }
+
+        func shutdown() {}
+    }
+
+    private final class MockCapture: AudioCaptureProviding {
+        var onAudioSamples: (@Sendable (CapturedAudio) -> Void)?
+        var onCaptureFailure: (@Sendable (Error) -> Void)?
+        var onStart: (() -> Void)?
+        var started = false
+
+        @MainActor
+        func start(targetBundleIds: Set<String>, sampleRate: Int) {
+            started = true
+            onStart?()
+        }
+
+        @MainActor
+        func stop() {
+            started = false
+        }
+    }
+
+    @MainActor
+    func testZeroLockCachedRecordRetriesWithVocalIsolationAndSettlesOnceIsolated() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BarTuneParallelTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suite = "BarTuneTests.Parallel.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.vocalIsolationMode = .automatic
+        state.isPlaying = true
+
+        let lines = (0..<12).map { idx in
+            LyricLine(id: idx, timestamp: Double(idx * 4 + 2), duration: 3.0, text: "Line \(idx) lyrics")
+        }
+        let track = TrackInfo(id: "spotify:track:zero-lock", title: "Dense", artist: "Artist", album: "Album", duration: 60, artworkURL: nil)
+        let cache = AudioSyncedLyricsCache(directory: tempDir, maxEntries: 10)
+
+        let unisolatedRecord = AudioSyncedLyricsRecord(
+            trackId: track.id,
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: nil,
+            alignedLineCount: 0,
+            alignedLineIDs: [],
+            sourceLineCount: lines.count,
+            lines: lines,
+            heardWords: [],
+            lockedLineIDs: [],
+            attemptedLineIDs: Array(0..<12),
+            lockedAtPlayStart: 0,
+            newlyLockedLineIDs: [],
+            usedVocalIsolation: false
+        )
+        cache.save(unisolatedRecord)
+
+        let capture = MockCapture()
+        let syncLaunchExpectation = expectation(description: "launch vocal separator on 0-lock retry")
+        let deps = AudioSyncManager.Dependencies(
+            capture: capture,
+            cacheQueue: DispatchQueue(label: "test.cache.queue"),
+            hasScreenCaptureAccess: { true },
+            requestScreenCaptureAccess: {},
+            chunkDurationSeconds: 12.0,
+            usesProcessTap: false,
+            launchLyricsAligner: { _, _ in MockChunkTranscriber() },
+            isVocalSeparatorInstalled: { true },
+            launchVocalSeparator: {
+                syncLaunchExpectation.fulfill()
+                return MockVocalSeparator()
+            }
+        )
+
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        let loadDone = expectation(description: "first load")
+        manager.handleTrackLoaded(track: track, rawLines: lines) {
+            loadDone.fulfill()
+        }
+        await fulfillment(of: [loadDone, syncLaunchExpectation], timeout: 5.0)
+        manager.stop()
+
+        // Once usedVocalIsolation == true is cached with 0 locks, it settles without re-starting live capture.
+        let isolatedRecord = AudioSyncedLyricsRecord(
+            trackId: track.id,
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: nil,
+            alignedLineCount: 0,
+            alignedLineIDs: [],
+            sourceLineCount: lines.count,
+            lines: lines,
+            heardWords: [],
+            lockedLineIDs: [],
+            attemptedLineIDs: Array(0..<12),
+            lockedAtPlayStart: 0,
+            newlyLockedLineIDs: [],
+            usedVocalIsolation: true
+        )
+        cache.save(isolatedRecord)
+
+        let capture2 = MockCapture()
+        let deps2 = AudioSyncManager.Dependencies(
+            capture: capture2,
+            cacheQueue: DispatchQueue(label: "test.cache2.queue"),
+            hasScreenCaptureAccess: { true },
+            requestScreenCaptureAccess: {},
+            chunkDurationSeconds: 12.0,
+            usesProcessTap: false,
+            launchLyricsAligner: { _, _ in MockChunkTranscriber() },
+            isVocalSeparatorInstalled: { true },
+            launchVocalSeparator: {
+                XCTFail("Should not launch vocal separator again after isolated pass already settled")
+                return MockVocalSeparator()
+            }
+        )
+        let manager2 = AudioSyncManager(state: state, cache: cache, dependencies: deps2)
+        let loadDone2 = expectation(description: "second load")
+        manager2.handleTrackLoaded(track: track, rawLines: lines) {
+            loadDone2.fulfill()
+        }
+        await fulfillment(of: [loadDone2], timeout: 5.0)
+        XCTAssertFalse(capture2.started)
+        manager2.stop()
+    }
+
+    func testOverlappingLeadAndBackingLinesPreserveRoleAndAvoidTruncation() {
+        let lead = LyricLine(
+            id: 0,
+            timestamp: 10.0,
+            duration: 5.0,
+            text: "Hold on to me",
+            words: [
+                WordTimestamp(timestamp: 10.0, duration: 0.9, text: "Hold "),
+                WordTimestamp(timestamp: 10.9, duration: 1.1, text: "on "),
+                WordTimestamp(timestamp: 12.0, duration: 1.2, text: "to "),
+                WordTimestamp(timestamp: 13.2, duration: 1.8, text: "me"),
+            ],
+            vocalRole: .lead
+        )
+        let backing = LyricLine(
+            id: 1,
+            timestamp: 12.0,
+            duration: 1.8,
+            text: "(hold on)",
+            words: [
+                WordTimestamp(timestamp: 12.0, duration: 0.8, text: "(hold "),
+                WordTimestamp(timestamp: 12.8, duration: 1.0, text: "on)"),
+            ],
+            vocalRole: .backing
+        )
+        let nextLead = LyricLine(
+            id: 2,
+            timestamp: 16.0,
+            duration: 2.0,
+            text: "Forever now",
+            words: [
+                WordTimestamp(timestamp: 16.0, duration: 1.0, text: "Forever "),
+                WordTimestamp(timestamp: 17.0, duration: 1.0, text: "now"),
+            ],
+            vocalRole: .lead
+        )
+
+        // Lead line runs 10..15 while backing overlaps at 12..13.8 — must NOT be flagged corrupted.
+        XCTAssertFalse(LyricsAudioAligner.hasCorruptedWordTiming(lead, nextLineTimestamp: nextLead.timestamp))
+
+        let preserved = LyricsAudioAligner.preservingTrustworthyProviderTimings(
+            in: [lead, backing, nextLead],
+            sourceLines: [lead, backing, nextLead],
+            matchedLineIDs: [0, 1, 2],
+            lockedLineIDs: [0, 2]
+        )
+        XCTAssertEqual(preserved.count, 3)
+        XCTAssertEqual(preserved[0].duration ?? 0, 5.0, accuracy: 0.001)
+        XCTAssertEqual(preserved[0].effectiveVocalRole, .lead)
+        XCTAssertEqual(preserved[1].effectiveVocalRole, .backing)
+        XCTAssertEqual(preserved[1].timestamp, 12.0, accuracy: 0.001)
+    }
+
+    func testRecognitionAudioPreservesSeparatedSideChannel() throws {
+        // Center + wide-panned stereo signal at 44.1 kHz
+        let count = 4410
+        let mid = [Float](repeating: 0.4, count: count)
+        let side = [Float](repeating: 0.25, count: count)
+        let separator = MockVocalSeparator()
+
+        let result = try XCTUnwrap(
+            AudioSyncManager.recognitionAudio(mid: mid, side: side, sampleRate: 44100, separator: separator)
+        )
+        XCTAssertEqual(result.sampleRate, 16000)
+        XCTAssertNotNil(result.vocalSeparationSeconds)
+        XCTAssertFalse(result.samples.isEmpty)
+        XCTAssertEqual(result.side.count, result.samples.count)
+    }
+
+    func testReconcilePrecedingBoundaryPreservesOppositeRoleLines() {
+        let leadWord = WordTimestamp(timestamp: 10.0, duration: 3.5, text: "hello", vocalRole: .lead)
+        let backingWord = WordTimestamp(timestamp: 11.0, duration: 2.0, text: "ooh", vocalRole: .backing)
+        var lines: [LyricLine] = [
+            LyricLine(id: 0, timestamp: 10.0, duration: 4.0, text: "hello", words: [leadWord], vocalRole: .lead),
+            LyricLine(id: 1, timestamp: 11.0, duration: 2.0, text: "(ooh)", words: [backingWord], vocalRole: .backing, parentLineId: 0),
+            LyricLine(id: 2, timestamp: 13.8, text: ""),
+            LyricLine(id: 3, timestamp: 12.5, duration: 2.0, text: "world", vocalRole: .lead),
+        ]
+
+        LyricsAudioAligner.reconcilePrecedingBoundary(
+            in: &lines,
+            before: 3,
+            targetStart: 12.5,
+            ignoringStructuralTags: true,
+            matchingRole: .lead
+        )
+
+        // Opposite-role backing line must not be modified or stripped of word sync.
+        XCTAssertEqual(lines[1].timestamp, 11.0, accuracy: 0.001)
+        XCTAssertEqual(lines[1].duration ?? 0, 2.0, accuracy: 0.001)
+        XCTAssertEqual(lines[1].words, [backingWord])
+        // Intervening blank marker is pulled back before targetStart, and lead line 0 is trimmed.
+        XCTAssertLessThan(lines[2].timestamp, 12.5)
+        XCTAssertLessThanOrEqual(lines[0].timestamp + (lines[0].duration ?? 0), lines[2].timestamp + 1e-6)
+    }
+
+    func testAudioSyncedLyricsRecordIsReliableAcceptsOverlappingBackingVocals() {
+        let overlappingLines = [
+            LyricLine(id: 0, timestamp: 10.0, duration: 3.0, text: "Lead one", vocalRole: .lead),
+            LyricLine(id: 1, timestamp: 10.05, duration: 1.5, text: "(Backing)", vocalRole: .backing, parentLineId: 0),
+            LyricLine(id: 2, timestamp: 14.0, duration: 2.0, text: "Lead two", vocalRole: .lead),
+        ]
+        let overlappingRecord = AudioSyncedLyricsRecord(
+            trackId: "overlap",
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0.0,
+            alignedLineCount: 3,
+            lines: overlappingLines
+        )
+        XCTAssertTrue(overlappingRecord.isReliable(expectedSourceLineCount: 3))
+
+        let sameRoleTooClose = [
+            LyricLine(id: 0, timestamp: 10.0, duration: 1.0, text: "Lead one", vocalRole: .lead),
+            LyricLine(id: 1, timestamp: 10.05, duration: 1.0, text: "Lead two", vocalRole: .lead),
+        ]
+        let invalidRecord = AudioSyncedLyricsRecord(
+            trackId: "too-close",
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0.0,
+            alignedLineCount: 2,
+            lines: sameRoleTooClose
+        )
+        XCTAssertFalse(invalidRecord.isReliable(expectedSourceLineCount: 2))
+    }
+
+    func testRestoreUnmatchedProviderTimingAllowsCrossingLeadAndBackingTimelines() {
+        let sourceLines = [
+            LyricLine(id: 0, timestamp: 10.0, duration: 2.0, text: "Lead", words: [
+                WordTimestamp(timestamp: 10.0, duration: 1.0, text: "Lead"),
+                WordTimestamp(timestamp: 11.0, duration: 1.0, text: "line"),
+            ], vocalRole: .lead),
+            LyricLine(id: 1, timestamp: 11.0, duration: 1.0, text: "(Ooh)", words: [
+                WordTimestamp(timestamp: 11.0, duration: 0.5, text: "Ooh"),
+                WordTimestamp(timestamp: 11.5, duration: 0.5, text: "yeah"),
+            ], vocalRole: .backing, parentLineId: 0),
+        ]
+        // Lead recovers provider timestamp (10.0), while locked backing stays at 9.5 -> [10.0, 9.5].
+        let aligned = [
+            LyricLine(id: 0, timestamp: 9.0, duration: 2.0, text: "Lead", vocalRole: .lead),
+            LyricLine(id: 1, timestamp: 9.5, duration: 1.0, text: "(Ooh)", vocalRole: .backing, parentLineId: 0),
+        ]
+        let restored = LyricsAudioAligner.preservingTrustworthyProviderTimings(
+            in: aligned,
+            sourceLines: sourceLines,
+            matchedLineIDs: [1],
+            lockedLineIDs: [1],
+            medianOffset: 0.0
+        )
+        XCTAssertEqual(restored[0].timestamp, 10.0, accuracy: 0.01)
+        XCTAssertEqual(restored[1].timestamp, 9.5, accuracy: 0.01)
+
+        let record = AudioSyncedLyricsRecord(
+            trackId: "crossing",
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0.0,
+            alignedLineCount: 2,
+            lines: restored
+        )
+        XCTAssertTrue(record.isReliable(expectedSourceLineCount: 2))
+    }
+
+    @MainActor
+    func testNonMatchingCacheDoesNotCarryUsedVocalIsolationAndRetryKeepsLocks() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BarTuneParallelTests2-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suite = "BarTuneTests.Parallel2.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.vocalIsolationMode = .automatic
+        state.isPlaying = true
+
+        let lines = (0..<20).map { idx in
+            LyricLine(id: idx, timestamp: Double(idx * 4 + 2), duration: 3.0, text: "Line \(idx) lyrics")
+        }
+        let track = TrackInfo(id: "spotify:track:partial-retry", title: "Song", artist: "Artist", album: "Album", duration: 100, artworkURL: nil)
+        let cache = AudioSyncedLyricsCache(directory: tempDir, maxEntries: 10)
+
+        // 5 locked lines + 15 settled misses -> qualifies for Automatic retry while preserving the 5 locks.
+        let partialRecord = AudioSyncedLyricsRecord(
+            trackId: track.id,
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0.5,
+            alignedLineCount: 5,
+            alignedLineIDs: Array(0..<5),
+            sourceLineCount: lines.count,
+            lines: lines.enumerated().map { idx, line in
+                idx < 5
+                    ? LyricLine(id: line.id, timestamp: line.timestamp + 0.5, duration: line.duration, text: line.text)
+                    : line
+            },
+            heardWords: [],
+            lockedLineIDs: Array(0..<5),
+            attemptedLineIDs: Array(5..<20),
+            lockedAtPlayStart: 0,
+            newlyLockedLineIDs: Array(0..<5),
+            usedVocalIsolation: false
+        )
+        cache.save(partialRecord)
+
+        let capture = MockCapture()
+        let syncLaunchExpectation = expectation(description: "launch vocal separator on partial-lock retry")
+        let deps = AudioSyncManager.Dependencies(
+            capture: capture,
+            cacheQueue: DispatchQueue(label: "test.cache.queue2"),
+            hasScreenCaptureAccess: { true },
+            requestScreenCaptureAccess: {},
+            chunkDurationSeconds: 12.0,
+            usesProcessTap: false,
+            launchLyricsAligner: { _, _ in MockChunkTranscriber() },
+            isVocalSeparatorInstalled: { true },
+            launchVocalSeparator: {
+                syncLaunchExpectation.fulfill()
+                return MockVocalSeparator()
+            }
+        )
+
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        let loadDone = expectation(description: "load partial retry")
+        manager.handleTrackLoaded(track: track, rawLines: lines) {
+            loadDone.fulfill()
+        }
+        await fulfillment(of: [loadDone, syncLaunchExpectation], timeout: 5.0)
+        // Cached 5 locks must still be displayed immediately on retry.
+        XCTAssertEqual(state.rawLyricLines.first?.timestamp ?? -1, 2.5, accuracy: 0.01)
+        manager.stop()
+    }
+
+    @MainActor
+    func testTrackSwitchDuringInFlightIsolatedChunkPreservesUsedVocalIsolationInTail() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BarTuneParallelTests3-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suite = "BarTuneTests.Parallel3.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        final class BlockingTranscriber: AudioChunkTranscribing, LineAttemptReporting, @unchecked Sendable {
+            let onStarted: @Sendable () -> Void
+            let gate = DispatchSemaphore(value: 0)
+            var attemptedLineIDs: Set<Int> { [0, 1] }
+            var confidentLineIDs: Set<Int> { [0, 1] }
+            var nearlyConfidentLineIDs: Set<Int> { [] }
+            func discardStaleOffset(lockedLineIDs _: Set<Int>) -> Bool {
+                false
+            }
+
+            init(onStarted: @escaping @Sendable () -> Void) {
+                self.onStarted = onStarted
+            }
+
+            func transcribe(_ request: AudioSyncManager.AudioChunkRequest) -> [RecognizedAudioWord] {
+                onStarted()
+                _ = gate.wait(timeout: .now() + 2.0)
+                return [
+                    RecognizedAudioWord(text: "line", startTime: 2.0, duration: 0.4, confidence: 1.0, sourceLineId: 0),
+                    RecognizedAudioWord(text: "one", startTime: 2.5, duration: 0.4, confidence: 1.0, sourceLineId: 0),
+                    RecognizedAudioWord(text: "line", startTime: 5.0, duration: 0.4, confidence: 1.0, sourceLineId: 1),
+                    RecognizedAudioWord(text: "two", startTime: 5.5, duration: 0.4, confidence: 1.0, sourceLineId: 1),
+                ]
+            }
+
+            func finishRun(continuesAfterGap: Bool) -> [RecognizedAudioWord] {
+                []
+            }
+            func shutdown() {}
+        }
+
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.vocalIsolationMode = .on
+        state.isPlaying = true
+
+        let track1 = TrackInfo(id: "spotify:track:inflight-1", title: "One", artist: "Artist", album: "Album", duration: 60, artworkURL: nil)
+        let track2 = TrackInfo(id: "spotify:track:inflight-2", title: "Two", artist: "Artist", album: "Album", duration: 60, artworkURL: nil)
+        let lines = [
+            LyricLine(id: 0, timestamp: 2.0, duration: 2.0, text: "Line one"),
+            LyricLine(id: 1, timestamp: 5.0, duration: 2.0, text: "Line two"),
+        ]
+        let cache = AudioSyncedLyricsCache(directory: tempDir, maxEntries: 10)
+        let cacheQueue = DispatchQueue(label: "test.cache.queue3")
+        let capture = MockCapture()
+        let captureStarted = expectation(description: "capture started")
+        capture.onStart = { captureStarted.fulfill() }
+        let chunkStarted = expectation(description: "first isolated chunk started")
+        var didFulfillChunk = false
+        let transcriber = BlockingTranscriber {
+            if !didFulfillChunk {
+                didFulfillChunk = true
+                chunkStarted.fulfill()
+            }
+        }
+
+        let deps = AudioSyncManager.Dependencies(
+            capture: capture,
+            cacheQueue: cacheQueue,
+            hasScreenCaptureAccess: { true },
+            requestScreenCaptureAccess: {},
+            chunkDurationSeconds: 1.0,
+            usesProcessTap: false,
+            launchLyricsAligner: { _, _ in transcriber },
+            isVocalSeparatorInstalled: { true },
+            launchVocalSeparator: { MockVocalSeparator() }
+        )
+
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        let loadDone = expectation(description: "track 1 loaded")
+        manager.handleTrackLoaded(track: track1, rawLines: lines) {
+            loadDone.fulfill()
+        }
+        await fulfillment(of: [loadDone, captureStarted], timeout: 5.0)
+        capture.onStart = nil
+
+        state.updatePlayback(isPlaying: true, position: 0.0)
+        let samples = [Float](repeating: 0.25, count: 48000)
+        let onAudioSamples = try XCTUnwrap(capture.onAudioSamples)
+        onAudioSamples(CapturedAudio(
+            samples: samples,
+            side: samples,
+            sampleRate: 48000,
+            capturedAt: 0.0
+        ))
+        await fulfillment(of: [chunkStarted], timeout: 3.0)
+
+        // Switch tracks while the first isolated chunk is still in flight, then unblock it.
+        manager.handleTrackLoaded(track: track2, rawLines: lines)
+        transcriber.gate.signal()
+
+        // Wait briefly for tail finalizer to persist track1's record.
+        for _ in 0..<40 {
+            if let saved = cacheQueue.sync(execute: { cache.load(trackId: track1.id) }) {
+                XCTAssertTrue(saved.usedVocalIsolation)
+                manager.stop()
+                return
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTFail("Expected tail finalizer to save record for track1 with usedVocalIsolation == true")
+        manager.stop()
+    }
+}

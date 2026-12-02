@@ -85,7 +85,9 @@ struct KaraokeSweepView: NSViewRepresentable {
             text: text,
             state: state,
             line: line,
-            nextTimestamp: (state.activeLine == line) ? state.activeLineNextTimestamp : nextTimestamp,
+            nextTimestamp: (state.activeLine == line)
+                ? state.activeLineNextTimestamp
+                : (state.activeBackingLine == line ? state.activeBackingEndTimestamp : nextTimestamp),
             anchorPosition: state.playbackAnchorPosition,
             anchorDate: state.playbackAnchorDate,
             playbackRate: state.playbackRate,
@@ -119,6 +121,7 @@ final class KaraokeSweepNSView: NSView {
         let backingScale: CGFloat
         let appearanceName: String
         let karaokeEnabled: Bool
+        let glowEnabled: Bool
         let needsWhiteCopy: Bool
     }
 
@@ -128,7 +131,26 @@ final class KaraokeSweepNSView: NSView {
         let textHeight: CGFloat
         let ascent: CGFloat
         let descent: CGFloat
+        let glowPadding: CGFloat
     }
+
+    private struct WordPopLayers {
+        let transformLayer = CALayer()
+        let contentLayer = CALayer()
+        let spanMask = CALayer()
+        let unsungLayer = CALayer()
+        let sungGlowLayer = CALayer()
+        let sungLayer = CALayer()
+        let sweepMaskGroup = CALayer()
+        let sweepSolidLayer = CALayer()
+        let sweepFeatherLayer = CAGradientLayer()
+        let brightnessLayer = CALayer()
+        let baseCutoutMask = CAShapeLayer()
+    }
+
+    private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
+    private static let bakedGlowBlur: CGFloat = 4
+    private static let bakedGlowPadding: CGFloat = 8
 
     private let scrollContainerLayer = CALayer()
     private let baseSweptLayer = CALayer()
@@ -139,18 +161,7 @@ final class KaraokeSweepNSView: NSView {
     private let sweepSolidLayer = CALayer()
     private let sweepFeatherLayer = CAGradientLayer()
 
-    private let popTransformLayer = CALayer()
-    private let popContentLayer = CALayer()
-    private let popSpanMask = CALayer()
-    private let popUnsungLayer = CALayer()
-    private let popSungGlowLayer = CALayer()
-    private let popSungLayer = CALayer()
-    private let popSweepMaskGroup = CALayer()
-    private let popSweepSolidLayer = CALayer()
-    private let popSweepFeatherLayer = CAGradientLayer()
-    private let popBrightnessLayer = CALayer()
-
-    private let baseCutoutMask = CAShapeLayer()
+    private var wordPopLayers: WordPopLayers?
     private let caretLayer = CALayer()
 
     private var currentRenderKey: RenderKey?
@@ -167,7 +178,8 @@ final class KaraokeSweepNSView: NSView {
         imageWidth: 1,
         textHeight: 16,
         ascent: 13,
-        descent: 3
+        descent: 3,
+        glowPadding: 0
     )
     private var lastAppliedScale: CGFloat?
     private var lastAppliedMaxFPS: Int?
@@ -304,46 +316,60 @@ final class KaraokeSweepNSView: NSView {
 
         setupSweepMask(group: sweepMaskGroup, solid: sweepSolidLayer, feather: sweepFeatherLayer)
 
-        popTransformLayer.anchorPoint = CGPoint(x: 0, y: 0)
-        popTransformLayer.masksToBounds = false
-        popTransformLayer.shadowOffset = .zero
-        popTransformLayer.isHidden = true
-        scrollContainerLayer.addSublayer(popTransformLayer)
-
-        popContentLayer.anchorPoint = CGPoint(x: 0, y: 0)
-        popContentLayer.masksToBounds = false
-        popTransformLayer.addSublayer(popContentLayer)
-
-        popSpanMask.anchorPoint = CGPoint(x: 0, y: 0)
-        popSpanMask.backgroundColor = NSColor.white.cgColor
-        popContentLayer.mask = popSpanMask
-
-        popUnsungLayer.contentsGravity = .left
-        popContentLayer.addSublayer(popUnsungLayer)
-
-        popSungGlowLayer.anchorPoint = CGPoint(x: 0, y: 0)
-        popSungGlowLayer.masksToBounds = false
-        popSungGlowLayer.shadowOffset = .zero
-        popContentLayer.addSublayer(popSungGlowLayer)
-
-        popSungLayer.contentsGravity = .left
-        popSungGlowLayer.addSublayer(popSungLayer)
-
-        setupSweepMask(group: popSweepMaskGroup, solid: popSweepSolidLayer, feather: popSweepFeatherLayer)
-        popSungLayer.mask = popSweepMaskGroup
-
-        popBrightnessLayer.contentsGravity = .left
-        popBrightnessLayer.opacity = 0
-        popContentLayer.addSublayer(popBrightnessLayer)
-
-        baseCutoutMask.anchorPoint = CGPoint(x: 0, y: 0)
-        baseCutoutMask.fillRule = .evenOdd
-        baseCutoutMask.fillColor = NSColor.white.cgColor
-
         caretLayer.anchorPoint = CGPoint(x: 0, y: 0.5)
         caretLayer.cornerRadius = KaraokeLineView.caretWidth / 2
         caretLayer.isHidden = true
         scrollContainerLayer.addSublayer(caretLayer)
+    }
+
+    private func ensureWordPopLayers() -> WordPopLayers {
+        if let existing = wordPopLayers {
+            return existing
+        }
+        let pop = WordPopLayers()
+        pop.transformLayer.anchorPoint = CGPoint(x: 0, y: 0)
+        pop.transformLayer.masksToBounds = false
+        pop.transformLayer.shadowOffset = .zero
+        pop.transformLayer.isHidden = true
+        scrollContainerLayer.addSublayer(pop.transformLayer)
+
+        pop.contentLayer.anchorPoint = CGPoint(x: 0, y: 0)
+        pop.contentLayer.masksToBounds = false
+        pop.transformLayer.addSublayer(pop.contentLayer)
+
+        pop.spanMask.anchorPoint = CGPoint(x: 0, y: 0)
+        pop.spanMask.backgroundColor = NSColor.white.cgColor
+        pop.contentLayer.mask = pop.spanMask
+
+        pop.unsungLayer.contentsGravity = .left
+        pop.contentLayer.addSublayer(pop.unsungLayer)
+
+        pop.sungGlowLayer.anchorPoint = CGPoint(x: 0, y: 0)
+        pop.sungGlowLayer.masksToBounds = false
+        pop.sungGlowLayer.shadowOffset = .zero
+        pop.contentLayer.addSublayer(pop.sungGlowLayer)
+
+        pop.sungLayer.contentsGravity = .left
+        pop.sungGlowLayer.addSublayer(pop.sungLayer)
+
+        setupSweepMask(group: pop.sweepMaskGroup, solid: pop.sweepSolidLayer, feather: pop.sweepFeatherLayer)
+        pop.sungLayer.mask = pop.sweepMaskGroup
+
+        pop.brightnessLayer.contentsGravity = .left
+        pop.brightnessLayer.opacity = 0
+        pop.contentLayer.addSublayer(pop.brightnessLayer)
+
+        pop.baseCutoutMask.anchorPoint = CGPoint(x: 0, y: 0)
+        pop.baseCutoutMask.fillRule = .evenOdd
+        pop.baseCutoutMask.fillColor = NSColor.white.cgColor
+
+        pop.unsungLayer.contents = unsungLayer.contents
+        pop.sungLayer.contents = sungLayer.contents
+        pop.unsungLayer.contentsScale = unsungLayer.contentsScale
+        pop.sungLayer.contentsScale = sungLayer.contentsScale
+
+        wordPopLayers = pop
+        return pop
     }
 
     private func setupSweepMask(group: CALayer, solid: CALayer, feather: CAGradientLayer) {
@@ -365,6 +391,7 @@ final class KaraokeSweepNSView: NSView {
                 guard !currentProps.state.isPlaying
                     || currentProps.line == nil
                     || currentProps.line == currentProps.state.activeLine
+                    || currentProps.line == currentProps.state.activeBackingLine
                 else { return }
                 self.apply(currentProps.refreshingClock(from: currentProps.state))
             }
@@ -393,6 +420,7 @@ final class KaraokeSweepNSView: NSView {
             backingScale: scale,
             appearanceName: effectiveAppearance.name.rawValue,
             karaokeEnabled: props.karaokeEnabled,
+            glowEnabled: props.glowEnabled,
             needsWhiteCopy: needsWhiteCopy
         )
 
@@ -473,17 +501,29 @@ final class KaraokeSweepNSView: NSView {
         let imageWidth = ceil(max(1, rawWidth))
         let textHeight = ceil(max(1, ascent + descent))
 
+        let glowPadding: CGFloat = props.glowEnabled ? Self.bakedGlowPadding : 0
+
         currentMetrics = TextMetrics(
             exactWidth: CGFloat(max(0, rawWidth)),
             imageWidth: imageWidth,
             textHeight: textHeight,
             ascent: ascent,
-            descent: descent
+            descent: descent,
+            glowPadding: glowPadding
         )
 
         let unsungAttr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: unsungColor])
         let unsungImg = renderTextCGImage(unsungAttr, width: imageWidth, height: textHeight, descent: descent, scale: scale)
-        let sungImg = renderTextCGImage(ctLine: ctLine, width: imageWidth, height: textHeight, descent: descent, scale: scale)
+        let glowColor: CGColor? = props.glowEnabled ? resolvedSungCGColor.copy(alpha: 0.55) : nil
+        let sungImg = renderTextCGImage(
+            ctLine: ctLine,
+            width: imageWidth,
+            height: textHeight,
+            descent: descent,
+            scale: scale,
+            padding: glowPadding,
+            glowColor: glowColor
+        )
         let whiteImg: CGImage? = if needsWhiteCopy {
             renderTextCGImage(
                 NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white]),
@@ -503,12 +543,21 @@ final class KaraokeSweepNSView: NSView {
         unsungLayer.contentsScale = scale
         sungLayer.contentsScale = scale
 
-        popUnsungLayer.contents = unsungImg
-        popSungLayer.contents = sungImg
-        popBrightnessLayer.contents = whiteImg
-        popUnsungLayer.contentsScale = scale
-        popSungLayer.contentsScale = scale
-        popBrightnessLayer.contentsScale = scale
+        if needsWhiteCopy {
+            let pop = ensureWordPopLayers()
+            pop.unsungLayer.contents = unsungImg
+            pop.sungLayer.contents = sungImg
+            pop.brightnessLayer.contents = whiteImg
+            pop.unsungLayer.contentsScale = scale
+            pop.sungLayer.contentsScale = scale
+            pop.brightnessLayer.contentsScale = scale
+        } else if let pop = wordPopLayers {
+            pop.unsungLayer.contents = unsungImg
+            pop.sungLayer.contents = sungImg
+            pop.brightnessLayer.contents = nil
+            pop.unsungLayer.contentsScale = scale
+            pop.sungLayer.contentsScale = scale
+        }
         CATransaction.commit()
         return text.isEmpty ? nil : ctLine
     }
@@ -534,21 +583,28 @@ final class KaraokeSweepNSView: NSView {
         width: CGFloat,
         height: CGFloat,
         descent: CGFloat,
-        scale: CGFloat
+        scale: CGFloat,
+        padding: CGFloat = 0,
+        glowColor: CGColor? = nil
     ) -> CGImage? {
-        let pxW = max(1, Int(ceil(width * scale)))
-        let pxH = max(1, Int(ceil(height * scale)))
+        let paddedWidth = width + padding * 2
+        let paddedHeight = height + padding * 2
+        let pxW = max(1, Int(ceil(paddedWidth * scale)))
+        let pxH = max(1, Int(ceil(paddedHeight * scale)))
         guard let ctx = CGContext(
             data: nil,
             width: pxW,
             height: pxH,
             bitsPerComponent: 8,
             bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: Self.deviceRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGImageByteOrderInfo.order32Host.rawValue
         ) else { return nil }
         ctx.scaleBy(x: scale, y: scale)
-        ctx.textPosition = CGPoint(x: 0, y: descent)
+        if let glowColor {
+            ctx.setShadow(offset: .zero, blur: Self.bakedGlowBlur, color: glowColor)
+        }
+        ctx.textPosition = CGPoint(x: padding, y: descent + padding)
         CTLineDraw(ctLine, ctx)
         return ctx.makeImage()
     }
@@ -575,8 +631,10 @@ final class KaraokeSweepNSView: NSView {
     private func updateStaticGeometry(height: CGFloat) {
         let imageWidth = currentMetrics.imageWidth
         let textHeight = currentMetrics.textHeight
+        let glowPadding = currentMetrics.glowPadding
         let textY = (height - textHeight) / 2
         let textFrame = CGRect(x: 0, y: textY, width: imageWidth, height: textHeight)
+        let sungTextFrame = textFrame.insetBy(dx: -glowPadding, dy: -glowPadding)
         let containerBounds = CGRect(x: 0, y: 0, width: imageWidth, height: height)
 
         CATransaction.begin()
@@ -585,37 +643,42 @@ final class KaraokeSweepNSView: NSView {
         scrollContainerLayer.bounds = containerBounds
         baseSweptLayer.bounds = containerBounds
         baseSweptLayer.position = .zero
-        baseCutoutMask.bounds = containerBounds
-        baseCutoutMask.position = .zero
 
         unsungLayer.frame = textFrame
         sungGlowLayer.frame = containerBounds
-        sungLayer.frame = textFrame
+        sungLayer.frame = sungTextFrame
 
-        popTransformLayer.bounds = containerBounds
-        popTransformLayer.position = .zero
-        popContentLayer.frame = containerBounds
-        popUnsungLayer.frame = textFrame
-        popSungGlowLayer.frame = containerBounds
-        popSungLayer.frame = textFrame
-        popBrightnessLayer.frame = textFrame
+        var maskTargets: [(CALayer, CALayer, CAGradientLayer)] = [
+            (sweepMaskGroup, sweepSolidLayer, sweepFeatherLayer),
+        ]
+
+        if let pop = wordPopLayers {
+            pop.baseCutoutMask.bounds = containerBounds
+            pop.baseCutoutMask.position = .zero
+            pop.transformLayer.bounds = containerBounds
+            pop.transformLayer.position = .zero
+            pop.contentLayer.frame = containerBounds
+            pop.unsungLayer.frame = textFrame
+            pop.sungGlowLayer.frame = containerBounds
+            pop.sungLayer.frame = sungTextFrame
+            pop.brightnessLayer.frame = textFrame
+            maskTargets.append((pop.sweepMaskGroup, pop.sweepSolidLayer, pop.sweepFeatherLayer))
+        }
 
         let featherWidth = KaraokeSweepView.sweepFeatherWidth(textWidth: currentMetrics.exactWidth)
-        let maskHeight = textHeight + 16
+        let maskHeight = textHeight + max(16, glowPadding * 2)
+        let solidWidth = imageWidth + 8 + glowPadding * 2
         let rtl = isRightToLeft
-        for (group, solid, feather) in [
-            (sweepMaskGroup, sweepSolidLayer, sweepFeatherLayer),
-            (popSweepMaskGroup, popSweepSolidLayer, popSweepFeatherLayer),
-        ] {
+        for (group, solid, feather) in maskTargets {
             group.bounds = CGRect(x: 0, y: 0, width: 1, height: maskHeight)
-            group.position.y = -8
+            group.position.y = glowPadding - 8
             if rtl {
-                solid.frame = CGRect(x: featherWidth, y: 0, width: imageWidth + 8, height: maskHeight)
+                solid.frame = CGRect(x: featherWidth, y: 0, width: solidWidth, height: maskHeight)
                 feather.frame = CGRect(x: 0, y: 0, width: featherWidth, height: maskHeight)
                 feather.startPoint = CGPoint(x: 1, y: 0.5)
                 feather.endPoint = CGPoint(x: 0, y: 0.5)
             } else {
-                solid.frame = CGRect(x: -(imageWidth + featherWidth + 8), y: 0, width: imageWidth + 8, height: maskHeight)
+                solid.frame = CGRect(x: -(solidWidth + featherWidth), y: 0, width: solidWidth, height: maskHeight)
                 feather.frame = CGRect(x: -featherWidth, y: 0, width: featherWidth, height: maskHeight)
                 feather.startPoint = CGPoint(x: 0, y: 0.5)
                 feather.endPoint = CGPoint(x: 1, y: 0.5)
@@ -637,9 +700,6 @@ final class KaraokeSweepNSView: NSView {
         if let p = sweepMaskGroup.presentation() {
             sweepMaskGroup.position.x = p.position.x
         }
-        if let p = popSweepMaskGroup.presentation() {
-            popSweepMaskGroup.position.x = p.position.x
-        }
         if let p = scrollContainerLayer.presentation() {
             scrollContainerLayer.position.x = p.position.x
         }
@@ -647,25 +707,30 @@ final class KaraokeSweepNSView: NSView {
             caretLayer.position.x = p.position.x
             caretLayer.opacity = p.opacity
         }
-        if let p = popTransformLayer.presentation() {
-            popTransformLayer.transform = p.transform
-            popTransformLayer.shadowOpacity = p.shadowOpacity
-            popTransformLayer.shadowRadius = p.shadowRadius
-        }
-        if let p = popBrightnessLayer.presentation() {
-            popBrightnessLayer.opacity = p.opacity
-        }
-        if let p = popSpanMask.presentation() {
-            popSpanMask.position.x = p.position.x
-            popSpanMask.bounds = p.bounds
-        }
-        if let p = baseCutoutMask.presentation(), let path = p.path {
-            baseCutoutMask.path = path
+        if let pop = wordPopLayers {
+            if let p = pop.sweepMaskGroup.presentation() {
+                pop.sweepMaskGroup.position.x = p.position.x
+            }
+            if let p = pop.transformLayer.presentation() {
+                pop.transformLayer.transform = p.transform
+                pop.transformLayer.shadowOpacity = p.shadowOpacity
+                pop.transformLayer.shadowRadius = p.shadowRadius
+            }
+            if let p = pop.brightnessLayer.presentation() {
+                pop.brightnessLayer.opacity = p.opacity
+            }
+            if let p = pop.spanMask.presentation() {
+                pop.spanMask.position.x = p.position.x
+                pop.spanMask.bounds = p.bounds
+            }
+            if let p = pop.baseCutoutMask.presentation(), let path = p.path {
+                pop.baseCutoutMask.path = path
+            }
         }
 
         removeAllLayerAnimations()
         if !props.karaokeEnabled {
-            popTransformLayer.isHidden = true
+            wordPopLayers?.transformLayer.isHidden = true
             caretLayer.isHidden = true
             baseSweptLayer.mask = nil
         }
@@ -675,13 +740,15 @@ final class KaraokeSweepNSView: NSView {
 
     private func removeAllLayerAnimations() {
         sweepMaskGroup.removeAllAnimations()
-        popSweepMaskGroup.removeAllAnimations()
         scrollContainerLayer.removeAllAnimations()
         caretLayer.removeAllAnimations()
-        popTransformLayer.removeAllAnimations()
-        popSpanMask.removeAllAnimations()
-        popBrightnessLayer.removeAllAnimations()
-        baseCutoutMask.removeAllAnimations()
+        if let pop = wordPopLayers {
+            pop.sweepMaskGroup.removeAllAnimations()
+            pop.transformLayer.removeAllAnimations()
+            pop.spanMask.removeAllAnimations()
+            pop.brightnessLayer.removeAllAnimations()
+            pop.baseCutoutMask.removeAllAnimations()
+        }
     }
 
     private func applySchedule(
@@ -733,16 +800,13 @@ final class KaraokeSweepNSView: NSView {
         CATransaction.setDisableActions(true)
         removeAllLayerAnimations()
 
-        // Glow applies only to sung glyphs via the masked sung container.
-        for glowLayer in [sungGlowLayer, popSungGlowLayer] {
-            if props.glowEnabled {
-                glowLayer.shadowColor = resolvedSungCGColor
-                glowLayer.shadowOpacity = 0.55
-                glowLayer.shadowRadius = 4
-            } else {
-                glowLayer.shadowOpacity = 0
-                glowLayer.shadowRadius = 0
-            }
+        // Glow is baked into `sungImg` when `props.glowEnabled` is true; keep CALayer shadow disabled
+        // to avoid per-frame WindowServer Gaussian blur.
+        sungGlowLayer.shadowOpacity = 0
+        sungGlowLayer.shadowRadius = 0
+        if let pop = wordPopLayers {
+            pop.sungGlowLayer.shadowOpacity = 0
+            pop.sungGlowLayer.shadowRadius = 0
         }
 
         // Karaoke disabled shows full sung text while still scrolling overflowing lines.
@@ -790,27 +854,30 @@ final class KaraokeSweepNSView: NSView {
 
         // Word Pop.
         if props.wordPopEnabled, props.karaokeEnabled, props.isPlaying, hasActiveLine, !schedule.wordPopEvents.isEmpty {
-            popTransformLayer.isHidden = false
-            popTransformLayer.shadowColor = resolvedSungCGColor
-            baseSweptLayer.mask = baseCutoutMask
+            let pop = ensureWordPopLayers()
+            pop.transformLayer.isHidden = false
+            pop.transformLayer.shadowColor = resolvedSungCGColor
+            baseSweptLayer.mask = pop.baseCutoutMask
             applySweepAnimation(
-                to: popSweepMaskGroup,
+                to: pop.sweepMaskGroup,
                 schedule: schedule,
                 beginTime: beginTime,
                 frameRange: frameRange
             )
             applyWordPopAnimations(
+                on: pop,
                 events: schedule.wordPopEvents,
-                exactWidth: exactWidth,
                 height: height,
                 beginTime: beginTime,
                 frameRange: frameRange
             )
         } else {
-            popTransformLayer.isHidden = true
-            popTransformLayer.transform = CATransform3DIdentity
-            popTransformLayer.shadowOpacity = 0
-            popBrightnessLayer.opacity = 0
+            if let pop = wordPopLayers {
+                pop.transformLayer.isHidden = true
+                pop.transformLayer.transform = CATransform3DIdentity
+                pop.transformLayer.shadowOpacity = 0
+                pop.brightnessLayer.opacity = 0
+            }
             baseSweptLayer.mask = nil
         }
 
@@ -824,6 +891,7 @@ final class KaraokeSweepNSView: NSView {
         frameRange: CAFrameRateRange
     ) {
         let exactWidth = currentMetrics.exactWidth
+        let xOffset = Double(currentMetrics.glowPadding)
         let featherWidth = KaraokeSweepView.sweepFeatherWidth(textWidth: exactWidth)
         let rtl = isRightToLeft
         func edgeX(for progress: Double, finished: Bool) -> Double {
@@ -831,12 +899,18 @@ final class KaraokeSweepNSView: NSView {
                 if finished || progress >= 1.0 - 1e-9 {
                     return Double(-featherWidth)
                 }
-                return Double(exactWidth) - progress * Double(exactWidth)
+                if progress <= 1e-9, currentMetrics.glowPadding > 0 {
+                    return Double(currentMetrics.imageWidth + currentMetrics.glowPadding * 2)
+                }
+                return xOffset + Double(exactWidth) - progress * Double(exactWidth)
             }
             if finished || progress >= 1.0 - 1e-9 {
-                return Double(exactWidth + featherWidth)
+                return xOffset + Double(exactWidth + currentMetrics.glowPadding + featherWidth)
             }
-            return progress * Double(exactWidth)
+            if progress <= 1e-9, currentMetrics.glowPadding > 0 {
+                return 0
+            }
+            return xOffset + progress * Double(exactWidth)
         }
 
         let keys = schedule.keyframes
@@ -852,13 +926,19 @@ final class KaraokeSweepNSView: NSView {
         keyTimes.reserveCapacity(keys.count + 1)
 
         for key in keys {
-            // Keep edge strictly <= progress * exactWidth until the final instant, then extend by featherWidth to light the end solid.
-            let x = rtl ? (Double(exactWidth) - key.progress * Double(exactWidth)) : (key.progress * Double(exactWidth))
+            // Keep edge strictly <= progress * exactWidth until the final instant, then extend to light the end solid.
+            let x: Double = if key.progress <= 1e-9, currentMetrics.glowPadding > 0 {
+                rtl ? Double(currentMetrics.imageWidth + currentMetrics.glowPadding * 2) : 0
+            } else if rtl {
+                xOffset + Double(exactWidth) - key.progress * Double(exactWidth)
+            } else {
+                xOffset + key.progress * Double(exactWidth)
+            }
             values.append(NSNumber(value: x))
             keyTimes.append(NSNumber(value: min(1.0, max(0.0, key.time / totalDuration))))
         }
         if let last = keys.last, last.progress >= 1.0 - 1e-9 {
-            values.append(NSNumber(value: rtl ? Double(-featherWidth) : Double(exactWidth + featherWidth)))
+            values.append(NSNumber(value: edgeX(for: last.progress, finished: true)))
             keyTimes.append(NSNumber(value: 1.0))
         }
 
@@ -1001,12 +1081,13 @@ final class KaraokeSweepNSView: NSView {
     }
 
     private func applyWordPopAnimations(
+        on pop: WordPopLayers,
         events: [KaraokeSweepSchedule.WordPopEvent],
-        exactWidth: CGFloat,
         height: CGFloat,
         beginTime: CFTimeInterval,
         frameRange: CAFrameRateRange
     ) {
+        let exactWidth = currentMetrics.exactWidth
         guard let totalDuration = events.last?.endTime, totalDuration > 1e-6 else { return }
 
         let outerRect = CGRect(x: -16, y: -16, width: currentMetrics.imageWidth + 32, height: height + 32)
@@ -1109,8 +1190,8 @@ final class KaraokeSweepNSView: NSView {
         }
 
         let maskHeight = height + 16
-        popSpanMask.bounds = CGRect(x: 0, y: 0, width: 0, height: maskHeight)
-        popSpanMask.position = CGPoint(x: 0, y: -8)
+        pop.spanMask.bounds = CGRect(x: 0, y: 0, width: 0, height: maskHeight)
+        pop.spanMask.position = CGPoint(x: 0, y: -8)
 
         let maskXAnim = CAKeyframeAnimation(keyPath: "position.x")
         maskXAnim.values = maskXValues
@@ -1120,7 +1201,7 @@ final class KaraokeSweepNSView: NSView {
         maskXAnim.calculationMode = .discrete
         maskXAnim.isRemovedOnCompletion = false
         maskXAnim.fillMode = .forwards
-        popSpanMask.add(maskXAnim, forKey: "popSpanX")
+        pop.spanMask.add(maskXAnim, forKey: "popSpanX")
 
         let maskWAnim = CAKeyframeAnimation(keyPath: "bounds.size.width")
         maskWAnim.values = maskWValues
@@ -1130,9 +1211,9 @@ final class KaraokeSweepNSView: NSView {
         maskWAnim.calculationMode = .discrete
         maskWAnim.isRemovedOnCompletion = false
         maskWAnim.fillMode = .forwards
-        popSpanMask.add(maskWAnim, forKey: "popSpanW")
+        pop.spanMask.add(maskWAnim, forKey: "popSpanW")
 
-        baseCutoutMask.path = fullOuterPath
+        pop.baseCutoutMask.path = fullOuterPath
         let cutoutAnim = CAKeyframeAnimation(keyPath: "path")
         cutoutAnim.values = cutoutPaths
         cutoutAnim.keyTimes = maskTimes
@@ -1141,7 +1222,7 @@ final class KaraokeSweepNSView: NSView {
         cutoutAnim.calculationMode = .discrete
         cutoutAnim.isRemovedOnCompletion = false
         cutoutAnim.fillMode = .forwards
-        baseCutoutMask.add(cutoutAnim, forKey: "baseCutout")
+        pop.baseCutoutMask.add(cutoutAnim, forKey: "baseCutout")
 
         func addLinearAnim(
             to target: CALayer,
@@ -1161,14 +1242,14 @@ final class KaraokeSweepNSView: NSView {
             target.add(anim, forKey: key)
         }
 
-        popTransformLayer.transform = CATransform3DIdentity
-        popTransformLayer.shadowOpacity = 0
-        popTransformLayer.shadowRadius = 0
-        popBrightnessLayer.opacity = 0
+        pop.transformLayer.transform = CATransform3DIdentity
+        pop.transformLayer.shadowOpacity = 0
+        pop.transformLayer.shadowRadius = 0
+        pop.brightnessLayer.opacity = 0
 
-        addLinearAnim(to: popTransformLayer, keyPath: "transform", values: transforms, key: "popTransform")
-        addLinearAnim(to: popTransformLayer, keyPath: "shadowOpacity", values: shadowOpacities, key: "popShadowOpacity")
-        addLinearAnim(to: popTransformLayer, keyPath: "shadowRadius", values: shadowRadii, key: "popShadowRadius")
-        addLinearAnim(to: popBrightnessLayer, keyPath: "opacity", values: brightnessOpacities, key: "popBrightness")
+        addLinearAnim(to: pop.transformLayer, keyPath: "transform", values: transforms, key: "popTransform")
+        addLinearAnim(to: pop.transformLayer, keyPath: "shadowOpacity", values: shadowOpacities, key: "popShadowOpacity")
+        addLinearAnim(to: pop.transformLayer, keyPath: "shadowRadius", values: shadowRadii, key: "popShadowRadius")
+        addLinearAnim(to: pop.brightnessLayer, keyPath: "opacity", values: brightnessOpacities, key: "popBrightness")
     }
 }

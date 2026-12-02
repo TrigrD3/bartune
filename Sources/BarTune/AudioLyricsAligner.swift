@@ -150,6 +150,7 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
     /// Lyrics Alignment: lines newly locked during the play that saved this record.
     let newlyLockedLineIDs: [Int]?
     let chromaTemplates: [ChorusSelfSimilarity.CachedTemplate]?
+    var usedVocalIsolation: Bool
 
     init(
         trackId: String,
@@ -165,7 +166,8 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         attemptedLineIDs: [Int]? = nil,
         lockedAtPlayStart: Int? = nil,
         newlyLockedLineIDs: [Int]? = nil,
-        chromaTemplates: [ChorusSelfSimilarity.CachedTemplate]? = nil
+        chromaTemplates: [ChorusSelfSimilarity.CachedTemplate]? = nil,
+        usedVocalIsolation: Bool = false
     ) {
         self.trackId = trackId
         self.engine = engine
@@ -181,6 +183,26 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         self.lockedAtPlayStart = lockedAtPlayStart
         self.newlyLockedLineIDs = newlyLockedLineIDs
         self.chromaTemplates = chromaTemplates
+        self.usedVocalIsolation = usedVocalIsolation
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        trackId = try container.decode(String.self, forKey: .trackId)
+        engine = try container.decode(AudioSyncEngine.self, forKey: .engine)
+        syncedAt = try container.decode(Date.self, forKey: .syncedAt)
+        medianOffset = try container.decodeIfPresent(Double.self, forKey: .medianOffset)
+        alignedLineCount = try container.decode(Int.self, forKey: .alignedLineCount)
+        alignedLineIDs = try container.decodeIfPresent([Int].self, forKey: .alignedLineIDs)
+        sourceLineCount = try container.decodeIfPresent(Int.self, forKey: .sourceLineCount)
+        lines = try container.decode([LyricLine].self, forKey: .lines)
+        heardWords = try container.decodeIfPresent([RecognizedAudioWord].self, forKey: .heardWords)
+        lockedLineIDs = try container.decodeIfPresent([Int].self, forKey: .lockedLineIDs)
+        attemptedLineIDs = try container.decodeIfPresent([Int].self, forKey: .attemptedLineIDs)
+        lockedAtPlayStart = try container.decodeIfPresent(Int.self, forKey: .lockedAtPlayStart)
+        newlyLockedLineIDs = try container.decodeIfPresent([Int].self, forKey: .newlyLockedLineIDs)
+        chromaTemplates = try container.decodeIfPresent([ChorusSelfSimilarity.CachedTemplate].self, forKey: .chromaTemplates)
+        usedVocalIsolation = try container.decodeIfPresent(Bool.self, forKey: .usedVocalIsolation) ?? false
     }
 
     /// Evaluates whether a cached alignment is trustworthy enough to skip live re-syncing.
@@ -222,39 +244,49 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         var changed = lines.count != sourceLines.count
         for (oldLine, newLine) in zip(cachedNonEmpty, sourceNonEmpty) {
             idMap[oldLine.id] = newLine.id
-            if oldLine.id != newLine.id { changed = true }
+            if oldLine.id != newLine.id
+                || oldLine.vocalRole != newLine.vocalRole
+                || oldLine.parentLineId != newLine.parentLineId {
+                changed = true
+            }
         }
         guard changed else { return self }
 
         var cachedIter = cachedNonEmpty.makeIterator()
         var remappedLines: [LyricLine] = []
         remappedLines.reserveCapacity(sourceLines.count)
-        var lastNonEmptyEnd: Double?
+        var lastNonEmptyEndByRole: [VocalRole: Double] = [:]
         for source in sourceLines {
+            let role = source.effectiveVocalRole
             if source.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let ts = lastNonEmptyEnd.map { max(source.timestamp, $0) } ?? source.timestamp
+                let ts = lastNonEmptyEndByRole[role].map { max(source.timestamp, $0) } ?? source.timestamp
                 remappedLines.append(LyricLine(
                     id: source.id,
                     timestamp: ts,
                     duration: source.duration,
                     text: source.text,
-                    words: source.words
+                    words: source.words,
+                    vocalRole: source.vocalRole,
+                    parentLineId: source.parentLineId
                 ))
             } else if let oldLine = cachedIter.next() {
                 LyricsAudioAligner.reconcilePrecedingBoundary(
                     in: &remappedLines,
                     before: remappedLines.count,
-                    targetStart: oldLine.timestamp
+                    targetStart: oldLine.timestamp,
+                    matchingRole: role
                 )
                 let remappedLine = LyricLine(
                     id: source.id,
                     timestamp: oldLine.timestamp,
                     duration: oldLine.duration,
                     text: oldLine.text,
-                    words: oldLine.words
+                    words: oldLine.words,
+                    vocalRole: source.vocalRole,
+                    parentLineId: source.parentLineId
                 )
                 remappedLines.append(remappedLine)
-                lastNonEmptyEnd = oldLine.timestamp + (oldLine.duration ?? 0.25)
+                lastNonEmptyEndByRole[role] = oldLine.timestamp + (oldLine.duration ?? 0.25)
             }
         }
         let remappedWords = heardWords?.map { word -> RecognizedAudioWord in
@@ -279,7 +311,8 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
             newlyLockedLineIDs: newlyLockedLineIDs?.compactMap { idMap[$0] },
             chromaTemplates: chromaTemplates?.compactMap { template in
                 idMap[template.lineId].map { template.remapped(lineId: $0) }
-            }
+            },
+            usedVocalIsolation: usedVocalIsolation
         )
     }
 
@@ -373,12 +406,22 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         }
         // Lyrics Alignment schedules section tags as markers, so only lyrics need the minimum gap.
         let lyrics = engine == .lyricsAlignment ? nonEmpty.filter { !ForcedAlignmentText.isStructuralTag($0.text) } : nonEmpty
-        for (previous, next) in zip(lyrics, lyrics.dropFirst()) where next.timestamp < previous.timestamp + 0.15 {
-            return false
+        var prevTimestampByRole: [VocalRole: Double] = [:]
+        for line in lyrics {
+            let role = line.effectiveVocalRole
+            if let previous = prevTimestampByRole[role], line.timestamp < previous + 0.15 {
+                return false
+            }
+            prevTimestampByRole[role] = line.timestamp
         }
-        // Playback lookup binary-searches every line, so blank markers must be in order too.
-        for idx in 1..<lines.count where lines[idx].timestamp < lines[idx - 1].timestamp {
-            return false
+        // Playback lookup binary-searches each role's track, so timestamps must be non-decreasing per role.
+        var lastTimestampByRole: [VocalRole: Double] = [:]
+        for line in lines {
+            let role = line.effectiveVocalRole
+            if let previous = lastTimestampByRole[role], line.timestamp < previous {
+                return false
+            }
+            lastTimestampByRole[role] = line.timestamp
         }
         let resolvedSourceCount = sourceLineCount ?? expectedSourceLineCount
         if let sourceCount = resolvedSourceCount, nonEmpty.count < sourceCount {
@@ -450,7 +493,8 @@ struct AudioSyncedLyricsCache: Sendable {
         let fm = FileManager.default
         try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(record) else { return }
-        try? data.write(to: fileURL(for: record.trackId), options: .atomic)
+        let url = fileURL(for: record.trackId)
+        try? data.write(to: url, options: .atomic)
         prune(to: maxEntriesOverride ?? maxEntries)
     }
 
@@ -700,52 +744,72 @@ enum LyricsAudioAligner {
         return tokens
     }
 
-    private static func tokenizeCJKLine(_ text: String) -> [DisplayToken] {
-        let cfText = text as CFString
-        let range = CFRange(location: 0, length: CFStringGetLength(cfText))
-        let locale = Locale(identifier: "ja_JP") as CFLocale
-        guard let tokenizer = CFStringTokenizerCreate(
-            kCFAllocatorDefault,
-            cfText,
-            range,
-            kCFStringTokenizerUnitWord,
-            locale
-        ) else {
-            return [DisplayToken(display: text, normalized: normalizeToken(text))]
-        }
+    private final class SynchronizedCJKTokenizer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tokenizer: CFStringTokenizer?
 
-        let nsText = text as NSString
-        var tokens: [DisplayToken] = []
-        var cursor = 0
+        func tokenize(_ text: String, normalize: (String) -> String) -> [DisplayToken] {
+            let cfText = text as CFString
+            let range = CFRange(location: 0, length: CFStringGetLength(cfText))
+            let locale = Locale(identifier: "ja_JP") as CFLocale
+            lock.lock()
+            defer { lock.unlock() }
+            let activeTokenizer: CFStringTokenizer
+            if let existing = tokenizer {
+                CFStringTokenizerSetString(existing, cfText, range)
+                activeTokenizer = existing
+            } else if let created = CFStringTokenizerCreate(
+                kCFAllocatorDefault,
+                cfText,
+                range,
+                kCFStringTokenizerUnitWord,
+                locale
+            ) {
+                tokenizer = created
+                activeTokenizer = created
+            } else {
+                return [DisplayToken(display: text, normalized: normalize(text))]
+            }
 
-        while !CFStringTokenizerAdvanceToNextToken(tokenizer).isEmpty {
-            let tokenRange = CFStringTokenizerGetCurrentTokenRange(tokenizer)
-            guard tokenRange.location != kCFNotFound, tokenRange.length > 0 else { continue }
-            if tokenRange.location > cursor {
-                let gap = nsText.substring(with: NSRange(location: cursor, length: tokenRange.location - cursor))
+            let nsText = text as NSString
+            var tokens: [DisplayToken] = []
+            var cursor = 0
+
+            while !CFStringTokenizerAdvanceToNextToken(activeTokenizer).isEmpty {
+                let tokenRange = CFStringTokenizerGetCurrentTokenRange(activeTokenizer)
+                guard tokenRange.location != kCFNotFound, tokenRange.length > 0 else { continue }
+                if tokenRange.location > cursor {
+                    let gap = nsText.substring(with: NSRange(location: cursor, length: tokenRange.location - cursor))
+                    if let last = tokens.popLast() {
+                        let merged = last.display + gap
+                        tokens.append(DisplayToken(display: merged, normalized: normalize(merged)))
+                    } else {
+                        tokens.append(DisplayToken(display: gap, normalized: normalize(gap)))
+                    }
+                }
+                let word = nsText.substring(with: NSRange(location: tokenRange.location, length: tokenRange.length))
+                tokens.append(DisplayToken(display: word, normalized: normalize(word)))
+                cursor = tokenRange.location + tokenRange.length
+            }
+
+            if cursor < nsText.length {
+                let tail = nsText.substring(from: cursor)
                 if let last = tokens.popLast() {
-                    let merged = last.display + gap
-                    tokens.append(DisplayToken(display: merged, normalized: normalizeToken(merged)))
+                    let merged = last.display + tail
+                    tokens.append(DisplayToken(display: merged, normalized: normalize(merged)))
                 } else {
-                    tokens.append(DisplayToken(display: gap, normalized: normalizeToken(gap)))
+                    tokens.append(DisplayToken(display: tail, normalized: normalize(tail)))
                 }
             }
-            let word = nsText.substring(with: NSRange(location: tokenRange.location, length: tokenRange.length))
-            tokens.append(DisplayToken(display: word, normalized: normalizeToken(word)))
-            cursor = tokenRange.location + tokenRange.length
-        }
 
-        if cursor < nsText.length {
-            let tail = nsText.substring(from: cursor)
-            if let last = tokens.popLast() {
-                let merged = last.display + tail
-                tokens.append(DisplayToken(display: merged, normalized: normalizeToken(merged)))
-            } else {
-                tokens.append(DisplayToken(display: tail, normalized: normalizeToken(tail)))
-            }
+            return tokens.isEmpty ? [DisplayToken(display: text, normalized: normalize(text))] : tokens
         }
+    }
 
-        return tokens.isEmpty ? [DisplayToken(display: text, normalized: normalizeToken(text))] : tokens
+    private static let cjkTokenizer = SynchronizedCJKTokenizer()
+
+    private static func tokenizeCJKLine(_ text: String) -> [DisplayToken] {
+        cjkTokenizer.tokenize(text, normalize: normalizeToken)
     }
 
     /// Aligns fetched lyric lines against recognized audio words to produce precise word-level karaoke timings.
@@ -755,7 +819,8 @@ enum LyricsAudioAligner {
         recognizedWords: [RecognizedAudioWord],
         searchWindow: Double = 8.0,
         regroupsCJKWords: Bool = true,
-        splitsSyllables: Bool = false
+        splitsSyllables: Bool = false,
+        precomputedTokens: [[DisplayToken]]? = nil
     ) -> AudioAlignmentResult {
         guard !lines.isEmpty, !recognizedWords.isEmpty else {
             return AudioAlignmentResult(lines: lines, matchedLineCount: 0, matchedWordCount: 0, medianOffset: nil)
@@ -766,23 +831,42 @@ enum LyricsAudioAligner {
             guard normalized.isEmpty, !regroupsCJKWords, word.sourceLineId != nil else { return normalized }
             return ForcedAlignmentText.displaySymbols(in: word.text)
         }
-        let heardWords = recognizedWords
-            .filter { !normalizeHeardWord($0).isEmpty }
-            .sorted { $0.startTime < $1.startTime }
+        let heardEntries: [(word: RecognizedAudioWord, normalized: String)] = recognizedWords
+            .compactMap { word in
+                let norm = normalizeHeardWord(word)
+                return norm.isEmpty ? nil : (word, norm)
+            }
+            .sorted { $0.word.startTime < $1.word.startTime }
         // Lyric tokens from Lyrics Alignment keep their own boundaries; joining across lines would break them.
-        let sortedRecognized = regroupsCJKWords ? regroupCJKWords(heardWords) : heardWords
+        let recognizedTokens: [RecognizedToken]
+        if regroupsCJKWords {
+            let regrouped = regroupCJKWords(heardEntries.map(\.word))
+            recognizedTokens = regrouped.enumerated().map {
+                RecognizedToken(id: $0.offset, word: $0.element, normalized: normalizeHeardWord($0.element))
+            }
+        } else {
+            recognizedTokens = heardEntries.enumerated().map {
+                RecognizedToken(id: $0.offset, word: $0.element.word, normalized: $0.element.normalized)
+            }
+        }
 
-        guard !sortedRecognized.isEmpty else {
+        guard !recognizedTokens.isEmpty else {
             return AudioAlignmentResult(lines: lines, matchedLineCount: 0, matchedWordCount: 0, medianOffset: nil)
         }
-
-        let recognizedTokens = sortedRecognized.map { RecognizedToken(word: $0, normalized: normalizeHeardWord($0)) }
         let tokensByLine = Dictionary(grouping: recognizedTokens, by: \.word.sourceLineId)
+        var consumedUnownedIDs = Set<Int>()
         // Try forced-aligned words before legacy words so a replay cannot consume another line's onset.
-        func sources(for lineId: Int) -> [[RecognizedToken]] {
-            [tokensByLine[lineId], tokensByLine[nil]].compactMap { $0 }
+        func sources(for lineId: Int, excludingConsumedUnowned: Bool = false) -> [[RecognizedToken]] {
+            let unowned: [RecognizedToken]? = tokensByLine[nil].flatMap { list in
+                let filtered = excludingConsumedUnowned
+                    ? list.filter { !consumedUnownedIDs.contains($0.id) }
+                    : list
+                return filtered.isEmpty ? nil : filtered
+            }
+            return [tokensByLine[lineId], unowned].compactMap { $0 }
         }
-        let displayTokens = lines.map { tokenizeLine($0.text) }
+        let displayTokens = precomputedTokens.flatMap { $0.count == lines.count ? $0 : nil }
+            ?? lines.map { tokenizeLine($0.text) }
         let structuralRows = lines.map { !regroupsCJKWords && ForcedAlignmentText.isStructuralTag($0.text) }
         let forcedTokens: [[DisplayToken]] = regroupsCJKWords ? [] : lines.indices.map { index in
             let tokens = displayTokens[index]
@@ -795,11 +879,12 @@ enum LyricsAudioAligner {
         }
 
         var nextNonEmptyTimestamp: [Double?] = Array(repeating: nil, count: lines.count)
-        var upcomingNonEmpty: Double?
+        var upcomingByRole: [VocalRole: Double] = [:]
         for idx in lines.indices.reversed() {
-            nextNonEmptyTimestamp[idx] = upcomingNonEmpty
+            let role = lines[idx].effectiveVocalRole
+            nextNonEmptyTimestamp[idx] = upcomingByRole[role]
             if !isEmptyLine(lines[idx]) && !structuralRows[idx] {
-                upcomingNonEmpty = lines[idx].timestamp
+                upcomingByRole[role] = lines[idx].timestamp
             }
         }
 
@@ -858,14 +943,19 @@ enum LyricsAudioAligner {
         /// Later lines only match words starting after this: just past the last matched word's start, not
         /// its end, because a stretched last word can run right up to the next line's first word.
         /// Tagged matches are already isolated by line ID and can reconcile an overlapping predecessor.
-        var lastConsumedWordStart: Double = 0.0
-        var previousLineEnd: Double = 0.0
-        var previousEmittedTimestamp: Double?
+        var lastConsumedWordStartByRole: [VocalRole: Double] = [:]
+        var previousLineEndByRole: [VocalRole: Double] = [:]
+        var previousEmittedTimestampByRole: [VocalRole: Double] = [:]
         var previousBlankTimestamp: Double?
-        var previousMatch: (fallbackEnd: Double?, offsetBeforeMatch: Double)?
+        var previousMatchByRole: [VocalRole: (fallbackEnd: Double?, offsetBeforeMatch: Double)] = [:]
 
         // Pass 2: align each line inside a monotonic window so adjacent lines never steal words or overlap.
         lineLoop: for (lineIdx, line) in lines.enumerated() {
+            let lineRole = line.effectiveVocalRole
+            let lastConsumedWordStart = lastConsumedWordStartByRole[lineRole] ?? 0.0
+            let previousLineEnd = previousLineEndByRole[lineRole] ?? 0.0
+            let previousEmittedTimestamp = previousEmittedTimestampByRole[lineRole]
+            let previousMatch = previousMatchByRole[lineRole]
             let lineTokens = displayTokens[lineIdx]
             let isNonEmpty = !isEmptyLine(line) && !structuralRows[lineIdx]
             let nextNonEmptyTs = nextNonEmptyTimestamp[lineIdx]
@@ -881,7 +971,9 @@ enum LyricsAudioAligner {
             let shiftedEnd = shiftedStart + rawLineDur
             let ownedShiftedStart = max(0, line.timestamp + recentOwnedOffset)
             let nextShiftedStart = nextNonEmptyTs.map { max(0, $0 + shift) } ?? (shiftedEnd + localPadding)
-            let nextAnyTs: Double? = (lineIdx + 1 < lines.count) ? lines[lineIdx + 1].timestamp : nil
+            let nextAnyTs: Double? = (lineIdx + 1 < lines.count && lines[lineIdx + 1].effectiveVocalRole == lineRole)
+                ? lines[lineIdx + 1].timestamp
+                : nil
             let nextUntaggedBound = nextAnyTs.map { max(0, $0 + shift) } ?? nextShiftedStart
             // A blank marker only needs to stay ordered, so it adds no lyric spacing.
             let spacingFloor = max(
@@ -901,7 +993,9 @@ enum LyricsAudioAligner {
             // can run past where this line's vocal actually begins, even across an intervening blank marker.
             // Allow a relaxed floor back to the previous line's last heard word (or timestamp + 0.25 s if
             // unmatched) and reconcile its tail + any intervening blanks when relaxing recovers earlier words.
-            let trimmablePreviousIndex = alignedLines.indices.last { !isEmptyLine(alignedLines[$0]) && !structuralRows[$0] }
+            let trimmablePreviousIndex = alignedLines.indices.last {
+                !isEmptyLine(alignedLines[$0]) && !structuralRows[$0] && alignedLines[$0].effectiveVocalRole == lineRole
+            }
             let interveningBlankCount = trimmablePreviousIndex.map { alignedLines.count - 1 - $0 } ?? 0
             func floors(forLineOwned isLineOwnedMatch: Bool) -> [Double] {
                 var result = [minAllowedStart]
@@ -923,7 +1017,7 @@ enum LyricsAudioAligner {
                 matches: [TokenMatch], words: [WordTimestamp], start: Double, end: Double,
                 hasFirstToken: Bool, isLineOwned: Bool, rawOffset: Double
             )?
-            for source in sources(for: line.id) where isNonEmpty {
+            for source in sources(for: line.id, excludingConsumedUnowned: true) where isNonEmpty {
                 let isLineOwnedMatch = !regroupsCJKWords && source.first?.word.sourceLineId == line.id
                 let matchTokens = isLineOwnedMatch ? forcedTokens[lineIdx] : lineTokens
                 let firstMeaningfulTokenIndex = matchTokens.firstIndex { !$0.normalized.isEmpty }
@@ -996,7 +1090,9 @@ enum LyricsAudioAligner {
                     timestamp: best.start,
                     duration: newDuration,
                     text: line.text,
-                    words: best.words
+                    words: best.words,
+                    vocalRole: line.vocalRole,
+                    parentLineId: line.parentLineId
                 )
                 if clampedEnd < best.end {
                     emittedLine = Self.trimmed(emittedLine, toEnd: best.start + newDuration)
@@ -1005,13 +1101,19 @@ enum LyricsAudioAligner {
                     in: &alignedLines,
                     before: alignedLines.count,
                     targetStart: best.start,
-                    ignoringStructuralTags: !regroupsCJKWords
+                    ignoringStructuralTags: !regroupsCJKWords,
+                    matchingRole: lineRole
                 )
                 matchedLineCount += 1
                 matchedLineIDs.append(line.id)
                 matchedWordCount += best.matches.count
+                if !best.isLineOwned {
+                    for match in best.matches {
+                        consumedUnownedIDs.insert(match.sourceID)
+                    }
+                }
                 let maxMatchedStart = (best.matches.map(\.word.startTime).max() ?? best.start) + 0.001
-                lastConsumedWordStart = max(lastConsumedWordStart, maxMatchedStart)
+                lastConsumedWordStartByRole[lineRole] = max(lastConsumedWordStart, maxMatchedStart)
                 if !regroupsCJKWords {
                     // Keep the full tail until the next lyric's actual onset or fallback is known.
                     let boundary = nextAnyTs.map { nextTimestamp in
@@ -1020,15 +1122,15 @@ enum LyricsAudioAligner {
                             : nextTimestamp
                     }
                     let fallbackEnd = boundary.flatMap { best.end > $0 + localPadding ? max(best.start + 0.3, $0) : nil }
-                    previousMatch = (fallbackEnd, recentOwnedOffset)
+                    previousMatchByRole[lineRole] = (fallbackEnd, recentOwnedOffset)
                 }
                 // A pickup well before the first LRC row can have a different offset from the verse.
                 if best.isLineOwned, best.hasFirstToken, clampedEnd == best.end, hasConfidentWords(best.matches),
                    lineIdx != firstLyricIndex || best.rawOffset >= -localPadding {
                     recentOwnedOffset = best.rawOffset
                 }
-                previousLineEnd = best.start + newDuration
-                previousEmittedTimestamp = best.start
+                previousLineEndByRole[lineRole] = best.start + newDuration
+                previousEmittedTimestampByRole[lineRole] = best.start
                 previousBlankTimestamp = nil
 
                 alignedLines.append(emittedLine)
@@ -1045,9 +1147,9 @@ enum LyricsAudioAligner {
                 let previous = alignedLines[previousIndex]
                 alignedLines[previousIndex] = Self.trimmed(previous, toEnd: fallbackEnd)
                 clampedRunawayLineIDs.insert(previous.id)
-                previousLineEnd = fallbackEnd
+                previousLineEndByRole[lineRole] = fallbackEnd
                 recentOwnedOffset = match.offsetBeforeMatch
-                previousMatch = nil
+                previousMatchByRole[lineRole] = nil
             }
             // A lyric's fallback timestamp can cut short the previous match and move provisional markers.
             let fallbackStart: Double = if canTrimPreviousMatch {
@@ -1063,7 +1165,8 @@ enum LyricsAudioAligner {
                     WordTimestamp(
                         timestamp: max(0, word.timestamp + wordShift),
                         duration: word.duration,
-                        text: word.text
+                        text: word.text,
+                        vocalRole: word.vocalRole
                     )
                 }
                 : line.words
@@ -1072,13 +1175,17 @@ enum LyricsAudioAligner {
                 if canTrimPreviousMatch,
                    fallbackStart < previousLineEnd || previousBlankTimestamp.map({ $0 >= fallbackStart }) == true {
                     Self.reconcilePrecedingBoundary(
-                        in: &alignedLines, before: alignedLines.count, targetStart: fallbackStart, ignoringStructuralTags: true
+                        in: &alignedLines,
+                        before: alignedLines.count,
+                        targetStart: fallbackStart,
+                        ignoringStructuralTags: true,
+                        matchingRole: lineRole
                     )
                 }
-                previousMatch = nil
-                previousEmittedTimestamp = fallbackStart
+                previousMatchByRole[lineRole] = nil
+                previousEmittedTimestampByRole[lineRole] = fallbackStart
                 previousBlankTimestamp = nil
-                previousLineEnd = fallbackStart + (!hasWordTimedTrack || line.words.isEmpty ? max(0.25, line.duration ?? 0.25) : 0.25)
+                previousLineEndByRole[lineRole] = fallbackStart + (!hasWordTimedTrack || line.words.isEmpty ? max(0.25, line.duration ?? 0.25) : 0.25)
             } else {
                 previousBlankTimestamp = fallbackStart
             }
@@ -1088,7 +1195,9 @@ enum LyricsAudioAligner {
                     timestamp: fallbackStart,
                     duration: line.duration,
                     text: line.text,
-                    words: fallbackWords
+                    words: fallbackWords,
+                    vocalRole: line.vocalRole,
+                    parentLineId: line.parentLineId
                 )
             )
         }
@@ -1119,30 +1228,54 @@ enum LyricsAudioAligner {
             words: line.words.map { word in
                 guard word.timestamp + (word.duration ?? 0) > clampedEnd else { return word }
                 let clampedStart = min(word.timestamp, clampedEnd)
-                return WordTimestamp(timestamp: clampedStart, duration: max(0.0, clampedEnd - clampedStart), text: word.text)
-            }
+                return WordTimestamp(
+                    timestamp: clampedStart,
+                    duration: max(0.0, clampedEnd - clampedStart),
+                    text: word.text,
+                    vocalRole: word.vocalRole
+                )
+            },
+            vocalRole: line.vocalRole,
+            parentLineId: line.parentLineId
         )
     }
 
     /// Trims the preceding non-empty line (and pulls back any intervening blank markers) when a newly
     /// aligned or recovered line starts before the preceding line's end or an intervening blank's timestamp.
-    static func reconcilePrecedingBoundary(in lines: inout [LyricLine], before targetIndex: Int, targetStart: Double, ignoringStructuralTags: Bool = false) {
+    static func reconcilePrecedingBoundary(
+        in lines: inout [LyricLine],
+        before targetIndex: Int,
+        targetStart: Double,
+        ignoringStructuralTags: Bool = false,
+        matchingRole: VocalRole? = nil
+    ) {
         guard targetIndex > 0, targetIndex <= lines.count else { return }
+        func isMarker(_ line: LyricLine) -> Bool {
+            isEmptyLine(line) || (ignoringStructuralTags && ForcedAlignmentText.isStructuralTag(line.text))
+        }
         let precedingRange = 0..<targetIndex
         guard let prevIdx = precedingRange.last(where: {
-            !isEmptyLine(lines[$0]) && !(ignoringStructuralTags && ForcedAlignmentText.isStructuralTag(lines[$0].text))
+            !isEmptyLine(lines[$0])
+                && !(ignoringStructuralTags && ForcedAlignmentText.isStructuralTag(lines[$0].text))
+                && (matchingRole == nil || lines[$0].effectiveVocalRole == matchingRole)
         }) else {
-            let count = targetIndex
+            let markerIndices = precedingRange.filter {
+                isMarker(lines[$0]) && (matchingRole == nil || lines[$0].effectiveVocalRole == matchingRole)
+            }
+            let count = markerIndices.count
+            guard count > 0 else { return }
             let eps = min(0.01, max(0.0, targetStart) / Double(count + 1))
-            for idx in 0..<count {
-                let slot = max(0.0, targetStart - Double(count - idx) * eps)
+            for (offset, idx) in markerIndices.enumerated() {
+                let slot = max(0.0, targetStart - Double(count - offset) * eps)
                 if lines[idx].timestamp >= slot {
                     lines[idx] = LyricLine(
                         id: lines[idx].id,
                         timestamp: slot,
                         duration: lines[idx].duration,
                         text: lines[idx].text,
-                        words: lines[idx].words
+                        words: lines[idx].words,
+                        vocalRole: lines[idx].vocalRole,
+                        parentLineId: lines[idx].parentLineId
                     )
                 }
             }
@@ -1153,13 +1286,15 @@ enum LyricsAudioAligner {
         let prevEnd = prev.duration.map { prev.timestamp + $0 }
             ?? prev.words.last.map { $0.timestamp + ($0.duration ?? 0) }
             ?? prev.timestamp
-        let blankStart = prevIdx + 1
-        let blankCount = targetIndex - blankStart
+        let blankIndices = ((prevIdx + 1)..<targetIndex).filter {
+            isMarker(lines[$0]) && (matchingRole == nil || lines[$0].effectiveVocalRole == matchingRole)
+        }
+        let blankCount = blankIndices.count
         let eps = blankCount > 0 ? min(0.01, max(0.0, targetStart - prev.timestamp) / Double(blankCount + 2)) : 0.0
         var ceiling = targetStart
         if blankCount > 0 {
             for offset in stride(from: blankCount - 1, through: 0, by: -1) {
-                let idx = blankStart + offset
+                let idx = blankIndices[offset]
                 let maxAllowed = max(prev.timestamp, ceiling - eps)
                 // Also clamp stale blanks sitting below `prevEnd` up into `[prev.timestamp, maxAllowed]`
                 // so a shifted preceding line is never crushed down to an unadjusted earlier blank timestamp.
@@ -1178,7 +1313,9 @@ enum LyricsAudioAligner {
                         timestamp: adjusted,
                         duration: lines[idx].duration,
                         text: lines[idx].text,
-                        words: lines[idx].words
+                        words: lines[idx].words,
+                        vocalRole: lines[idx].vocalRole,
+                        parentLineId: lines[idx].parentLineId
                     )
                 }
                 ceiling = lines[idx].timestamp
@@ -1194,11 +1331,13 @@ enum LyricsAudioAligner {
     }
 
     private struct RecognizedToken {
+        let id: Int
         let word: RecognizedAudioWord
         let normalized: String
     }
 
     private struct TokenMatch {
+        let sourceID: Int
         let tokenIndex: Int
         let word: RecognizedAudioWord
     }
@@ -1254,7 +1393,7 @@ enum LyricsAudioAligner {
                         let gapStart = word.sourceLineId == nil ? previous.startTime : previous.endTime
                         if word.startTime - gapStart > LyricsForcedAligner.maxWordSpan { break }
                     }
-                    matches.append(TokenMatch(tokenIndex: tokenIdx, word: word))
+                    matches.append(TokenMatch(sourceID: candidates[cIdx].id, tokenIndex: tokenIdx, word: word))
                     cursor = cIdx + 1
                     break
                 }
@@ -1481,7 +1620,7 @@ enum LyricsAudioAligner {
                         run = 1
                     }
                 }
-                if maxRun >= 2, maxRun * 2 > line.words.count {
+                if maxRun >= 3, maxRun * 2 > line.words.count {
                     return true
                 }
             }
@@ -1509,12 +1648,13 @@ enum LyricsAudioAligner {
         guard sourceLines.contains(where: { $0.words.count > 1 }) else { return lines }
         let sourceByID = Dictionary(uniqueKeysWithValues: sourceLines.map { ($0.id, $0) })
         var nextNonEmptySourceTimestamp: [Double?] = Array(repeating: nil, count: lines.count)
-        var upcoming: Double?
+        var upcomingByRole: [VocalRole: Double] = [:]
         for idx in lines.indices.reversed() {
             let source = sourceByID[lines[idx].id] ?? lines[idx]
-            nextNonEmptySourceTimestamp[idx] = upcoming
+            let role = source.effectiveVocalRole
+            nextNonEmptySourceTimestamp[idx] = upcomingByRole[role]
             if !isEmptyLine(source), !ForcedAlignmentText.isStructuralTag(source.text) {
-                upcoming = source.timestamp
+                upcomingByRole[role] = source.timestamp
             }
         }
 
@@ -1543,19 +1683,20 @@ enum LyricsAudioAligner {
         let fallbackShift = hasTrackOffset ? (medianOffset ?? lockedMedianOffset) : nil
 
         var nextLockedAfter: [(timestamp: Double, minGap: Double)?] = Array(repeating: nil, count: lines.count)
-        var nextLocked: (timestamp: Double, nonEmptySteps: Int)?
+        var nextLockedByRole: [VocalRole: (timestamp: Double, nonEmptySteps: Int)] = [:]
         for idx in lines.indices.reversed() {
             let line = lines[idx]
+            let role = line.effectiveVocalRole
             let isNonEmpty = !isEmptyLine(line) && !ForcedAlignmentText.isStructuralTag(line.text)
-            if let locked = nextLocked {
+            if let locked = nextLockedByRole[role] {
                 nextLockedAfter[idx] = (locked.timestamp, isNonEmpty ? Double(locked.nonEmptySteps) * 0.15 : 0)
             }
             if isNonEmpty {
                 if lockedLineIDs.contains(line.id) {
-                    nextLocked = (line.timestamp, 1)
-                } else if var locked = nextLocked {
+                    nextLockedByRole[role] = (line.timestamp, 1)
+                } else if var locked = nextLockedByRole[role] {
                     locked.nonEmptySteps += 1
-                    nextLocked = locked
+                    nextLockedByRole[role] = locked
                 }
             }
         }
@@ -1563,12 +1704,14 @@ enum LyricsAudioAligner {
         var output: [LyricLine] = []
         output.reserveCapacity(lines.count)
         var keptSourceIDs = Set<Int>()
-        var prevNonEmptyTimestamp: Double?
-        var prevTimestamp: Double?
+        var prevNonEmptyTimestampByRole: [VocalRole: Double] = [:]
+        var prevTimestampByRole: [VocalRole: Double] = [:]
 
-        func reconcilePreviousBoundaryIfNeeded(before targetStart: Double, isNonEmpty: Bool) {
+        func reconcilePreviousBoundaryIfNeeded(before targetStart: Double, isNonEmpty: Bool, role: VocalRole) {
             guard isNonEmpty,
-                  let prevNonEmpty = output.last(where: { !isEmptyLine($0) && !ForcedAlignmentText.isStructuralTag($0.text) })
+                  let prevNonEmpty = output.last(where: {
+                      !isEmptyLine($0) && !ForcedAlignmentText.isStructuralTag($0.text) && $0.effectiveVocalRole == role
+                  })
             else { return }
             let prevEnd = max(
                 prevNonEmpty.duration.map { prevNonEmpty.timestamp + $0 } ?? prevNonEmpty.timestamp,
@@ -1576,22 +1719,31 @@ enum LyricsAudioAligner {
             )
             // Keep existing untouched spans between kept lines unless the preceding tail actually overlaps this successor.
             if !keptSourceIDs.contains(prevNonEmpty.id) || prevEnd > targetStart {
-                reconcilePrecedingBoundary(in: &output, before: output.count, targetStart: targetStart, ignoringStructuralTags: true)
+                reconcilePrecedingBoundary(
+                    in: &output,
+                    before: output.count,
+                    targetStart: targetStart,
+                    ignoringStructuralTags: true,
+                    matchingRole: role
+                )
             }
         }
 
         for (idx, line) in lines.enumerated() {
+            let role = line.effectiveVocalRole
+            let prevNonEmptyTimestamp = prevNonEmptyTimestampByRole[role]
+            let prevTimestamp = prevTimestampByRole[role]
             guard let source = sourceByID[line.id], !source.words.isEmpty else {
                 var emitted = line
                 if let prevTimestamp, emitted.timestamp < prevTimestamp {
                     emitted = shifted(emitted, to: prevTimestamp)
                 }
                 let isNonEmpty = !isEmptyLine(emitted) && !ForcedAlignmentText.isStructuralTag(emitted.text)
-                reconcilePreviousBoundaryIfNeeded(before: emitted.timestamp, isNonEmpty: isNonEmpty)
+                reconcilePreviousBoundaryIfNeeded(before: emitted.timestamp, isNonEmpty: isNonEmpty, role: role)
                 output.append(emitted)
-                prevTimestamp = emitted.timestamp
+                prevTimestampByRole[role] = emitted.timestamp
                 if isNonEmpty {
-                    prevNonEmptyTimestamp = emitted.timestamp
+                    prevNonEmptyTimestampByRole[role] = emitted.timestamp
                 }
                 continue
             }
@@ -1611,12 +1763,12 @@ enum LyricsAudioAligner {
 
             if !corrupted, !lockedDisagrees, !(hasTrackOffset && (matched || fallbackShift != nil)), fitsAfterPrevious, fitsBeforeNextLocked {
                 let isNonEmpty = !isEmptyLine(source) && !ForcedAlignmentText.isStructuralTag(source.text)
-                reconcilePreviousBoundaryIfNeeded(before: source.timestamp, isNonEmpty: isNonEmpty)
+                reconcilePreviousBoundaryIfNeeded(before: source.timestamp, isNonEmpty: isNonEmpty, role: role)
                 output.append(source)
                 keptSourceIDs.insert(source.id)
-                prevTimestamp = source.timestamp
+                prevTimestampByRole[role] = source.timestamp
                 if isNonEmpty {
-                    prevNonEmptyTimestamp = source.timestamp
+                    prevNonEmptyTimestampByRole[role] = source.timestamp
                 }
             } else {
                 var candidate = line
@@ -1627,11 +1779,11 @@ enum LyricsAudioAligner {
                 let isNonEmpty = !isEmptyLine(candidate) && !ForcedAlignmentText.isStructuralTag(candidate.text)
                 let minAllowed = max(prevTimestamp ?? 0, isNonEmpty ? (prevNonEmptyTimestamp.map { $0 + 0.15 } ?? 0) : 0)
                 let emitted = candidate.timestamp < minAllowed ? shifted(candidate, to: minAllowed) : candidate
-                reconcilePreviousBoundaryIfNeeded(before: emitted.timestamp, isNonEmpty: isNonEmpty)
+                reconcilePreviousBoundaryIfNeeded(before: emitted.timestamp, isNonEmpty: isNonEmpty, role: role)
                 output.append(emitted)
-                prevTimestamp = emitted.timestamp
+                prevTimestampByRole[role] = emitted.timestamp
                 if isNonEmpty {
-                    prevNonEmptyTimestamp = emitted.timestamp
+                    prevNonEmptyTimestampByRole[role] = emitted.timestamp
                 }
             }
         }
@@ -1642,8 +1794,16 @@ enum LyricsAudioAligner {
         let delta = targetTimestamp - line.timestamp
         guard abs(delta) >= 1e-6 else { return line }
         let words = line.words.map {
-            WordTimestamp(timestamp: max(0, $0.timestamp + delta), duration: $0.duration, text: $0.text)
+            WordTimestamp(timestamp: max(0, $0.timestamp + delta), duration: $0.duration, text: $0.text, vocalRole: $0.vocalRole)
         }
-        return LyricLine(id: line.id, timestamp: targetTimestamp, duration: line.duration, text: line.text, words: words)
+        return LyricLine(
+            id: line.id,
+            timestamp: targetTimestamp,
+            duration: line.duration,
+            text: line.text,
+            words: words,
+            vocalRole: line.vocalRole,
+            parentLineId: line.parentLineId
+        )
     }
 }

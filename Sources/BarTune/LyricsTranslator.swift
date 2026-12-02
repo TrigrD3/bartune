@@ -54,7 +54,9 @@ enum LyricsTranslationParser {
                 timestamp: line.timestamp,
                 duration: line.duration,
                 text: cleaned,
-                words: []
+                words: [],
+                vocalRole: line.vocalRole,
+                parentLineId: line.parentLineId
             )
         }
     }
