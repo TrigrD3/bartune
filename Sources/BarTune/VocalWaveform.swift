@@ -72,12 +72,20 @@ struct VoiceBandFilter: Sendable {
         lowPass.process(highPass.process(x))
     }
 
-    mutating func processBatch(_ samples: [Float]) -> [Float] {
-        guard !samples.isEmpty else { return [] }
-        guard let setup else {
-            return samples.map { process($0) }
+    mutating func processBatch(_ samples: [Float], into output: inout [Float]) {
+        guard !samples.isEmpty else {
+            output.removeAll(keepingCapacity: true)
+            return
         }
-        var output = [Float](repeating: 0, count: samples.count)
+        if output.count != samples.count {
+            output = [Float](repeating: 0, count: samples.count)
+        }
+        guard let setup else {
+            for index in samples.indices {
+                output[index] = process(samples[index])
+            }
+            return
+        }
         samples.withUnsafeBufferPointer { src in
             output.withUnsafeMutableBufferPointer { dst in
                 delays.withUnsafeMutableBufferPointer { del in
@@ -86,6 +94,11 @@ struct VoiceBandFilter: Sendable {
                 }
             }
         }
+    }
+
+    mutating func processBatch(_ samples: [Float]) -> [Float] {
+        var output: [Float] = []
+        processBatch(samples, into: &output)
         return output
     }
 }
@@ -104,6 +117,8 @@ struct VocalEnvelope: Sendable {
         /// Raw linear min/max sample peaks (`-1...1`) per frame for timeline waveform display.
         var minPeaks: [Float] = []
         var maxPeaks: [Float] = []
+        /// 10 ms dB levels of `filteredSide` energy (`10 * log10(sideEnergy / Float(frameLength) + 1e-10)`).
+        var sideLevels: [Float] = []
         fileprivate var captureIndex = 0
 
         var end: Double { start + Double(levels.count) * step }
@@ -124,6 +139,9 @@ struct VocalEnvelope: Sendable {
     private(set) var totalFrameCount = 0
     private var midFilter = VoiceBandFilter(sampleRate: 16000)
     private var sideFilter = VoiceBandFilter(sampleRate: 16000)
+    private var filteredMidBuffer: [Float] = []
+    private var filteredSideBuffer: [Float] = []
+    private var peakScratch: [Float] = []
     private var sampleRate = 0.0
     private var rate = 1.0
     private var expectedNextStart: Double?
@@ -147,6 +165,7 @@ struct VocalEnvelope: Sendable {
         let levels: [Float]
         let minPeaks: [Float]
         let maxPeaks: [Float]
+        var sideLevels: [Float] = []
     }
 
     /// Appends captured audio starting at `startTime` (track seconds); `side` is empty for mono audio.
@@ -189,25 +208,64 @@ struct VocalEnvelope: Sendable {
         }
         expectedNextStart = startTime + Double(mid.count) / sampleRate * rate
 
-        let frameLength = Int(samplesPerFrame)
+        let frameLength = max(1, Int(samplesPerFrame))
         let hasSide = side.count == mid.count
-        let filteredMid = midFilter.processBatch(mid)
-        let filteredSide = hasSide ? sideFilter.processBatch(side) : []
+        midFilter.processBatch(mid, into: &filteredMidBuffer)
+        if hasSide {
+            sideFilter.processBatch(side, into: &filteredSideBuffer)
+        }
         let expectedNewFrames = (pendingSamples + mid.count) / frameLength
         let segIdx = segments.count - 1
         var deltaLevels: [Float] = []
         var deltaMinPeaks: [Float] = []
         var deltaMaxPeaks: [Float] = []
+        var deltaSideLevels: [Float] = []
         if expectedNewFrames > 0 {
             segments[segIdx].levels.reserveCapacity(segments[segIdx].levels.count + expectedNewFrames)
             segments[segIdx].minPeaks.reserveCapacity(segments[segIdx].minPeaks.count + expectedNewFrames)
             segments[segIdx].maxPeaks.reserveCapacity(segments[segIdx].maxPeaks.count + expectedNewFrames)
+            if hasSide {
+                segments[segIdx].sideLevels.reserveCapacity(segments[segIdx].sideLevels.count + expectedNewFrames)
+                deltaSideLevels.reserveCapacity(expectedNewFrames)
+            }
             deltaLevels.reserveCapacity(expectedNewFrames)
             deltaMinPeaks.reserveCapacity(expectedNewFrames)
             deltaMaxPeaks.reserveCapacity(expectedNewFrames)
+            if hasSide, peakScratch.count < frameLength {
+                peakScratch = [Float](repeating: 0, count: frameLength)
+            }
         }
 
-        for index in mid.indices {
+        func emitFrame() {
+            let centre = max(midEnergy * 0.25, midEnergy - sideEnergy) / Float(frameLength)
+            let level = 10 * log10(centre + 1e-10)
+            let minP = max(-1.0, min(0.0, frameMin))
+            let maxP = min(1.0, max(0.0, frameMax))
+            let hadSyncedSide = segments[segIdx].sideLevels.count == segments[segIdx].levels.count
+            segments[segIdx].levels.append(level)
+            segments[segIdx].minPeaks.append(minP)
+            segments[segIdx].maxPeaks.append(maxP)
+            if hasSide {
+                let sideLevel = 10 * log10(sideEnergy / Float(frameLength) + 1e-10)
+                if hadSyncedSide {
+                    segments[segIdx].sideLevels.append(sideLevel)
+                }
+                deltaSideLevels.append(sideLevel)
+            } else if !segments[segIdx].sideLevels.isEmpty {
+                segments[segIdx].sideLevels.removeAll()
+            }
+            deltaLevels.append(level)
+            deltaMinPeaks.append(minP)
+            deltaMaxPeaks.append(maxP)
+            totalFrameCount += 1
+            midEnergy = 0
+            sideEnergy = 0
+            frameMin = 0
+            frameMax = 0
+            pendingSamples = 0
+        }
+
+        func stepScalar(at index: Int) {
             let sample = mid[index]
             if hasSide {
                 let sideSample = side[index]
@@ -221,31 +279,81 @@ struct VocalEnvelope: Sendable {
                 if sample < frameMin { frameMin = sample }
                 if sample > frameMax { frameMax = sample }
             }
-            let m = filteredMid[index]
+            let m = filteredMidBuffer[index]
             midEnergy += m * m
             if hasSide {
-                let s = filteredSide[index]
+                let s = filteredSideBuffer[index]
                 sideEnergy += s * s
             }
             pendingSamples += 1
             if pendingSamples == frameLength {
-                let centre = max(midEnergy * 0.25, midEnergy - sideEnergy) / Float(frameLength)
-                let level = 10 * log10(centre + 1e-10)
-                let minP = max(-1.0, min(0.0, frameMin))
-                let maxP = min(1.0, max(0.0, frameMax))
-                segments[segIdx].levels.append(level)
-                segments[segIdx].minPeaks.append(minP)
-                segments[segIdx].maxPeaks.append(maxP)
-                deltaLevels.append(level)
-                deltaMinPeaks.append(minP)
-                deltaMaxPeaks.append(maxP)
-                totalFrameCount += 1
-                midEnergy = 0
-                sideEnergy = 0
-                frameMin = 0
-                frameMax = 0
-                pendingSamples = 0
+                emitFrame()
             }
+        }
+
+        var index = 0
+        if pendingSamples > 0 {
+            while index < mid.count, pendingSamples > 0 {
+                stepScalar(at: index)
+                index += 1
+            }
+        }
+
+        if index + frameLength <= mid.count {
+            let nFrame = vDSP_Length(frameLength)
+            let sampleCount = mid.count
+            mid.withUnsafeBufferPointer { midBuf in
+                filteredMidBuffer.withUnsafeBufferPointer { fmBuf in
+                    guard let mBase = midBuf.baseAddress, let fmBase = fmBuf.baseAddress else { return }
+                    if hasSide {
+                        side.withUnsafeBufferPointer { sideBuf in
+                            filteredSideBuffer.withUnsafeBufferPointer { fsBuf in
+                                peakScratch.withUnsafeMutableBufferPointer { scratchBuf in
+                                    guard let sBase = sideBuf.baseAddress,
+                                          let fsBase = fsBuf.baseAddress,
+                                          let scratch = scratchBuf.baseAddress
+                                    else { return }
+                                    while index + frameLength <= sampleCount {
+                                        vDSP_svesq(fmBase + index, 1, &midEnergy, nFrame)
+                                        vDSP_svesq(fsBase + index, 1, &sideEnergy, nFrame)
+                                        var loL: Float = 0
+                                        var hiL: Float = 0
+                                        var loR: Float = 0
+                                        var hiR: Float = 0
+                                        vDSP_vadd(mBase + index, 1, sBase + index, 1, scratch, 1, nFrame)
+                                        vDSP_minv(scratch, 1, &loL, nFrame)
+                                        vDSP_maxv(scratch, 1, &hiL, nFrame)
+                                        vDSP_vsub(sBase + index, 1, mBase + index, 1, scratch, 1, nFrame)
+                                        vDSP_minv(scratch, 1, &loR, nFrame)
+                                        vDSP_maxv(scratch, 1, &hiR, nFrame)
+                                        frameMin = min(frameMin, min(loL, loR))
+                                        frameMax = max(frameMax, max(hiL, hiR))
+                                        emitFrame()
+                                        index += frameLength
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        while index + frameLength <= sampleCount {
+                            vDSP_svesq(fmBase + index, 1, &midEnergy, nFrame)
+                            var lo: Float = 0
+                            var hi: Float = 0
+                            vDSP_minv(mBase + index, 1, &lo, nFrame)
+                            vDSP_maxv(mBase + index, 1, &hi, nFrame)
+                            frameMin = min(frameMin, lo)
+                            frameMax = max(frameMax, hi)
+                            emitFrame()
+                            index += frameLength
+                        }
+                    }
+                }
+            }
+        }
+
+        while index < mid.count {
+            stepScalar(at: index)
+            index += 1
         }
         trimToCapacity()
         guard !deltaLevels.isEmpty else { return nil }
@@ -256,7 +364,8 @@ struct VocalEnvelope: Sendable {
             captureIndex: captureIndex,
             levels: deltaLevels,
             minPeaks: deltaMinPeaks,
-            maxPeaks: deltaMaxPeaks
+            maxPeaks: deltaMaxPeaks,
+            sideLevels: deltaSideLevels
         )
     }
 
@@ -269,15 +378,22 @@ struct VocalEnvelope: Sendable {
                     levels: delta.levels,
                     minPeaks: delta.minPeaks,
                     maxPeaks: delta.maxPeaks,
+                    sideLevels: delta.sideLevels,
                     captureIndex: delta.captureIndex
                 )
             )
             totalFrameCount += delta.levels.count
         } else if !delta.levels.isEmpty {
             let idx = segments.count - 1
+            let originalLevelsCount = segments[idx].levels.count
             segments[idx].levels.append(contentsOf: delta.levels)
             segments[idx].minPeaks.append(contentsOf: delta.minPeaks)
             segments[idx].maxPeaks.append(contentsOf: delta.maxPeaks)
+            if segments[idx].sideLevels.count == originalLevelsCount, delta.sideLevels.count == delta.levels.count {
+                segments[idx].sideLevels.append(contentsOf: delta.sideLevels)
+            } else if !segments[idx].sideLevels.isEmpty {
+                segments[idx].sideLevels.removeAll()
+            }
             totalFrameCount += delta.levels.count
         }
         trimToCapacity()
@@ -306,6 +422,12 @@ struct VocalEnvelope: Sendable {
         segments[index].levels.replaceSubrange(frames, with: stem.levels[source])
         segments[index].minPeaks.replaceSubrange(frames, with: stem.minPeaks[source])
         segments[index].maxPeaks.replaceSubrange(frames, with: stem.maxPeaks[source])
+        if stem.sideLevels.count == stem.levels.count,
+           segments[index].sideLevels.count == segments[index].levels.count {
+            segments[index].sideLevels.replaceSubrange(frames, with: stem.sideLevels[source])
+        } else if !segments[index].sideLevels.isEmpty {
+            segments[index].sideLevels.removeAll()
+        }
         return true
     }
 
@@ -318,9 +440,11 @@ struct VocalEnvelope: Sendable {
         // One continuous segment past capacity keeps its newest frames.
         if totalFrameCount > Self.maxFrames, var only = segments.first {
             let excess = totalFrameCount - Self.maxFrames
+            let originalLevelsCount = only.levels.count
             only.levels.removeFirst(excess)
-            if only.minPeaks.count >= excess { only.minPeaks.removeFirst(excess) }
-            if only.maxPeaks.count >= excess { only.maxPeaks.removeFirst(excess) }
+            if only.minPeaks.count == originalLevelsCount { only.minPeaks.removeFirst(excess) } else { only.minPeaks.removeAll() }
+            if only.maxPeaks.count == originalLevelsCount { only.maxPeaks.removeFirst(excess) } else { only.maxPeaks.removeAll() }
+            if only.sideLevels.count == originalLevelsCount { only.sideLevels.removeFirst(excess) } else { only.sideLevels.removeAll() }
             only.start += Double(excess) * only.step
             segments[0] = only
             totalFrameCount -= excess
@@ -330,6 +454,23 @@ struct VocalEnvelope: Sendable {
     /// The newest segment holding every frame of `range`.
     func segment(covering range: ClosedRange<Double>) -> Segment? {
         segments.last { $0.start <= range.lowerBound && range.upperBound <= $0.end }
+    }
+
+    /// Mean `sideLevel - level` in dB over `[start, end]`, or `nil` when side levels are unavailable.
+    func sideDominance(from start: Double, to end: Double) -> Float? {
+        guard start <= end,
+              let segment = segment(covering: start...end),
+              segment.sideLevels.count == segment.levels.count,
+              !segment.levels.isEmpty
+        else { return nil }
+        let low = max(0, segment.frame(at: start))
+        let high = min(segment.levels.count - 1, max(low, segment.frame(at: end) - 1))
+        guard low <= high else { return nil }
+        var sum: Float = 0
+        for frame in low...high {
+            sum += segment.sideLevels[frame] - segment.levels[frame]
+        }
+        return sum / Float(high - low + 1)
     }
 
     /// How much louder (dB) the 0.25 s after `time` is than 0.35–0.05 s before it; nil unless one segment holds both.
@@ -350,14 +491,56 @@ struct VocalEnvelope: Sendable {
         percentiles(share, share)?.0
     }
 
-    /// Computes two percentiles in a single sort pass, once at least 5 s were heard.
+    /// Computes two percentiles in O(N) via Quickselect, once at least 5 s were heard.
     func percentiles(_ firstShare: Double, _ secondShare: Double) -> (Float, Float)? {
         var all = segments.flatMap(\.levels)
-        guard all.count >= 500 else { return nil }
-        all.sort()
-        let first = all[min(all.count - 1, max(0, Int(Double(all.count) * firstShare)))]
-        let second = all[min(all.count - 1, max(0, Int(Double(all.count) * secondShare)))]
+        return Self.percentiles(of: &all, firstShare, secondShare)
+    }
+
+    fileprivate static func percentiles(of values: inout [Float], _ firstShare: Double, _ secondShare: Double) -> (Float, Float)? {
+        guard values.count >= 500 else { return nil }
+        let firstIndex = min(values.count - 1, max(0, Int(Double(values.count) * firstShare)))
+        let secondIndex = min(values.count - 1, max(0, Int(Double(values.count) * secondShare)))
+        let first = quickselect(&values, k: firstIndex)
+        let second = firstIndex == secondIndex ? first : quickselect(&values, k: secondIndex)
         return (first, second)
+    }
+
+    /// Iterative 3-way Quickselect returning the `k`-th smallest element in `array` (exact `sorted()[k]` parity).
+    static func quickselect(_ array: inout [Float], k: Int) -> Float {
+        var lo = 0
+        var hi = array.count - 1
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if array[mid] < array[lo] { array.swapAt(lo, mid) }
+            if array[hi] < array[lo] { array.swapAt(lo, hi) }
+            if array[hi] < array[mid] { array.swapAt(mid, hi) }
+            let pivot = array[mid]
+            var lt = lo
+            var i = lo
+            var gt = hi
+            while i <= gt {
+                let value = array[i]
+                if value < pivot {
+                    array.swapAt(lt, i)
+                    lt += 1
+                    i += 1
+                } else if value > pivot {
+                    array.swapAt(i, gt)
+                    gt -= 1
+                } else {
+                    i += 1
+                }
+            }
+            if k < lt {
+                hi = lt - 1
+            } else if k > gt {
+                lo = gt + 1
+            } else {
+                return pivot
+            }
+        }
+        return array[k]
     }
 
     /// Combines non-overlapping cached frames with the current play's live envelope while keeping
@@ -454,12 +637,14 @@ struct VocalEnvelope: Sendable {
     private static func slice(_ segment: Segment, range: Range<Int>) -> Segment {
         let hasMin = segment.minPeaks.count == segment.levels.count
         let hasMax = segment.maxPeaks.count == segment.levels.count
+        let hasSide = segment.sideLevels.count == segment.levels.count
         return Segment(
             start: segment.time(ofFrame: range.lowerBound),
             step: segment.step,
             levels: Array(segment.levels[range]),
             minPeaks: hasMin ? Array(segment.minPeaks[range]) : [],
-            maxPeaks: hasMax ? Array(segment.maxPeaks[range]) : []
+            maxPeaks: hasMax ? Array(segment.maxPeaks[range]) : [],
+            sideLevels: hasSide ? Array(segment.sideLevels[range]) : []
         )
     }
 }
@@ -507,26 +692,49 @@ enum WaveformTimingRefiner {
         timingError: Double
     ) -> (words: [RecognizedAudioWord], stats: Stats) {
         var stats = Stats()
-        let bounds = envelope.percentiles(0.1, 0.9)
-        let floor = bounds?.0
-        let range = bounds.map { $0.1 - $0.0 }
-        let holdFloor = floor.flatMap { floor in range.flatMap { floorGateLevel(floor: floor, range: $0) } }
-        let isDynamic = (range ?? 0) >= minimumDynamicRange
-        let gateLevel = isDynamic ? holdFloor : nil
+        let globalBounds = envelope.percentiles(0.1, 0.9)
+        let globalFloor = globalBounds?.0
+        let globalRange = globalBounds.map { $0.1 - $0.0 }
+        let globalHoldFloor = globalFloor.flatMap { floor in globalRange.flatMap { floorGateLevel(floor: floor, range: $0) } }
+        let globalIsDynamic = (globalRange ?? 0) >= minimumDynamicRange
+        let globalGateLevel = globalIsDynamic ? globalHoldFloor : nil
         // Compressed mixes keep every word but still stop held notes at the backing floor.
-        let sustainFloor = isDynamic ? nil : holdFloor
+        let sustainFloor = globalIsDynamic ? nil : globalHoldFloor
 
-        // Pass 1: drop words heard in silence.
+        // Pass 1: drop words heard in silence using a local ±30 s window (falling back to global).
+        var localBoundsCache: [Int: (Float, Float)?] = [:]
         var refined: [RecognizedAudioWord] = []
         for word in words.sorted(by: { $0.startTime < $1.startTime }) {
             let slack = timingError + 0.1
             let from = word.startTime - slack
             let to = word.endTime + slack
             let wordRange = word.startTime...word.endTime
+            let bucket = Int((word.startTime / 5.0).rounded(.down))
+            let local: (Float, Float)?
+            if let cached = localBoundsCache[bucket] {
+                local = cached
+            } else {
+                let computed = localBounds(around: Double(bucket) * 5.0 + 2.5, in: envelope)
+                localBoundsCache[bucket] = computed
+                local = computed
+            }
+            let localIsDynamic = local.map { ($0.1 - $0.0) >= minimumDynamicRange } ?? false
+            let floor = localIsDynamic ? local?.0 : globalFloor
+            let gateLevel: Float? = if localIsDynamic, let local {
+                floorGateLevel(floor: local.0, range: local.1 - local.0)
+            } else {
+                globalGateLevel
+            }
             if let floor, let gateLevel,
                let segment = envelope.segment(covering: wordRange),
                let peak = maxLevel(in: segment, from: from, to: to),
                peak < gateLevel {
+                if segment.sideLevels.count == segment.levels.count,
+                   let sidePeak = maxLevel(in: segment, values: segment.sideLevels, from: from, to: to),
+                   sidePeak >= gateLevel {
+                    refined.append(word)
+                    continue
+                }
                 let clarity = pitchContour?.segment(covering: wordRange)?.frames(from: from, to: to).max()
                 if isSilent(word, peak: peak, floor: floor, clarity: clarity) {
                     stats.dropped += 1
@@ -552,7 +760,7 @@ enum WaveformTimingRefiner {
             let tailPeak = maxLevel(in: segment, from: end, to: min(limit, end + holdReach))
 
             let peak: Float = if word.duration < holdReach, let wordPeak, let tailPeak,
-                                 tailPeak >= (holdFloor ?? minimumSignalLevel),
+                                 tailPeak >= (globalHoldFloor ?? minimumSignalLevel),
                                  tailPeak >= wordPeak - maxAttackToHoldDrop {
                 // Short CTC words often end right after a loud onset/consonant while the held vowel continues.
                 tailPeak
@@ -601,6 +809,22 @@ enum WaveformTimingRefiner {
         return (refined, stats)
     }
 
+    private static let localWindowSeconds = 30.0
+
+    private static func localBounds(around center: Double, in envelope: VocalEnvelope) -> (Float, Float)? {
+        let windowStart = center - localWindowSeconds
+        let windowEnd = center + localWindowSeconds
+        var localLevels: [Float] = []
+        for segment in envelope.segments {
+            guard segment.end > windowStart, segment.start < windowEnd, !segment.levels.isEmpty else { continue }
+            let low = max(0, segment.frame(at: windowStart))
+            let high = min(segment.levels.count - 1, segment.frame(at: windowEnd))
+            guard low <= high else { continue }
+            localLevels.append(contentsOf: segment.levels[low...high])
+        }
+        return VocalEnvelope.percentiles(of: &localLevels, 0.1, 0.9)
+    }
+
     private static func floorGateLevel(floor: Float, range: Float) -> Float? {
         if range >= minimumDynamicRange {
             return floor + silenceMargin
@@ -640,9 +864,18 @@ enum WaveformTimingRefiner {
     }
 
     private static func maxLevel(in segment: VocalEnvelope.Segment, from start: Double, to end: Double) -> Float? {
+        maxLevel(in: segment, values: segment.levels, from: start, to: end)
+    }
+
+    private static func maxLevel(
+        in segment: VocalEnvelope.Segment,
+        values: [Float],
+        from start: Double,
+        to end: Double
+    ) -> Float? {
         let low = max(0, segment.frame(at: start))
-        let high = min(segment.levels.count - 1, max(low, segment.frame(at: end) - 1))
+        let high = min(values.count - 1, max(low, segment.frame(at: end) - 1))
         guard low <= high else { return nil }
-        return segment.levels[low...high].max()
+        return values[low...high].max()
     }
 }

@@ -6,12 +6,20 @@ struct EditableWord: Identifiable, Equatable, Sendable {
     var timestamp: Double?
     /// Exact duration imported from source word timing; cleared once the word is retimed.
     var preservedDuration: Double?
+    var vocalRole: VocalRole?
 
-    init(id: UUID = UUID(), text: String, timestamp: Double? = nil, preservedDuration: Double? = nil) {
+    init(
+        id: UUID = UUID(),
+        text: String,
+        timestamp: Double? = nil,
+        preservedDuration: Double? = nil,
+        vocalRole: VocalRole? = nil
+    ) {
         self.id = id
         self.text = text
         self.timestamp = timestamp
         self.preservedDuration = preservedDuration
+        self.vocalRole = vocalRole
     }
 }
 
@@ -21,19 +29,28 @@ struct EditableLine: Identifiable, Equatable, Sendable {
     var timestamp: Double?
     var endTimestamp: Double?
     var words: [EditableWord]
+    var vocalRole: VocalRole?
+    var parentLineId: Int?
+    var parentEditableId: UUID?
 
     init(
         id: UUID = UUID(),
         text: String,
         timestamp: Double? = nil,
         endTimestamp: Double? = nil,
-        words: [EditableWord] = []
+        words: [EditableWord] = [],
+        vocalRole: VocalRole? = nil,
+        parentLineId: Int? = nil,
+        parentEditableId: UUID? = nil
     ) {
         self.id = id
         self.text = text
         self.timestamp = timestamp
         self.endTimestamp = endTimestamp
         self.words = words
+        self.vocalRole = vocalRole
+        self.parentLineId = parentLineId
+        self.parentEditableId = parentEditableId
     }
 }
 
@@ -67,6 +84,11 @@ struct LyricTimingSession: Equatable, Sendable {
     var canUndoStamp: Bool { !stampUndoStack.isEmpty }
 
     init(lines: [LyricLine] = [], explicitEndIndices: Set<Int>? = nil) {
+        let editableIds = lines.map { _ in UUID() }
+        let sourceIdToEditableId = Dictionary(
+            zip(lines.map(\.id), editableIds),
+            uniquingKeysWith: { first, _ in first }
+        )
         self.lines = lines.enumerated().map { index, line in
             let nextStart = (index + 1 < lines.count) ? lines[index + 1].timestamp : nil
             let explicitEnd: Double?
@@ -86,14 +108,19 @@ struct LyricTimingSession: Equatable, Sendable {
                 EditableWord(
                     text: word.text,
                     timestamp: max(0.0, word.timestamp),
-                    preservedDuration: word.duration.map { max(0.0, $0) }
+                    preservedDuration: word.duration.map { max(0.0, $0) },
+                    vocalRole: word.vocalRole
                 )
             }
             return EditableLine(
+                id: editableIds[index],
                 text: line.text,
                 timestamp: max(0.0, line.timestamp),
                 endTimestamp: explicitEnd,
-                words: editableWords
+                words: editableWords,
+                vocalRole: line.vocalRole,
+                parentLineId: line.parentLineId,
+                parentEditableId: line.parentLineId.flatMap { sourceIdToEditableId[$0] }
             )
         }
     }
@@ -634,6 +661,11 @@ struct LyricTimingSession: Equatable, Sendable {
         return lookup
     }
 
+    static func nextLaterStartLookupByRole(for lines: [EditableLine]) -> [VocalRole: [Double: Double]] {
+        let grouped = Dictionary(grouping: lines) { $0.vocalRole ?? .lead }
+        return grouped.mapValues { nextLaterStartLookup(for: $0) }
+    }
+
     /// Single source of truth for resolving a line's end timestamp across preview, loop, timeline, and export.
     /// Pass `fallbackDuration: nil` on export so unbounded final lines remain unbounded (matching overlay fallback).
     static func derivedLineEnd(
@@ -670,13 +702,16 @@ struct LyricTimingSession: Equatable, Sendable {
             guard let start = line.timestamp else { return nil }
             return (line, start)
         }
-        let nextLaterByStart = Self.nextLaterStartLookup(for: lines)
+        let exportedIndexByEditableId = Dictionary(
+            uniqueKeysWithValues: stampedLines.enumerated().map { ($0.element.0.id, $0.offset) }
+        )
+        let nextLaterByRole = Self.nextLaterStartLookupByRole(for: lines)
 
         return stampedLines.enumerated().map { index, pair in
             let (line, start) = pair
             let lineEnd = Self.derivedLineEnd(
                 for: line,
-                nextLaterStart: nextLaterByStart[start],
+                nextLaterStart: nextLaterByRole[line.vocalRole ?? .lead]?[start],
                 fallbackDuration: nil
             )
             let lineDuration = lineEnd.map { $0 - start }
@@ -701,7 +736,12 @@ struct LyricTimingSession: Equatable, Sendable {
                     }
                     wordDuration = wordEnd.map { $0 - wordStart }
                 }
-                return WordTimestamp(timestamp: wordStart, duration: wordDuration, text: word.text)
+                return WordTimestamp(
+                    timestamp: wordStart,
+                    duration: wordDuration,
+                    text: word.text,
+                    vocalRole: word.vocalRole
+                )
             }
 
             return LyricLine(
@@ -709,7 +749,9 @@ struct LyricTimingSession: Equatable, Sendable {
                 timestamp: start,
                 duration: lineDuration,
                 text: line.text,
-                words: builtWords
+                words: builtWords,
+                vocalRole: line.vocalRole,
+                parentLineId: line.parentEditableId.flatMap { exportedIndexByEditableId[$0] }
             )
         }
     }

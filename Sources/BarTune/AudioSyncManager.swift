@@ -962,6 +962,7 @@ final class AudioSyncManager {
         let words: [RecognizedAudioWord]
         let pitch: VocalPitchContour.Segment?
         let chroma: AudioChromaProfile
+        let usedVocalIsolation: Bool
     }
 
     private var cacheLoadTask: Task<Void, Never>?
@@ -976,6 +977,10 @@ final class AudioSyncManager {
     private var chunkEngine: AudioChunkTranscribing?
     private var vocalSeparator: VocalIsolating?
     private var sessionUsesVocalIsolation = false
+    private var observedVocalIsolationInSession = false
+    private var cachedRecordUsedVocalIsolation = false
+    private var cachedPrecomputedLineTokens: [[LyricsAudioAligner.DisplayToken]] = []
+    private var cachedPrecomputedChromaTokens: [[String]] = []
     private var chromaProfile = AudioChromaProfile()
     private var silencePermissionFlagged = false
     private var chunkDurationSeconds: Double { dependencies.chunkDurationSeconds }
@@ -1133,6 +1138,7 @@ final class AudioSyncManager {
         chunkEngine = nil
         vocalSeparator = nil
         sessionUsesVocalIsolation = false
+        observedVocalIsolationInSession = false
         lastAppliedBatchSequence = batchState.stopSession(
             syncGeneration: syncGeneration,
             captureTargetGeneration: captureTargetGeneration
@@ -1287,7 +1293,13 @@ final class AudioSyncManager {
             let progress = Self.lyricsAlignmentProgress(lockedIDs: locked, settledIDs: cached.settledLineIDs, lines: rawLines)
             let complete = fillsIn ? progress.isFinished : cached.isComplete(expectedSourceLineCount: expectedSourceLineCount)
             let hasCurrentLockProgress = current && fillsIn && cached.lockedLineIDs != nil
-            if rawLines.isEmpty ? reliable : complete && (canResume || hasCurrentLockProgress) {
+            let isFullyLocked = progress.totalLines > 0 && progress.lockedLines == progress.totalLines
+            let needsVocalIsolationRetry = current && !rawLines.isEmpty && fillsIn
+                && !isFullyLocked
+                && !cached.usedVocalIsolation
+                && shouldIsolateVocals(for: cached)
+            cachedRecordUsedVocalIsolation = current ? cached.usedVocalIsolation : false
+            if rawLines.isEmpty ? reliable : complete && (canResume || hasCurrentLockProgress) && !needsVocalIsolationRetry {
                 if baseLines.isEmpty {
                     baseLines = cached.lines
                 }
@@ -1316,10 +1328,16 @@ final class AudioSyncManager {
                     )
                     priorUnlockedLines = acceptedSessionLines
                     cachedChromaTemplates = cached.chromaTemplates ?? []
-                    attemptedLineIDs = cached.settledLineIDs
+                    attemptedLineIDs = needsVocalIsolationRetry ? [] : cached.settledLineIDs
                 } else {
                     priorHeardWords = cached.heardWords ?? []
                 }
+                if needsVocalIsolationRetry {
+                    cachedRecordForIsolation = cached
+                }
+            } else if needsVocalIsolationRetry {
+                attemptedLineIDs = []
+                cachedRecordForIsolation = cached
             } else if current {
                 // Keep recognized words for refinement without applying unreliable timings.
                 priorHeardWords = cached.heardWords ?? []
@@ -1670,16 +1688,24 @@ final class AudioSyncManager {
 
         let anchors = anchoredLines.compactMapValues(Self.sungSpan)
         let priorLines = priorUnlockedLines
+        let tokenized = lines.map { LyricsAudioAligner.tokenizeLine($0.text) }
+        cachedPrecomputedLineTokens = tokenized
+        cachedPrecomputedChromaTokens = tokenized.map { tokens in
+            tokens.map(\.normalized).filter { !$0.isEmpty }
+        }
         alignerStartupTask = Task { [weak self] in
-            let engine = if let launchWithPriors {
-                await launchWithPriors(lines, anchors, priorLines)
-            } else {
-                await launch(lines, anchors)
-            }
-            var separator: VocalIsolating?
-            if engine != nil, !Task.isCancelled, let launchSeparator {
-                separator = await launchSeparator()
-            }
+            async let engineTask: AudioChunkTranscribing? = {
+                if let launchWithPriors {
+                    return await launchWithPriors(lines, anchors, priorLines)
+                }
+                return await launch(lines, anchors)
+            }()
+            async let separatorTask: VocalIsolating? = {
+                guard let launchSeparator else { return nil }
+                return await launchSeparator()
+            }()
+            let engine = await engineTask
+            let separator = engine != nil ? await separatorTask : nil
             guard let self,
                   !Task.isCancelled,
                   self.syncGeneration == generation,
@@ -1983,11 +2009,25 @@ final class AudioSyncManager {
         let cachedAlignedLineCount = cachedAlignedLineCount
         let splitsSyllables = state.syllableTiming
         let batchState = batchState
+        let precomputedLineTokens = cachedPrecomputedLineTokens
+        let precomputedChromaTokens = cachedPrecomputedChromaTokens
+        let snapshotObservedVocalIsolation = observedVocalIsolationInSession
+        let snapshotCachedVocalIsolation = cachedRecordUsedVocalIsolation
 
         // Run vocal isolation, pitch analysis, chroma extraction, normalization, Core ML inference,
         // CTC Viterbi, waveform refinement, alignment, and cache record prep at `.background` QoS so
         // multi-threaded CPU fallback (libBNNS) stays on efficiency cores and never preempts UI threads.
         chunkProcessingTask = Task.detached(priority: .background) { [weak self] () -> ChunkOutcome? in
+            async let chunkChromaTask: AudioChromaProfile = {
+                var chroma = AudioChromaProfile()
+                for index in spans.indices {
+                    let span = spans[index]
+                    let end = index + 1 < spans.endIndex ? spans[index + 1].offset : rawChunk.count
+                    let samples = spans.count == 1 ? rawChunk : Array(rawChunk[span.offset..<end])
+                    chroma.append(samples: samples, sampleRate: sampleRate, startTime: span.time, rate: requestPlaybackRate)
+                }
+                return chroma
+            }()
             let recognized = Self.recognitionAudio(
                 mid: rawChunk, side: sideChunk, sampleRate: sampleRate, separator: separator, resample: resample
             )
@@ -1998,9 +2038,12 @@ final class AudioSyncManager {
                 )
                 return nil
             }
+            let usedVocalIsolation = (audio.vocalSeparationSeconds != nil)
+                || snapshotObservedVocalIsolation
+                || snapshotCachedVocalIsolation
             if let envelopeLocation, audio.vocalSeparationSeconds != nil {
                 var stem = VocalEnvelope()
-                stem.append(mid: audio.samples, side: [], sampleRate: Double(audio.sampleRate), startTime: 0, rate: requestPlaybackRate)
+                stem.append(mid: audio.samples, side: audio.side, sampleRate: Double(audio.sampleRate), startTime: 0, rate: requestPlaybackRate)
                 if let segment = stem.segments.first,
                    batchState.replaceVocalEnvelopeFrames(
                        at: envelopeLocation,
@@ -2012,22 +2055,12 @@ final class AudioSyncManager {
                 }
             }
             guard !Task.isCancelled else { return nil }
-            let pitch = Self.analyzePitch(
+            async let pitchTask = Self.analyzePitch(
                 raw: (rawChunk, sideChunk, sampleRate),
                 recognitionAudio: audio,
                 start: chunkStart,
                 rate: requestPlaybackRate
             )
-            guard !Task.isCancelled else { return nil }
-            var chroma = AudioChromaProfile()
-            for index in spans.indices {
-                let span = spans[index]
-                let end = index + 1 < spans.endIndex ? spans[index + 1].offset : rawChunk.count
-                let samples = spans.count == 1 ? rawChunk : Array(rawChunk[span.offset..<end])
-                chroma.append(samples: samples, sampleRate: sampleRate, startTime: span.time, rate: requestPlaybackRate)
-            }
-            let chunkChroma = chroma
-            guard !Task.isCancelled else { return nil }
             let request = AudioChunkRequest(
                 samples: AudioLevel.normalizedForRecognition(audio.samples),
                 sampleRate: audio.sampleRate,
@@ -2045,6 +2078,8 @@ final class AudioSyncManager {
                 )
                 return nil
             }
+            let pitch = await pitchTask
+            let chunkChroma = await chunkChromaTask
 
             var updatedPitch = vocalPitchContour
             if let pitch {
@@ -2095,7 +2130,10 @@ final class AudioSyncManager {
                     cachedChromaTemplates: cachedChromaTemplates,
                     cachedAlignedLineCount: cachedAlignedLineCount,
                     splitsSyllables: splitsSyllables,
-                    reporter: reporter
+                    reporter: reporter,
+                    precomputedLineTokens: precomputedLineTokens,
+                    precomputedChromaTokens: precomputedChromaTokens,
+                    usedVocalIsolation: usedVocalIsolation
                 ))
             } else {
                 alignmentUpdate = nil
@@ -2122,6 +2160,9 @@ final class AudioSyncManager {
                     $0.vocalSeparationSeconds = audio.vocalSeparationSeconds
                     $0.record(words: words, replacing: false)
                 }
+                if audio.vocalSeparationSeconds != nil {
+                    self.observedVocalIsolationInSession = true
+                }
                 self.recognizedWords = updatedRecognizedWords
                 self.attemptedLineIDs = finalAttempted
                 self.attemptedThisPlay = finalAttemptedThisPlay
@@ -2133,7 +2174,14 @@ final class AudioSyncManager {
                 self.dispatchChunkIfReady(trackId: trackId, generation: generation)
                 return true
             }
-            return appliedOnMain ? nil : ChunkOutcome(words: words, pitch: pitch, chroma: chunkChroma)
+            return appliedOnMain
+                ? nil
+                : ChunkOutcome(
+                    words: words,
+                    pitch: pitch,
+                    chroma: chunkChroma,
+                    usedVocalIsolation: audio.vocalSeparationSeconds != nil
+                )
         }
     }
 
@@ -2154,13 +2202,20 @@ final class AudioSyncManager {
         state.audioSyncStatus = .unavailable(message)
     }
 
+    struct RecognitionAudioResult: Sendable {
+        let samples: [Float]
+        let side: [Float]
+        let sampleRate: Int
+        let vocalSeparationSeconds: Double?
+    }
+
     nonisolated static func recognitionAudio(
         mid: [Float],
         side: [Float],
         sampleRate: Double,
         separator: VocalIsolating?,
         resample: ([Float], Double, Double) -> [Float]? = { AudioResampler.resample($0, from: $1, to: $2) }
-    ) -> (samples: [Float], sampleRate: Int, vocalSeparationSeconds: Double?)? {
+    ) -> RecognitionAudioResult? {
         let target = Double(LyricsForcedAligner.sampleRate)
         if let separator, !mid.isEmpty, side.count == mid.count {
             let start = ProcessInfo.processInfo.systemUptime
@@ -2175,21 +2230,57 @@ final class AudioSyncManager {
                     vDSP_vsub(s, 1, m, 1, &rightMix, 1, n)
                 }
             }
-            if let left = resample(leftMix, sampleRate, stemRate),
-               let right = resample(rightMix, sampleRate, stemRate),
-               let vocals = try? separator.monoVocals(left: left, right: right),
-               let samples = resample(vocals, stemRate, target), !samples.isEmpty {
-                return (samples, Int(target), ProcessInfo.processInfo.systemUptime - start)
+            let resampledStereo = sampleRate == stemRate
+                ? (left: leftMix, right: rightMix)
+                : AudioResampler.resampleStereo(left: leftMix, right: rightMix, from: sampleRate, to: stemRate)
+            let resolvedPair: (left: [Float], right: [Float])? = if let resampledStereo {
+                resampledStereo
+            } else if let l = resample(leftMix, sampleRate, stemRate),
+                      let r = resample(rightMix, sampleRate, stemRate) {
+                (l, r)
+            } else {
+                nil
+            }
+            if let pair = resolvedPair,
+               let vocals = try? separator.midSideVocals(left: pair.left, right: pair.right) {
+                if let downsampled = AudioResampler.resampleStereo(left: vocals.mid, right: vocals.side, from: stemRate, to: target),
+                   !downsampled.left.isEmpty {
+                    return RecognitionAudioResult(
+                        samples: downsampled.left,
+                        side: downsampled.right,
+                        sampleRate: Int(target),
+                        vocalSeparationSeconds: ProcessInfo.processInfo.systemUptime - start
+                    )
+                }
+                if let samples = resample(vocals.mid, stemRate, target), !samples.isEmpty {
+                    let sideSamples = vocals.side.isEmpty ? [] : (resample(vocals.side, stemRate, target) ?? [])
+                    return RecognitionAudioResult(
+                        samples: samples,
+                        side: sideSamples,
+                        sampleRate: Int(target),
+                        vocalSeparationSeconds: ProcessInfo.processInfo.systemUptime - start
+                    )
+                }
             }
         }
-        guard sampleRate > target else { return (mid, Int(sampleRate), nil) }
+        guard sampleRate > target else {
+            return RecognitionAudioResult(samples: mid, side: side, sampleRate: Int(sampleRate), vocalSeparationSeconds: nil)
+        }
+        if side.count == mid.count, !side.isEmpty,
+           let stereo = AudioResampler.resampleStereo(left: mid, right: side, from: sampleRate, to: target),
+           !stereo.left.isEmpty {
+            return RecognitionAudioResult(
+                samples: stereo.left, side: stereo.right, sampleRate: Int(target), vocalSeparationSeconds: nil
+            )
+        }
         guard let samples = resample(mid, sampleRate, target), !samples.isEmpty else { return nil }
-        return (samples, Int(target), nil)
+        let sideSamples = (side.count == mid.count && !side.isEmpty) ? (resample(side, sampleRate, target) ?? []) : []
+        return RecognitionAudioResult(samples: samples, side: sideSamples, sampleRate: Int(target), vocalSeparationSeconds: nil)
     }
 
     private nonisolated static func analyzePitch(
         raw: (mid: [Float], side: [Float], sampleRate: Double),
-        recognitionAudio: (samples: [Float], sampleRate: Int, vocalSeparationSeconds: Double?),
+        recognitionAudio: RecognitionAudioResult,
         start: Double,
         rate: Double
     ) -> VocalPitchContour.Segment? {
@@ -2391,16 +2482,18 @@ final class AudioSyncManager {
         }
 
         // Drop freshly matched unlocked lines that leave less than `minLineGap` per intervening non-empty
-        // line against locked anchors so fallback rows always have monotonic room to sit in between.
+        // line against locked anchors of the same vocal role so fallback rows always have monotonic room to sit in between.
         for idx in freshUnlockedIndices where isNonEmpty(lines[idx]) {
             let candidate = lines[idx]
-            let conflictsPrevLocked: Bool = if let prevIdx = lines[..<idx].lastIndex(where: { isNonEmpty($0) && lockedIDs.contains($0.id) }) {
-                candidate.timestamp < lines[prevIdx].timestamp + Double(lines[(prevIdx + 1)..<idx].filter(isNonEmpty).count + 1) * minLineGap
+            let role = candidate.effectiveVocalRole
+            let isSameRoleNonEmpty: (LyricLine) -> Bool = { isNonEmpty($0) && $0.effectiveVocalRole == role }
+            let conflictsPrevLocked: Bool = if let prevIdx = lines[..<idx].lastIndex(where: { isSameRoleNonEmpty($0) && lockedIDs.contains($0.id) }) {
+                candidate.timestamp < lines[prevIdx].timestamp + Double(lines[(prevIdx + 1)..<idx].filter(isSameRoleNonEmpty).count + 1) * minLineGap
             } else {
                 false
             }
-            let conflictsNextLocked: Bool = if let nextIdx = lines[(idx + 1)...].firstIndex(where: { isNonEmpty($0) && lockedIDs.contains($0.id) }) {
-                candidate.timestamp + Double(lines[(idx + 1)..<nextIdx].filter(isNonEmpty).count + 1) * minLineGap > lines[nextIdx].timestamp
+            let conflictsNextLocked: Bool = if let nextIdx = lines[(idx + 1)...].firstIndex(where: { isSameRoleNonEmpty($0) && lockedIDs.contains($0.id) }) {
+                candidate.timestamp + Double(lines[(idx + 1)..<nextIdx].filter(isSameRoleNonEmpty).count + 1) * minLineGap > lines[nextIdx].timestamp
             } else {
                 false
             }
@@ -2411,18 +2504,20 @@ final class AudioSyncManager {
         }
 
         // Drop unlocked preserved lines whose timestamps conflict with locked or surviving freshly matched
-        // neighbors (including required spacing for intervening non-empty fallback rows).
+        // same-role neighbors (including required spacing for intervening non-empty fallback rows).
         let authoritativeIDs = matched.subtracting(restoredUnlockedIndices.map { lines[$0].id })
         for idx in restoredUnlockedIndices {
             let candidate = lines[idx]
             guard isNonEmpty(candidate) else { continue }
-            let conflictsPrev: Bool = if let prevIdx = lines[..<idx].lastIndex(where: { isNonEmpty($0) && matched.contains($0.id) }) {
-                candidate.timestamp < lines[prevIdx].timestamp + Double(lines[(prevIdx + 1)..<idx].filter(isNonEmpty).count + 1) * minLineGap
+            let role = candidate.effectiveVocalRole
+            let isSameRoleNonEmpty: (LyricLine) -> Bool = { isNonEmpty($0) && $0.effectiveVocalRole == role }
+            let conflictsPrev: Bool = if let prevIdx = lines[..<idx].lastIndex(where: { isSameRoleNonEmpty($0) && matched.contains($0.id) }) {
+                candidate.timestamp < lines[prevIdx].timestamp + Double(lines[(prevIdx + 1)..<idx].filter(isSameRoleNonEmpty).count + 1) * minLineGap
             } else {
                 false
             }
-            let conflictsNext: Bool = if let nextIdx = lines[(idx + 1)...].firstIndex(where: { isNonEmpty($0) && authoritativeIDs.contains($0.id) }) {
-                candidate.timestamp + Double(lines[(idx + 1)..<nextIdx].filter(isNonEmpty).count + 1) * minLineGap > lines[nextIdx].timestamp
+            let conflictsNext: Bool = if let nextIdx = lines[(idx + 1)...].firstIndex(where: { isSameRoleNonEmpty($0) && authoritativeIDs.contains($0.id) }) {
+                candidate.timestamp + Double(lines[(idx + 1)..<nextIdx].filter(isSameRoleNonEmpty).count + 1) * minLineGap > lines[nextIdx].timestamp
             } else {
                 false
             }
@@ -2432,12 +2527,14 @@ final class AudioSyncManager {
             }
         }
 
-        // Resolve any remaining pair of matched non-empty lines that leaves insufficient room for
+        // Resolve any remaining pair of matched non-empty same-role lines that leaves insufficient room for
         // intervening unmatched non-empty lines (preferring locked lines over unlocked ones).
-        var lastMatchedNonEmptyIdx: Int?
+        var lastMatchedNonEmptyIdxByRole: [VocalRole: Int] = [:]
         for idx in lines.indices where isNonEmpty(lines[idx]) && matched.contains(lines[idx].id) {
-            if let prevIdx = lastMatchedNonEmptyIdx {
-                let requiredGap = Double(lines[(prevIdx + 1)..<idx].filter(isNonEmpty).count + 1) * minLineGap
+            let role = lines[idx].effectiveVocalRole
+            if let prevIdx = lastMatchedNonEmptyIdxByRole[role] {
+                let intervening = lines[(prevIdx + 1)..<idx].filter { isNonEmpty($0) && $0.effectiveVocalRole == role }.count
+                let requiredGap = Double(intervening + 1) * minLineGap
                 if lines[idx].timestamp < lines[prevIdx].timestamp + requiredGap {
                     if !lockedIDs.contains(lines[idx].id) {
                         let id = lines[idx].id
@@ -2451,7 +2548,7 @@ final class AudioSyncManager {
                     }
                 }
             }
-            lastMatchedNonEmptyIdx = idx
+            lastMatchedNonEmptyIdxByRole[role] = idx
         }
 
         // Forward monotonicity pass bounded by both preceding and upcoming matched lines so fallback
@@ -2529,20 +2626,33 @@ final class AudioSyncManager {
                     if targetStart != line.timestamp || original != line {
                         let shift = targetStart - original.timestamp
                         let shiftedWords = original.words.map { word in
-                            WordTimestamp(timestamp: max(0, word.timestamp + shift), duration: word.duration, text: word.text)
+                            WordTimestamp(
+                                timestamp: max(0, word.timestamp + shift),
+                                duration: word.duration,
+                                text: word.text,
+                                vocalRole: word.vocalRole
+                            )
                         }
                         lines[idx] = LyricLine(
                             id: line.id,
                             timestamp: targetStart,
                             duration: original.duration,
                             text: line.text,
-                            words: shiftedWords
+                            words: shiftedWords,
+                            vocalRole: original.vocalRole,
+                            parentLineId: original.parentLineId
                         )
                     }
                     let placed = lines[idx]
                     let needsBlankReconciliation = prevBlankTimestamp.map { $0 < prevLineEnd || $0 >= placed.timestamp } ?? false
                     if placed.timestamp < prevLineEnd || needsBlankReconciliation {
-                        LyricsAudioAligner.reconcilePrecedingBoundary(in: &lines, before: idx, targetStart: placed.timestamp, ignoringStructuralTags: true)
+                        LyricsAudioAligner.reconcilePrecedingBoundary(
+                            in: &lines,
+                            before: idx,
+                            targetStart: placed.timestamp,
+                            ignoringStructuralTags: true,
+                            matchingRole: placed.effectiveVocalRole
+                        )
                     }
                     prevEmittedTimestamp = placed.timestamp
                     let placedSpan = !hasWordTimedTrack || placed.words.isEmpty ? max(0.25, placed.duration ?? 0.25) : 0.25
@@ -2590,7 +2700,9 @@ final class AudioSyncManager {
                         timestamp: targetBlank,
                         duration: line.duration,
                         text: line.text,
-                        words: line.words
+                        words: line.words,
+                        vocalRole: line.vocalRole,
+                        parentLineId: line.parentLineId
                     )
                 }
                 prevBlankTimestamp = lines[idx].timestamp
@@ -2600,7 +2712,13 @@ final class AudioSyncManager {
         // Reconcile preceding boundaries for matched lines so restoring a locked line's held tail
         // trims cleanly against an earlier recovered next line and keeps intervening blanks ordered.
         for idx in lines.indices where isNonEmpty(lines[idx]) && matched.contains(lines[idx].id) {
-            LyricsAudioAligner.reconcilePrecedingBoundary(in: &lines, before: idx, targetStart: lines[idx].timestamp, ignoringStructuralTags: true)
+            LyricsAudioAligner.reconcilePrecedingBoundary(
+                in: &lines,
+                before: idx,
+                targetStart: lines[idx].timestamp,
+                ignoringStructuralTags: true,
+                matchingRole: lines[idx].effectiveVocalRole
+            )
         }
         return AudioAlignmentResult(
             lines: lines,
@@ -2870,6 +2988,10 @@ final class AudioSyncManager {
         priorUnlockedLines = [:]
         cachedChromaTemplates = []
         cachedAlignedLineCount = 0
+        observedVocalIsolationInSession = false
+        cachedRecordUsedVocalIsolation = false
+        cachedPrecomputedLineTokens = []
+        cachedPrecomputedChromaTokens = []
         pendingAlignmentSave = nil
         lastAlignmentPersistTime = nil
     }
@@ -2917,6 +3039,9 @@ final class AudioSyncManager {
         let cachedAlignedLineCount: Int
         let splitsSyllables: Bool
         let reporter: LineAttemptReporting?
+        let precomputedLineTokens: [[LyricsAudioAligner.DisplayToken]]
+        let precomputedChromaTokens: [[String]]
+        let usedVocalIsolation: Bool
     }
 
     private nonisolated static func computeLyricsAlignmentUpdate(_ input: AlignmentInput) -> LyricsAlignmentUpdate {
@@ -2960,7 +3085,8 @@ final class AudioSyncManager {
             lines: baseLines,
             recognizedWords: refinedWords,
             regroupsCJKWords: false,
-            splitsSyllables: splitsSyllables
+            splitsSyllables: splitsSyllables,
+            precomputedTokens: input.precomputedLineTokens.isEmpty ? nil : input.precomputedLineTokens
         )
         let direct = keepingLockedAndAccepted(
             fresh,
@@ -3018,7 +3144,8 @@ final class AudioSyncManager {
                 chroma: chromaProfile,
                 cachedTemplates: cachedChromaTemplates,
                 medianOffset: direct.medianOffset,
-                sourceTimestamps: Dictionary(uniqueKeysWithValues: baseLines.map { ($0.id, $0.timestamp) })
+                sourceTimestamps: Dictionary(uniqueKeysWithValues: baseLines.map { ($0.id, $0.timestamp) }),
+                precomputedTokens: input.precomputedChromaTokens.isEmpty ? nil : input.precomputedChromaTokens
             )
             chorusRecoveredCount = recovery.recoveredLineIDs.count
             if !recovery.recoveredLineIDs.isEmpty {
@@ -3103,7 +3230,8 @@ final class AudioSyncManager {
                 in: result.lines,
                 lockedIDs: lockedIDs,
                 chroma: chromaProfile,
-                existing: cachedChromaTemplates
+                existing: cachedChromaTemplates,
+                precomputedTokens: input.precomputedChromaTokens.isEmpty ? nil : input.precomputedChromaTokens
             )
             newTemplates = templates
             let forceUpdateCount = shouldApplyLines && (newLockDisplacedCache || droppedPreviouslyAccepted)
@@ -3124,7 +3252,8 @@ final class AudioSyncManager {
                 attemptedLineIDs: attemptedLineIDs.subtracting(lockedIDs).sorted(),
                 lockedAtPlayStart: anchoredLines.count,
                 newlyLockedLineIDs: lockedThisPlay.keys.sorted(),
-                chromaTemplates: templates.isEmpty ? nil : templates
+                chromaTemplates: templates.isEmpty ? nil : templates,
+                usedVocalIsolation: input.usedVocalIsolation
             )
         }
 
@@ -3241,6 +3370,9 @@ final class AudioSyncManager {
         let snapshotNearlyConfident = nearlyConfidentLineIDs
         let snapshotAttemptedThisPlay = attemptedThisPlay
         let snapshotSyllables = state.syllableTiming
+        let snapshotLineTokens = cachedPrecomputedLineTokens
+        let snapshotChromaTokens = cachedPrecomputedChromaTokens
+        let snapshotUsedVocalIsolation = observedVocalIsolationInSession || cachedRecordUsedVocalIsolation
         let cacheQueue = dependencies.cacheQueue
         let cache = self.cache
         let cacheLimit = dependencies.audioSyncCacheLimit
@@ -3267,7 +3399,10 @@ final class AudioSyncManager {
                     cachedChromaTemplates: snapshotExistingTemplates,
                     cachedAlignedLineCount: snapshotCachedMatchedCount,
                     splitsSyllables: snapshotSyllables,
-                    reporter: nil
+                    reporter: nil,
+                    precomputedLineTokens: snapshotLineTokens,
+                    precomputedChromaTokens: snapshotChromaTokens,
+                    usedVocalIsolation: snapshotUsedVocalIsolation
                 ))
                 guard case let .updated(
                     result, _, _, _, newCachedCount, newTemplates, recordToSave
@@ -3310,7 +3445,8 @@ final class AudioSyncManager {
                 lines: snapshotBaseLines,
                 recognizedWords: refinedWords,
                 regroupsCJKWords: false,
-                splitsSyllables: snapshotSyllables
+                splitsSyllables: snapshotSyllables,
+                precomputedTokens: snapshotLineTokens.isEmpty ? nil : snapshotLineTokens
             )
             guard aligned.matchedLineCount > 0, aligned.matchedLineCount > snapshotCachedMatchedCount else {
                 await MainActor.run { [weak self] in
@@ -3328,7 +3464,8 @@ final class AudioSyncManager {
                 alignedLineIDs: aligned.matchedLineIDs,
                 sourceLineCount: sourceCount,
                 lines: aligned.lines,
-                heardWords: refinedWords
+                heardWords: refinedWords,
+                usedVocalIsolation: snapshotUsedVocalIsolation
             )
             let shouldDirectSave = await MainActor.run { [weak self] () -> Bool in
                 guard let self else { return true }
@@ -3362,7 +3499,8 @@ final class AudioSyncManager {
                 in: result.lines,
                 lockedIDs: lockedLineIDs,
                 chroma: chromaProfile,
-                existing: cachedChromaTemplates
+                existing: cachedChromaTemplates,
+                precomputedTokens: cachedPrecomputedChromaTokens.isEmpty ? nil : cachedPrecomputedChromaTokens
             )
             : []
         if engine == .lyricsAlignment {
@@ -3386,12 +3524,19 @@ final class AudioSyncManager {
             attemptedLineIDs: engine == .lyricsAlignment ? attemptedLineIDs.subtracting(lockedLineIDs).sorted() : nil,
             lockedAtPlayStart: engine == .lyricsAlignment ? anchoredLines.count : nil,
             newlyLockedLineIDs: engine == .lyricsAlignment ? lockedThisPlay.keys.sorted() : nil,
-            chromaTemplates: templates.isEmpty ? nil : templates
+            chromaTemplates: templates.isEmpty ? nil : templates,
+            usedVocalIsolation: observedVocalIsolationInSession || cachedRecordUsedVocalIsolation
         )
         enqueueAlignmentRecordSave(record, immediate: immediate)
     }
 
     private func enqueueAlignmentRecordSave(_ record: AudioSyncedLyricsRecord, immediate: Bool) {
+        var record = record
+        if !record.usedVocalIsolation,
+           (record.trackId == activeTrackId && (observedVocalIsolationInSession || cachedRecordUsedVocalIsolation))
+           || (pendingAlignmentSave?.trackId == record.trackId && pendingAlignmentSave?.usedVocalIsolation == true) {
+            record.usedVocalIsolation = true
+        }
         let now = dependencies.alignmentPersistNow()
         let shouldWriteNow = immediate
             || lastAlignmentPersistTime.map { now - $0 >= dependencies.alignmentPersistInterval } ?? true
@@ -3408,6 +3553,12 @@ final class AudioSyncManager {
     }
 
     private func writeAlignmentRecord(_ record: AudioSyncedLyricsRecord, at now: TimeInterval) {
+        var record = record
+        if !record.usedVocalIsolation,
+           record.trackId == activeTrackId,
+           observedVocalIsolationInSession || cachedRecordUsedVocalIsolation {
+            record.usedVocalIsolation = true
+        }
         pendingAlignmentSave = nil
         lastAlignmentPersistTime = now
         let limit = dependencies.audioSyncCacheLimit()
@@ -3440,6 +3591,7 @@ final class AudioSyncManager {
         chunkEngine = nil
         chunkProcessingTask = nil
         let separator = vocalSeparator
+        let snapshotUsedVocalIsolation = observedVocalIsolationInSession || cachedRecordUsedVocalIsolation
         vocalSeparator = nil
         batchState.setEngines(chunkEngine: nil, vocalSeparator: nil)
 
@@ -3484,12 +3636,16 @@ final class AudioSyncManager {
                 }
             }
 
+            var tailObservedVocalIsolation = snapshotUsedVocalIsolation
             if let inFlightTask, let outcome = await inFlightTask.value {
                 if let pitch = outcome.pitch {
                     vocalPitchContour.merge(pitch)
                 }
                 chromaProfile.merge(outcome.chroma)
                 recognizedWords.append(contentsOf: outcome.words)
+                if outcome.usedVocalIsolation {
+                    tailObservedVocalIsolation = true
+                }
             }
             guard !Task.isCancelled else { return }
 
@@ -3536,9 +3692,13 @@ final class AudioSyncManager {
                     isFinal: piece.isFinal,
                     startsNewSpan: piece.startsNewSpan
                 )
-                if let words = try? await engine.transcribe(request) {
+                do {
+                    let words = try await engine.transcribe(request)
                     recognizedWords.append(contentsOf: words)
-                }
+                    if audio.vocalSeparationSeconds != nil {
+                        tailObservedVocalIsolation = true
+                    }
+                } catch {}
             }
             guard !Task.isCancelled else { return }
             if let words = try? engine.finishRun(continuesAfterGap: false) {
@@ -3576,7 +3736,10 @@ final class AudioSyncManager {
                 cachedChromaTemplates: cachedChromaTemplates,
                 cachedAlignedLineCount: cachedAlignedLineCount,
                 splitsSyllables: splitsSyllables,
-                reporter: reporter
+                reporter: reporter,
+                precomputedLineTokens: [],
+                precomputedChromaTokens: [],
+                usedVocalIsolation: tailObservedVocalIsolation
             ))
             switch update.outcome {
             case .staleOffsetDiscarded:

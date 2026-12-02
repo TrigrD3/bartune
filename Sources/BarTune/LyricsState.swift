@@ -95,31 +95,64 @@ enum FontOption: String, CaseIterable, Identifiable {
         }
     }
 
+    private struct NSFontCacheKey: Hashable {
+        let option: FontOption
+        let size: Double
+        let weight: FontWeightOption
+    }
+
+    private final class NSFontCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [NSFontCacheKey: NSFont] = [:]
+
+        func font(for key: NSFontCacheKey, build: () -> NSFont) -> NSFont {
+            lock.lock()
+            if let cached = storage[key] {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+
+            let resolved = build()
+            lock.lock()
+            storage[key] = resolved
+            lock.unlock()
+            return resolved
+        }
+    }
+
+    private static let nsFontCache = NSFontCache()
+
     /// AppKit counterpart of `font(size:weight:)`, used to measure glyph positions with CoreText.
     func nsFont(size: Double, weight: FontWeightOption) -> NSFont {
-        let system = NSFont.systemFont(ofSize: size, weight: weight.nsWeight)
-        let design: NSFontDescriptor.SystemDesign? = switch self {
-        case .sfRounded: .rounded
-        case .sfSerif: .serif
-        case .sfMono: .monospaced
-        default: nil
+        let key = NSFontCacheKey(option: self, size: size, weight: weight)
+        return Self.nsFontCache.font(for: key) {
+            let system = NSFont.systemFont(ofSize: size, weight: weight.nsWeight)
+            let design: NSFontDescriptor.SystemDesign? = switch self {
+            case .sfRounded: .rounded
+            case .sfSerif: .serif
+            case .sfMono: .monospaced
+            default: nil
+            }
+            if let design, let descriptor = system.fontDescriptor.withDesign(design) {
+                return NSFont(descriptor: descriptor, size: size) ?? system
+            }
+            let customName: String? = switch self {
+            case .avenirNext: "Avenir Next"
+            case .helveticaNeue: "Helvetica Neue"
+            case .futura: "Futura"
+            case .georgia: "Georgia"
+            default: nil
+            }
+            if let customName {
+                let descriptor = NSFontDescriptor(fontAttributes: [
+                    .family: customName,
+                    .traits: [NSFontDescriptor.TraitKey.weight: weight.nsWeight.rawValue],
+                ])
+                return NSFont(descriptor: descriptor, size: size) ?? system
+            }
+            return system
         }
-        if let design, let descriptor = system.fontDescriptor.withDesign(design) {
-            return NSFont(descriptor: descriptor, size: size) ?? system
-        }
-        let customName: String? = switch self {
-        case .avenirNext: "Avenir Next"
-        case .helveticaNeue: "Helvetica Neue"
-        case .futura: "Futura"
-        case .georgia: "Georgia"
-        default: nil
-        }
-        guard let customName else { return system }
-        let descriptor = NSFontDescriptor(fontAttributes: [
-            .family: customName,
-            .traits: [NSFontDescriptor.TraitKey.weight: weight.nsWeight.rawValue],
-        ])
-        return NSFont(descriptor: descriptor, size: size) ?? system
     }
 
     func font(size: Double, weight: FontWeightOption) -> Font {
@@ -445,6 +478,7 @@ final class LyricsState: ObservableObject {
         static let barCornerRadius = "bartune.barCornerRadius"
         static let showTrackTitle = "bartune.showTrackTitle"
         static let showElapsedTime = "bartune.showElapsedTime"
+        static let separateBackingVocalSweep = "separateBackingVocalSweep"
     }
 
     private static let maxStoredOffsets = 500
@@ -507,6 +541,10 @@ final class LyricsState: ObservableObject {
     @Published var lineProgress: Double = 0.0
     @Published var activeLine: LyricLine? = nil
     @Published var activeLineNextTimestamp: Double = 0.0
+    @Published private(set) var activeBackingLine: LyricLine? = nil
+    @Published private(set) var activeBackingText: String = ""
+    @Published private(set) var activeBackingLineId: Int = -1
+    @Published private(set) var activeBackingEndTimestamp: Double = 0.0
     var playbackAnchorPosition: Double = 0.0 {
         didSet { syncPlaybackClockSnapshot() }
     }
@@ -634,6 +672,18 @@ final class LyricsState: ObservableObject {
         didSet { userDefaults.set(karaokeAnimationEnabled, forKey: Keys.karaokeEnabled) }
     }
 
+    @Published var separateBackingVocalSweep: Bool {
+        didSet {
+            userDefaults.set(separateBackingVocalSweep, forKey: Keys.separateBackingVocalSweep)
+            invalidatePartitionedTracks()
+            if isPlaying {
+                syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition()), in: activeLines)
+            } else {
+                refreshCurrentLineText()
+            }
+        }
+    }
+
     @Published var showEqualizer: Bool {
         didSet { userDefaults.set(showEqualizer, forKey: Keys.showEqualizer) }
     }
@@ -700,7 +750,12 @@ final class LyricsState: ObservableObject {
         didSet {
             userDefaults.set(romanizeJapanese, forKey: Keys.romanizeJapanese)
             ensureRomanizedLinesIfNeeded()
-            refreshCurrentLineText()
+            invalidatePartitionedTracks()
+            if isPlaying {
+                syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition()), in: activeLines)
+            } else {
+                refreshCurrentLineText()
+            }
         }
     }
 
@@ -708,7 +763,12 @@ final class LyricsState: ObservableObject {
         didSet {
             userDefaults.set(romanizeKorean, forKey: Keys.romanizeKorean)
             ensureRomanizedLinesIfNeeded()
-            refreshCurrentLineText()
+            invalidatePartitionedTracks()
+            if isPlaying {
+                syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition()), in: activeLines)
+            } else {
+                refreshCurrentLineText()
+            }
         }
     }
 
@@ -716,14 +776,24 @@ final class LyricsState: ObservableObject {
         didSet {
             userDefaults.set(romanizeChinese, forKey: Keys.romanizeChinese)
             ensureRomanizedLinesIfNeeded()
-            refreshCurrentLineText()
+            invalidatePartitionedTracks()
+            if isPlaying {
+                syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition()), in: activeLines)
+            } else {
+                refreshCurrentLineText()
+            }
         }
     }
 
     @Published var translateLyrics: Bool {
         didSet {
             userDefaults.set(translateLyrics, forKey: Keys.translateLyrics)
-            refreshCurrentLineText()
+            invalidatePartitionedTracks()
+            if isPlaying {
+                syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition()), in: activeLines)
+            } else {
+                refreshCurrentLineText()
+            }
         }
     }
 
@@ -732,7 +802,12 @@ final class LyricsState: ObservableObject {
             userDefaults.set(translationLanguage.rawValue, forKey: Keys.translationLanguage)
             translatedLines = []
             translationsById = [:]
-            refreshCurrentLineText()
+            invalidatePartitionedTracks()
+            if isPlaying {
+                syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition()), in: activeLines)
+            } else {
+                refreshCurrentLineText()
+            }
         }
     }
 
@@ -885,6 +960,12 @@ final class LyricsState: ObservableObject {
     private var trackLyricSources: [String: String] = [:]
     private var isRestoringOffset: Bool = false
     private var isSyncingLaunchAtLogin: Bool = false
+    private var cachedPartitionedTracks: (
+        lead: [LyricLine],
+        backing: [LyricLine],
+        isLeadSorted: Bool,
+        isBackingSorted: Bool
+    )?
 
     var rawLyricLines: [LyricLine] { rawLines }
 
@@ -945,6 +1026,7 @@ final class LyricsState: ObservableObject {
         }
 
         self.karaokeAnimationEnabled = ud.object(forKey: Keys.karaokeEnabled) as? Bool ?? true
+        self.separateBackingVocalSweep = ud.object(forKey: Keys.separateBackingVocalSweep) as? Bool ?? true
         self.showEqualizer = ud.object(forKey: Keys.showEqualizer) as? Bool ?? true
         self.animateVisualizer = ud.object(forKey: Keys.animateVisualizer) as? Bool ?? true
         self.lineTransitionStyle = ud.string(forKey: Keys.lineTransitionStyle)
@@ -1083,6 +1165,7 @@ final class LyricsState: ObservableObject {
         rawLinesAreSortedByTimestamp = Self.areTimestampsNonDecreasing(lyrics)
         translatedLines = []
         translationsById = [:]
+        invalidatePartitionedTracks()
         clearActiveLineState()
         isJapaneseSong = JapaneseRomanizer.isJapaneseTrack(lyrics)
         isKoreanSong = KoreanRomanizer.isKoreanTrack(lyrics)
@@ -1120,12 +1203,20 @@ final class LyricsState: ObservableObject {
         }
     }
 
+    private func clearBackingLineState() {
+        if activeBackingLine != nil { activeBackingLine = nil }
+        if !activeBackingText.isEmpty { activeBackingText = "" }
+        if activeBackingLineId != -1 { activeBackingLineId = -1 }
+        if activeBackingEndTimestamp != 0.0 { activeBackingEndTimestamp = 0.0 }
+    }
+
     private func clearActiveLineState() {
         if !currentText.isEmpty { currentText = "" }
         if currentLineId != -1 { currentLineId = -1 }
         if activeLine != nil { activeLine = nil }
         if activeLineNextTimestamp != 0.0 { activeLineNextTimestamp = 0.0 }
         if lineProgress != 0.0 { lineProgress = 0.0 }
+        clearBackingLineState()
     }
 
     /// `wordSpans` romanizes a timed line's words in context and reports the source word range merged
@@ -1138,6 +1229,61 @@ final class LyricsState: ObservableObject {
         return endsWord || JapaneseRomanizer.containsJapaneseOrCJK(source) ? " " : ""
     }
 
+    private static let romanizedWordSpansLock = NSLock()
+    private static var romanizedWordSpansCache: [[String]: [JapaneseRomanizer.RomanizedWordSpan]] = [:]
+
+    private static func cachedWordSpans(
+        for wordTexts: [String],
+        using wordSpans: ([String]) -> [JapaneseRomanizer.RomanizedWordSpan]
+    ) -> [JapaneseRomanizer.RomanizedWordSpan] {
+        romanizedWordSpansLock.lock()
+        if let cached = romanizedWordSpansCache[wordTexts] {
+            romanizedWordSpansLock.unlock()
+            return cached
+        }
+        romanizedWordSpansLock.unlock()
+
+        let computed = wordSpans(wordTexts)
+        romanizedWordSpansLock.lock()
+        if romanizedWordSpansCache.count >= 512 {
+            romanizedWordSpansCache.removeAll(keepingCapacity: true)
+        }
+        romanizedWordSpansCache[wordTexts] = computed
+        romanizedWordSpansLock.unlock()
+        return computed
+    }
+
+    private static func buildRomanizedWords(
+        from rawWords: [WordTimestamp],
+        spans: [JapaneseRomanizer.RomanizedWordSpan]
+    ) -> [WordTimestamp] {
+        spans.compactMap { span in
+            guard !span.text.isEmpty else { return nil }
+            let first = rawWords[span.sourceRange.lowerBound]
+            let duration: Double?
+            if span.sourceRange.lowerBound == span.sourceRange.upperBound {
+                duration = first.duration
+            } else {
+                let last = rawWords[span.sourceRange.upperBound]
+                if let lastDuration = last.duration {
+                    duration = max(0, last.timestamp + lastDuration - first.timestamp)
+                } else if span.sourceRange.upperBound + 1 < rawWords.count {
+                    duration = max(0, rawWords[span.sourceRange.upperBound + 1].timestamp - first.timestamp)
+                } else {
+                    duration = nil
+                }
+            }
+            let source = rawWords[span.sourceRange.upperBound].text
+            let isLast = span.sourceRange.upperBound == rawWords.count - 1
+            return WordTimestamp(
+                timestamp: first.timestamp,
+                duration: duration,
+                text: span.text.trimmingCharacters(in: .whitespaces) + romanizedSeparator(after: source, isLast: isLast),
+                vocalRole: first.vocalRole
+            )
+        }
+    }
+
     private static func romanizeLines(
         _ lyrics: [LyricLine],
         using transform: (String) -> String,
@@ -1146,30 +1292,10 @@ final class LyricsState: ObservableObject {
         lyrics.map { line in
             if !line.words.isEmpty {
                 let romWords: [WordTimestamp] = if let wordSpans {
-                    wordSpans(line.words.map(\.text)).compactMap { span in
-                        guard !span.text.isEmpty else { return nil }
-                        let first = line.words[span.sourceRange.lowerBound]
-                        let duration: Double?
-                        if span.sourceRange.lowerBound == span.sourceRange.upperBound {
-                            duration = first.duration
-                        } else {
-                            let last = line.words[span.sourceRange.upperBound]
-                            if let lastDuration = last.duration {
-                                duration = max(0, last.timestamp + lastDuration - first.timestamp)
-                            } else if span.sourceRange.upperBound + 1 < line.words.count {
-                                duration = max(0, line.words[span.sourceRange.upperBound + 1].timestamp - first.timestamp)
-                            } else {
-                                duration = nil
-                            }
-                        }
-                        let source = line.words[span.sourceRange.upperBound].text
-                        let isLast = span.sourceRange.upperBound == line.words.count - 1
-                        return WordTimestamp(
-                            timestamp: first.timestamp,
-                            duration: duration,
-                            text: span.text.trimmingCharacters(in: .whitespaces) + romanizedSeparator(after: source, isLast: isLast)
-                        )
-                    }
+                    buildRomanizedWords(
+                        from: line.words,
+                        spans: cachedWordSpans(for: line.words.map(\.text), using: wordSpans)
+                    )
                 } else {
                     line.words.enumerated().map { index, w in
                         let text = transform(w.text).trimmingCharacters(in: .whitespaces)
@@ -1177,7 +1303,8 @@ final class LyricsState: ObservableObject {
                         return WordTimestamp(
                             timestamp: w.timestamp,
                             duration: w.duration,
-                            text: text.isEmpty ? "" : text + separator
+                            text: text.isEmpty ? "" : text + separator,
+                            vocalRole: w.vocalRole
                         )
                     }
                 }
@@ -1187,14 +1314,18 @@ final class LyricsState: ObservableObject {
                     timestamp: line.timestamp,
                     duration: line.duration,
                     text: joined,
-                    words: romWords
+                    words: romWords,
+                    vocalRole: line.vocalRole,
+                    parentLineId: line.parentLineId
                 )
             }
             return LyricLine(
                 id: line.id,
                 timestamp: line.timestamp,
                 duration: line.duration,
-                text: transform(line.text)
+                text: transform(line.text),
+                vocalRole: line.vocalRole,
+                parentLineId: line.parentLineId
             )
         }
     }
@@ -1207,6 +1338,7 @@ final class LyricsState: ObservableObject {
         guard !lines.isEmpty else {
             translationsById = [:]
             translatedLines = []
+            invalidatePartitionedTracks()
             if isPlaying {
                 syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition()), in: activeLines)
             } else {
@@ -1217,6 +1349,7 @@ final class LyricsState: ObservableObject {
         guard !rawLines.isEmpty else {
             translationsById = [:]
             translatedLines = lines
+            invalidatePartitionedTracks()
             if isPlaying {
                 syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition()), in: activeLines)
             } else {
@@ -1240,6 +1373,7 @@ final class LyricsState: ObservableObject {
         }
         translationsById = entries
         translatedLines = Self.projectTranslatedLines(entries, onto: rawLines)
+        invalidatePartitionedTracks()
         if isPlaying {
             syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition()), in: activeLines)
         } else {
@@ -1276,7 +1410,9 @@ final class LyricsState: ObservableObject {
                     timestamp: line.timestamp,
                     duration: line.duration,
                     text: prior.rom.text,
-                    words: prior.rom.words
+                    words: prior.rom.words,
+                    vocalRole: line.vocalRole,
+                    parentLineId: line.parentLineId
                 )
             }
             if line.words.isEmpty {
@@ -1284,20 +1420,29 @@ final class LyricsState: ObservableObject {
                     id: line.id,
                     timestamp: line.timestamp,
                     duration: line.duration,
-                    text: prior.rom.text
+                    text: prior.rom.text,
+                    vocalRole: line.vocalRole,
+                    parentLineId: line.parentLineId
                 )
             }
             if prior.rom.words.count == line.words.count,
                zip(prior.raw.words, line.words).allSatisfy({ $0.text == $1.text }) {
                 let updatedWords = zip(line.words, prior.rom.words).map { rawWord, romWord in
-                    WordTimestamp(timestamp: rawWord.timestamp, duration: rawWord.duration, text: romWord.text)
+                    WordTimestamp(
+                        timestamp: rawWord.timestamp,
+                        duration: rawWord.duration,
+                        text: romWord.text,
+                        vocalRole: rawWord.vocalRole
+                    )
                 }
                 return LyricLine(
                     id: line.id,
                     timestamp: line.timestamp,
                     duration: line.duration,
                     text: prior.rom.text,
-                    words: updatedWords
+                    words: updatedWords,
+                    vocalRole: line.vocalRole,
+                    parentLineId: line.parentLineId
                 )
             }
             return romanizeLines([line], using: transform, wordSpans: wordSpans)[0]
@@ -1344,6 +1489,7 @@ final class LyricsState: ObservableObject {
                 onto: lines
             )
         }
+        invalidatePartitionedTracks()
         if isPlaying {
             syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition()), in: activeLines)
         } else {
@@ -1377,22 +1523,216 @@ final class LyricsState: ObservableObject {
                 timestamp: source.timestamp,
                 duration: source.duration,
                 text: entry.translatedText,
-                words: []
+                words: [],
+                vocalRole: source.vocalRole,
+                parentLineId: source.parentLineId
             )
         }
         return retainedTranslation ? projected : []
     }
 
+    private func invalidatePartitionedTracks() {
+        cachedPartitionedTracks = nil
+    }
+
+    static func partitionVocalTracks(
+        _ lines: [LyricLine],
+        splitInlineBacking: Bool
+    ) -> (lead: [LyricLine], backing: [LyricLine]) {
+        guard splitInlineBacking else {
+            return (lead: lines, backing: [])
+        }
+        var lead: [LyricLine] = []
+        var backing: [LyricLine] = []
+        lead.reserveCapacity(lines.count)
+
+        for (idx, line) in lines.enumerated() {
+            if line.isBackingVocal {
+                backing.append(line)
+                continue
+            }
+            let nextTs = lines[(idx + 1)...].first { !$0.isBackingVocal && $0.timestamp > line.timestamp }?.timestamp
+                ?? (line.timestamp + 4.5)
+            if let split = VocalRoleClassifier.splitInlineBacking(from: line, nextTimestamp: nextTs) {
+                lead.append(split.lead)
+                backing.append(contentsOf: split.backing)
+            } else {
+                lead.append(line)
+            }
+        }
+
+        if backing.count > 1 {
+            backing.sort { $0.timestamp < $1.timestamp }
+        }
+        return (lead: lead, backing: backing)
+    }
+
+    private func projectDisplayTracks(
+        rawLead: [LyricLine],
+        rawBacking: [LyricLine]
+    ) -> (lead: [LyricLine], backing: [LyricLine]) {
+        if translateLyrics, !translatedLines.isEmpty {
+            let rawTextById = Dictionary(
+                rawLines.map { ($0.id, $0.text) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let parentIdsWithInlineChildren = Set(rawBacking.compactMap(\.parentLineId))
+            var childTranslationsByParentId: [Int: [String]] = [:]
+            let lead = rawLead.map { leadLine -> LyricLine in
+                guard let entry = translationsById[leadLine.id],
+                      entry.sourceText == rawTextById[leadLine.id],
+                      entry.translatedText != entry.sourceText
+                else { return leadLine }
+                if parentIdsWithInlineChildren.contains(leadLine.id) {
+                    let nextTs = leadLine.timestamp + (leadLine.duration ?? 4.5)
+                    let translatedAsLine = LyricLine(
+                        id: leadLine.id,
+                        timestamp: leadLine.timestamp,
+                        duration: leadLine.duration,
+                        text: entry.translatedText,
+                        vocalRole: leadLine.vocalRole,
+                        parentLineId: leadLine.parentLineId
+                    )
+                    if let split = VocalRoleClassifier.splitInlineBacking(from: translatedAsLine, nextTimestamp: nextTs) {
+                        childTranslationsByParentId[leadLine.id] = split.backing.map(\.text)
+                        return LyricLine(
+                            id: leadLine.id,
+                            timestamp: leadLine.timestamp,
+                            duration: leadLine.duration,
+                            text: split.lead.text,
+                            words: [],
+                            vocalRole: leadLine.vocalRole,
+                            parentLineId: leadLine.parentLineId
+                        )
+                    }
+                }
+                return LyricLine(
+                    id: leadLine.id,
+                    timestamp: leadLine.timestamp,
+                    duration: leadLine.duration,
+                    text: entry.translatedText,
+                    words: [],
+                    vocalRole: leadLine.vocalRole,
+                    parentLineId: leadLine.parentLineId
+                )
+            }
+            var childIndexByParentId: [Int: Int] = [:]
+            let backing = rawBacking.map { backingLine -> LyricLine in
+                if let entry = translationsById[backingLine.id],
+                   entry.sourceText == rawTextById[backingLine.id],
+                   entry.translatedText != entry.sourceText {
+                    return LyricLine(
+                        id: backingLine.id,
+                        timestamp: backingLine.timestamp,
+                        duration: backingLine.duration,
+                        text: entry.translatedText,
+                        words: [],
+                        vocalRole: backingLine.vocalRole,
+                        parentLineId: backingLine.parentLineId
+                    )
+                }
+                if let parentId = backingLine.parentLineId,
+                   let translatedChildren = childTranslationsByParentId[parentId] {
+                    let childIdx = childIndexByParentId[parentId, default: 0]
+                    childIndexByParentId[parentId] = childIdx + 1
+                    if childIdx < translatedChildren.count {
+                        return LyricLine(
+                            id: backingLine.id,
+                            timestamp: backingLine.timestamp,
+                            duration: backingLine.duration,
+                            text: translatedChildren[childIdx],
+                            words: [],
+                            vocalRole: backingLine.vocalRole,
+                            parentLineId: backingLine.parentLineId
+                        )
+                    }
+                }
+                return backingLine
+            }
+            return (lead: lead, backing: backing)
+        }
+        if romanizeJapanese, isJapaneseSong {
+            return (
+                lead: Self.romanizeLines(rawLead, using: JapaneseRomanizer.romanizeLine, wordSpans: JapaneseRomanizer.romanizeWordSpans),
+                backing: Self.romanizeLines(rawBacking, using: JapaneseRomanizer.romanizeLine, wordSpans: JapaneseRomanizer.romanizeWordSpans)
+            )
+        }
+        if romanizeKorean, isKoreanSong {
+            return (
+                lead: Self.romanizeLines(rawLead, using: KoreanRomanizer.romanizeLine),
+                backing: Self.romanizeLines(rawBacking, using: KoreanRomanizer.romanizeLine)
+            )
+        }
+        if romanizeChinese, isChineseSong {
+            return (
+                lead: Self.romanizeLines(rawLead, using: ChineseRomanizer.romanizeLine),
+                backing: Self.romanizeLines(rawBacking, using: ChineseRomanizer.romanizeLine)
+            )
+        }
+        return (lead: rawLead, backing: rawBacking)
+    }
+
+    private func partitionedTracks(for lines: [LyricLine]) -> (
+        lead: [LyricLine],
+        backing: [LyricLine],
+        isLeadSorted: Bool,
+        isBackingSorted: Bool
+    ) {
+        if let cached = cachedPartitionedTracks {
+            return cached
+        }
+        let partitioned: (lead: [LyricLine], backing: [LyricLine])
+        if separateBackingVocalSweep, !rawLines.isEmpty {
+            let sourcePartition = Self.partitionVocalTracks(rawLines, splitInlineBacking: true)
+            partitioned = projectDisplayTracks(rawLead: sourcePartition.lead, rawBacking: sourcePartition.backing)
+        } else {
+            partitioned = Self.partitionVocalTracks(lines, splitInlineBacking: separateBackingVocalSweep)
+        }
+        let computed = (
+            lead: partitioned.lead,
+            backing: partitioned.backing,
+            isLeadSorted: Self.areTimestampsNonDecreasing(partitioned.lead),
+            isBackingSorted: Self.areTimestampsNonDecreasing(partitioned.backing)
+        )
+        cachedPartitionedTracks = computed
+        return computed
+    }
+
+    private static func backingLineEnd(at index: Int, in backingTracks: [LyricLine]) -> Double {
+        let backing = backingTracks[index]
+        if let duration = backing.duration {
+            return backing.timestamp + duration
+        }
+        if let lastWordEnd = backing.words.last.flatMap({ w in w.duration.map { w.timestamp + $0 } }) {
+            return lastWordEnd
+        }
+        let nextBackingStart = (index + 1 < backingTracks.count)
+            ? backingTracks[index + 1].timestamp
+            : (backing.timestamp + 3.0)
+        return min(nextBackingStart, backing.timestamp + 3.0)
+    }
+
     private func refreshCurrentLineText() {
         guard currentLineId >= 0 else { return }
         let lines = activeLines
-        if let idx = lines.firstIndex(where: { $0.id == currentLineId }) {
-            let line = lines[idx]
+        let tracks = partitionedTracks(for: lines)
+        let leadLines = (separateBackingVocalSweep && !tracks.backing.isEmpty) ? tracks.lead : lines
+        if let idx = leadLines.firstIndex(where: { $0.id == currentLineId }) {
+            let line = leadLines[idx]
             currentText = line.text.isEmpty ? "♪" : line.text
             activeLine = line
-            activeLineNextTimestamp = (idx + 1 < lines.count)
-                ? lines[idx + 1].timestamp
+            activeLineNextTimestamp = (idx + 1 < leadLines.count)
+                ? leadLines[idx + 1].timestamp
                 : (line.timestamp + 4.5)
+        }
+        if separateBackingVocalSweep, activeBackingLineId != -1,
+           let bIdx = tracks.backing.firstIndex(where: { $0.id == activeBackingLineId }) {
+            let backing = tracks.backing[bIdx]
+            activeBackingLine = backing
+            activeBackingText = backing.text.isEmpty ? "♪" : backing.text
+            activeBackingEndTimestamp = Self.backingLineEnd(at: bIdx, in: tracks.backing)
+        } else {
+            clearBackingLineState()
         }
     }
 
@@ -1444,7 +1784,7 @@ final class LyricsState: ObservableObject {
         }
         let lines = activeLines
         if isPlaying, !lines.isEmpty {
-            syncActiveLine(for: displayPosition(for: position), in: lines)
+            syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition(at: now)), in: lines)
         } else {
             clearActiveLineState()
         }
@@ -1454,25 +1794,58 @@ final class LyricsState: ObservableObject {
     }
 
     /// Wall-clock seconds until the next lyric line boundary, or `nil` when no transition timer is needed.
-    func nextLineTransitionInterval() -> TimeInterval? {
+    func nextLineTransitionInterval(at now: Date = Date()) -> TimeInterval? {
         guard isEnabled, hasLyrics, isPlaying else { return nil }
         let lines = activeLines
         guard !lines.isEmpty else { return nil }
-        let selectionPos = displayPosition(for: extrapolatedPlaybackPosition()) + lineTransitionLead
-        let targetTimestamp: Double? = if let activeLine {
-            if rawLinesAreSortedByTimestamp {
+        let displayPos = displayPosition(for: extrapolatedPlaybackPosition(at: now))
+        let selectionPos = displayPos + lineTransitionLead
+        let tracks = partitionedTracks(for: lines)
+        let usingSplit = separateBackingVocalSweep && !tracks.backing.isEmpty
+        let leadLines = usingSplit ? tracks.lead : lines
+        let isLeadSorted = usingSplit ? tracks.isLeadSorted : rawLinesAreSortedByTimestamp
+        let rate = max(0.1, playbackRate)
+
+        var deltas: [Double] = []
+
+        let leadTarget: Double? = if let activeLine {
+            if isLeadSorted {
                 (activeLineNextTimestamp > activeLine.timestamp && activeLineNextTimestamp != activeLine.timestamp + 4.5)
                     ? activeLineNextTimestamp
-                    : lines.first(where: { $0.timestamp > selectionPos })?.timestamp
+                    : leadLines.first(where: { $0.timestamp > selectionPos })?.timestamp
             } else {
-                lines.lazy.map(\.timestamp).filter { $0 > selectionPos }.min()
+                leadLines.lazy.map(\.timestamp).filter { $0 > selectionPos }.min()
             }
         } else {
-            rawLinesAreSortedByTimestamp ? lines.first?.timestamp : lines.lazy.map(\.timestamp).min()
+            isLeadSorted
+                ? leadLines.first(where: { $0.timestamp > selectionPos })?.timestamp
+                : leadLines.lazy.map(\.timestamp).filter { $0 > selectionPos }.min()
         }
-        guard let target = targetTimestamp else { return nil }
-        let rate = max(0.1, playbackRate)
-        let delta = (target - selectionPos) / rate
+        if let leadTarget {
+            if leadTarget <= selectionPos {
+                return 0.02
+            }
+            deltas.append((leadTarget - selectionPos) / rate)
+        }
+
+        if usingSplit {
+            let nextBackingStart: Double? = if tracks.isBackingSorted {
+                tracks.backing.first(where: { $0.timestamp > displayPos })?.timestamp
+            } else {
+                tracks.backing.lazy.map(\.timestamp).filter { $0 > displayPos }.min()
+            }
+            if let nextBackingStart, nextBackingStart > displayPos {
+                deltas.append((nextBackingStart - displayPos) / rate)
+            }
+            if activeBackingLine != nil {
+                if activeBackingEndTimestamp <= displayPos {
+                    return 0.02
+                }
+                deltas.append((activeBackingEndTimestamp - displayPos) / rate)
+            }
+        }
+
+        guard let delta = deltas.min() else { return nil }
         return max(0.02, delta)
     }
 
@@ -1490,15 +1863,19 @@ final class LyricsState: ObservableObject {
             return
         }
 
-        var matchedIndex: Int?
         let selectionPos = effectivePos + lineTransitionLead
+        let tracks = partitionedTracks(for: lines)
+        let usingSplit = separateBackingVocalSweep && !tracks.backing.isEmpty
+        let leadLines = usingSplit ? tracks.lead : lines
+        let isLeadSorted = usingSplit ? tracks.isLeadSorted : rawLinesAreSortedByTimestamp
 
-        if rawLinesAreSortedByTimestamp {
+        var matchedIndex: Int?
+        if isLeadSorted {
             var lo = 0
-            var hi = lines.count - 1
+            var hi = leadLines.count - 1
             while lo <= hi {
                 let mid = (lo + hi) / 2
-                if lines[mid].timestamp <= selectionPos {
+                if leadLines[mid].timestamp <= selectionPos {
                     matchedIndex = mid
                     lo = mid + 1
                 } else {
@@ -1507,7 +1884,7 @@ final class LyricsState: ObservableObject {
             }
         } else {
             var bestTimestamp = -Double.infinity
-            for (index, candidate) in lines.enumerated() where candidate.timestamp <= selectionPos {
+            for (index, candidate) in leadLines.enumerated() where candidate.timestamp <= selectionPos {
                 if candidate.timestamp >= bestTimestamp {
                     bestTimestamp = candidate.timestamp
                     matchedIndex = index
@@ -1516,14 +1893,14 @@ final class LyricsState: ObservableObject {
         }
 
         if let idx = matchedIndex {
-            let line = lines[idx]
+            let line = leadLines[idx]
             let displayText = line.text.isEmpty ? "♪" : line.text
-            let nextTimestamp: Double = if rawLinesAreSortedByTimestamp {
-                (idx + 1 < lines.count)
-                    ? lines[idx + 1].timestamp
+            let nextTimestamp: Double = if isLeadSorted {
+                (idx + 1 < leadLines.count)
+                    ? leadLines[idx + 1].timestamp
                     : (line.timestamp + 4.5)
             } else {
-                lines
+                leadLines
                     .map(\.timestamp)
                     .filter { $0 > line.timestamp }
                     .min() ?? (line.timestamp + 4.5)
@@ -1544,6 +1921,39 @@ final class LyricsState: ObservableObject {
             if activeLine != nil { activeLine = nil }
             if activeLineNextTimestamp != 0.0 { activeLineNextTimestamp = 0.0 }
             if lineProgress != 0.0 { lineProgress = 0.0 }
+        }
+
+        if usingSplit {
+            var matchedBackingIdx: Int?
+            var matchedBackingEnd = 0.0
+            for idx in tracks.backing.indices.reversed() {
+                let candidate = tracks.backing[idx]
+                guard candidate.timestamp <= effectivePos else { continue }
+                let candidateEnd = Self.backingLineEnd(at: idx, in: tracks.backing)
+                if candidateEnd > effectivePos {
+                    matchedBackingIdx = idx
+                    matchedBackingEnd = candidateEnd
+                    break
+                }
+            }
+
+            if let bIdx = matchedBackingIdx {
+                let bLine = tracks.backing[bIdx]
+                let bText = bLine.text
+                if activeBackingLine != bLine
+                    || activeBackingText != bText
+                    || activeBackingLineId != bLine.id
+                    || activeBackingEndTimestamp != matchedBackingEnd {
+                    if activeBackingLine != bLine { activeBackingLine = bLine }
+                    if activeBackingText != bText { activeBackingText = bText }
+                    if activeBackingLineId != bLine.id { activeBackingLineId = bLine.id }
+                    if activeBackingEndTimestamp != matchedBackingEnd { activeBackingEndTimestamp = matchedBackingEnd }
+                }
+            } else {
+                clearBackingLineState()
+            }
+        } else {
+            clearBackingLineState()
         }
     }
 
