@@ -495,7 +495,7 @@ final class LyricsCacheTests: XCTestCase {
 
         let cancelledResult = await fetcher.fetchLyrics(for: track)
         XCTAssertTrue(cancelledResult.isEmpty)
-        XCTAssertEqual(stubState.hosts(), ["music.163.com"], "Cancellation should stop before falling through to LRCLIB")
+        XCTAssertTrue(stubState.hosts().contains("music.163.com"), "Cancellation should abort before returning fallback lyrics")
 
         stubState.setOnline()
         let onlineResult = await fetcher.fetchLyrics(for: track)

@@ -8,7 +8,27 @@ enum JapaneseRomanizer {
     static func containsKana(_ text: String) -> Bool {
         for scalar in text.unicodeScalars {
             let v = scalar.value
-            if (0x3040...0x309F).contains(v) || (0x30A0...0x30FF).contains(v) {
+            if (0x3040...0x309F).contains(v)
+                || (0x30A0...0x30FF).contains(v)
+                || (0xFF66...0xFF9F).contains(v) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isSupplementaryHan(_ v: UInt32) -> Bool {
+        (0x20000...0x2FA1F).contains(v) || (0x30000...0x323AF).contains(v)
+    }
+
+    static func containsKanji(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x4E00...0x9FFF).contains(v)
+                || (0x3400...0x4DBF).contains(v)
+                || (0xF900...0xFAFF).contains(v)
+                || isSupplementaryHan(v)
+                || v == 0x3005 || v == 0x3006 || v == 0x30F6 {
                 return true
             }
         }
@@ -21,7 +41,8 @@ enum JapaneseRomanizer {
             if (0x3040...0x309F).contains(v)
                 || (0x30A0...0x30FF).contains(v)
                 || (0x4E00...0x9FFF).contains(v)
-                || (0x3400...0x4DBF).contains(v) {
+                || (0x3400...0x4DBF).contains(v)
+                || isSupplementaryHan(v) {
                 return true
             }
         }
@@ -238,6 +259,157 @@ enum JapaneseRomanizer {
         }
         return out
     }
+
+    /// Splits a pure hiragana/katakana string into per-mora `(display, reading)` spans.
+    /// Returns `[]` immediately if any Kanji is present or no kana are found.
+    static func kanaMoraSpans(_ text: String) -> [(display: String, reading: String)] {
+        guard containsKana(text), !containsKanji(text) else { return [] }
+
+        let chars = Array(text)
+        var spans: [(display: String, reading: String)] = []
+        var i = 0
+        var pendingSokuon = ""
+
+        while i < chars.count {
+            let ch = chars[i]
+            let hira = toHiragana(ch)
+
+            // Small っ/ッ (sokuon) doubles the consonant of the following kana.
+            if hira == "っ" {
+                if i + 1 < chars.count, isBaseKana(chars[i + 1]) {
+                    pendingSokuon.append(ch)
+                    i += 1
+                    continue
+                }
+                if !pendingSokuon.isEmpty {
+                    if !spans.isEmpty {
+                        spans[spans.count - 1].display.append(pendingSokuon)
+                    } else {
+                        spans.append((pendingSokuon, ""))
+                    }
+                    pendingSokuon = ""
+                }
+                if !spans.isEmpty {
+                    spans[spans.count - 1].display.append(ch)
+                } else {
+                    spans.append((String(ch), ""))
+                }
+                i += 1
+                continue
+            }
+
+            // Prolonged sound mark ー lengthens the preceding mora's vowel.
+            if hira == "ー" {
+                if !spans.isEmpty {
+                    let prev = spans[spans.count - 1].reading
+                    let ext: String = switch prev.last {
+                    case "a": "a"
+                    case "i": "i"
+                    case "u": "u"
+                    case "e": "e"
+                    case "o": "u"
+                    default: ""
+                    }
+                    spans[spans.count - 1].display.append(ch)
+                    spans[spans.count - 1].reading += ext
+                } else {
+                    spans.append((String(ch), ""))
+                }
+                i += 1
+                continue
+            }
+
+            if isBaseKana(ch) {
+                var display = pendingSokuon + String(ch)
+                var key = String(hira)
+                if i + 1 < chars.count {
+                    let nextHira = toHiragana(chars[i + 1])
+                    let combinedKey = key + String(nextHira)
+                    if smallCombiningKana.contains(nextHira), kanaTable[combinedKey] != nil {
+                        display.append(chars[i + 1])
+                        key = combinedKey
+                        i += 1
+                    }
+                }
+                let baseReading = kanaTable[key] ?? ""
+                let reading: String = if !pendingSokuon.isEmpty, let first = baseReading.first, first.isLetter {
+                    String(first) + baseReading
+                } else {
+                    baseReading
+                }
+                pendingSokuon = ""
+                spans.append((display, reading))
+                i += 1
+            } else {
+                if !pendingSokuon.isEmpty {
+                    spans.append((pendingSokuon, ""))
+                    pendingSokuon = ""
+                }
+                spans.append((String(ch), String(ch)))
+                i += 1
+            }
+        }
+
+        if !pendingSokuon.isEmpty {
+            spans.append((pendingSokuon, ""))
+        }
+        return spans
+    }
+
+    private static func toHiragana(_ ch: Character) -> Character {
+        let composed = String(ch).precomposedStringWithCompatibilityMapping.precomposedStringWithCanonicalMapping
+        guard let scalar = composed.unicodeScalars.first, composed.unicodeScalars.count == 1 else { return ch }
+        let v = scalar.value
+        if (0x30A1...0x30F6).contains(v), let mapped = Unicode.Scalar(v - 0x60) {
+            return Character(mapped)
+        }
+        return Character(composed)
+    }
+
+    private static func isBaseKana(_ ch: Character) -> Bool {
+        let composed = String(ch).precomposedStringWithCompatibilityMapping.precomposedStringWithCanonicalMapping
+        guard let scalar = composed.unicodeScalars.first, composed.unicodeScalars.count == 1 else { return false }
+        let v = scalar.value
+        return (0x3041...0x3096).contains(v) || (0x30A1...0x30F6).contains(v)
+    }
+
+    private static let smallCombiningKana: Set<Character> = ["ゃ", "ゅ", "ょ", "ぁ", "ぃ", "ぅ", "ぇ", "ぉ", "ゎ"]
+
+    private static let kanaTable: [String: String] = [
+        "あ": "a", "い": "i", "う": "u", "え": "e", "お": "o",
+        "ぁ": "a", "ぃ": "i", "ぅ": "u", "ぇ": "e", "ぉ": "o",
+        "か": "ka", "き": "ki", "く": "ku", "け": "ke", "こ": "ko",
+        "さ": "sa", "し": "shi", "す": "su", "せ": "se", "そ": "so",
+        "た": "ta", "ち": "chi", "つ": "tsu", "て": "te", "と": "to",
+        "な": "na", "に": "ni", "ぬ": "nu", "ね": "ne", "の": "no",
+        "は": "ha", "ひ": "hi", "ふ": "fu", "へ": "he", "ほ": "ho",
+        "ま": "ma", "み": "mi", "む": "mu", "め": "me", "も": "mo",
+        "や": "ya", "ゆ": "yu", "よ": "yo",
+        "ら": "ra", "り": "ri", "る": "ru", "れ": "re", "ろ": "ro",
+        "わ": "wa", "ゐ": "wi", "ゑ": "we", "を": "o", "ん": "n",
+        "が": "ga", "ぎ": "gi", "ぐ": "gu", "げ": "ge", "ご": "go",
+        "ざ": "za", "じ": "ji", "ず": "zu", "ぜ": "ze", "ぞ": "zo",
+        "だ": "da", "ぢ": "ji", "づ": "zu", "で": "de", "ど": "do",
+        "ば": "ba", "び": "bi", "ぶ": "bu", "べ": "be", "ぼ": "bo",
+        "ぱ": "pa", "ぴ": "pi", "ぷ": "pu", "ぺ": "pe", "ぽ": "po",
+        "ゔ": "vu",
+        "きゃ": "kya", "きゅ": "kyu", "きょ": "kyo",
+        "しゃ": "sha", "しゅ": "shu", "しょ": "sho", "しぇ": "she",
+        "ちゃ": "cha", "ちゅ": "chu", "ちょ": "cho", "ちぇ": "che",
+        "にゃ": "nya", "にゅ": "nyu", "にょ": "nyo",
+        "ひゃ": "hya", "ひゅ": "hyu", "ひょ": "hyo",
+        "みゃ": "mya", "みゅ": "myu", "みょ": "myo",
+        "りゃ": "rya", "りゅ": "ryu", "りょ": "ryo",
+        "ぎゃ": "gya", "ぎゅ": "gyu", "ぎょ": "gyo",
+        "じゃ": "ja", "じゅ": "ju", "じょ": "jo", "じぇ": "je",
+        "びゃ": "bya", "びゅ": "byu", "びょ": "byo",
+        "ぴゃ": "pya", "ぴゅ": "pyu", "ぴょ": "pyo",
+        "ふぁ": "fa", "ふぃ": "fi", "ふぇ": "fe", "ふぉ": "fo",
+        "てぃ": "ti", "てゅ": "tyu", "でぃ": "di", "でゅ": "dyu", "とぅ": "tu", "どぅ": "du",
+        "つぁ": "tsa", "すぃ": "si", "いぇ": "ye", "くぁ": "kwa", "うぁ": "wa",
+        "うぃ": "wi", "うぇ": "we", "うぉ": "wo",
+        "ゔぁ": "va", "ゔぃ": "vi", "ゔぇ": "ve", "ゔぉ": "vo",
+    ]
 }
 
 enum KoreanRomanizer {
@@ -292,12 +464,27 @@ enum KoreanRomanizer {
         0x3163: "i",
     ]
 
+    private static let aspirationFromH: [Int: String] = [0: "k", 3: "t", 7: "p", 12: "ch"]
+    private static let aspirationBeforeH: [Int: (coda: String, onset: String)] = [
+        1: ("", "k"), 2: ("", "k"), 24: ("", "k"), 9: ("l", "k"),
+        7: ("", "t"), 19: ("", "t"), 20: ("", "t"), 25: ("", "t"),
+        17: ("", "p"), 26: ("", "p"), 11: ("l", "p"),
+        22: ("", "ch"), 23: ("", "ch"), 5: ("n", "ch"),
+    ]
+
     static func romanizeLine(_ text: String) -> String {
         guard containsHangul(text) else { return text }
+        let joined = romanizeSyllables(text).map(\.reading).joined()
+        let trimmed = joined.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? text : trimmed
+    }
 
+    /// Produces per-Hangul-block context-aware `(display, reading)` pairs, preserving liaison,
+    /// nasalization, palatalization, and aspiration boundaries so joining all readings equals `romanizeLine`.
+    static func romanizeSyllables(_ text: String) -> [(display: String, reading: String)] {
         let scalars = Array(text.precomposedStringWithCanonicalMapping.unicodeScalars)
-        var out = ""
-        out.reserveCapacity(scalars.count * 2)
+        var result: [(display: String, reading: String)] = []
+        result.reserveCapacity(scalars.count)
         var carriedOnset: String?
 
         func decodeHangul(_ scalar: Unicode.Scalar) -> (initial: Int, medial: Int, final: Int)? {
@@ -309,47 +496,66 @@ enum KoreanRomanizer {
 
         for idx in scalars.indices {
             let scalar = scalars[idx]
+            let display = String(scalar)
             if let syllable = decodeHangul(scalar) {
-                let onset = carriedOnset ?? initials[syllable.initial]
+                var reading = carriedOnset ?? initials[syllable.initial]
                 carriedOnset = nil
-                out.append(onset)
-                out.append(medials[syllable.medial])
+                reading.append(medials[syllable.medial])
 
                 let nextSyllable = (idx + 1 < scalars.count) ? decodeHangul(scalars[idx + 1]) : nil
                 if syllable.final != 0, let next = nextSyllable {
-                    if next.initial == 11, let liaison = liaisonOnsets[syllable.final] {
+                    if next.initial == 11, next.medial == 20, [7, 13, 25].contains(syllable.final) {
+                        // Palatalization: ㄷ+이 -> ji, ㅌ+이 -> chi, ㄾ+이 -> l+chi.
+                        if syllable.final == 13 { reading.append("l") }
+                        carriedOnset = syllable.final == 7 ? "j" : "ch"
+                    } else if [6, 15, 27].contains(syllable.final), let aspirated = aspirationFromH[next.initial] {
+                        // Aspiration: final ㅎ/ㄶ/ㅀ + ㄱ/ㄷ/ㅂ/ㅈ -> k/t/p/ch.
+                        if syllable.final == 6 {
+                            reading.append("n")
+                        } else if syllable.final == 15 {
+                            reading.append("l")
+                        }
+                        carriedOnset = aspirated
+                    } else if syllable.final == 7, next.initial == 18, next.medial == 20 {
+                        // Palatalization with aspiration: ㄷ + 히 -> 치 (e.g. 닫히다 -> dachida).
+                        carriedOnset = "ch"
+                    } else if next.initial == 18, let aspirated = aspirationBeforeH[syllable.final] {
+                        // Aspiration: final ㄱ/ㄷ/ㅂ/ㅈ + initial ㅎ -> k/t/p/ch.
+                        reading.append(aspirated.coda)
+                        carriedOnset = aspirated.onset
+                    } else if next.initial == 11, let liaison = liaisonOnsets[syllable.final] {
                         // Liaison: batchim moves into the following silent ㅇ onset.
-                        out.append(liaison.codas)
+                        reading.append(liaison.codas)
                         carriedOnset = liaison.onset
                     } else if (next.initial == 2 || next.initial == 6) && [17, 18, 26].contains(syllable.final) {
-                        out.append("m")
+                        reading.append("m")
                     } else if (next.initial == 2 || next.initial == 6) && [7, 19, 20, 22, 23, 25, 27].contains(syllable.final) {
-                        out.append("n")
+                        reading.append("n")
                     } else if (next.initial == 2 || next.initial == 6) && [1, 2, 3, 24].contains(syllable.final) {
-                        out.append("ng")
+                        reading.append("ng")
                     } else if syllable.final == 8 && (next.initial == 5 || next.initial == 2) {
-                        out.append("l")
+                        reading.append("l")
                         carriedOnset = "l"
                     } else if syllable.final == 4 && next.initial == 5 {
-                        out.append("l")
+                        reading.append("l")
                         carriedOnset = "l"
                     } else {
-                        out.append(finals[syllable.final])
+                        reading.append(finals[syllable.final])
                     }
                 } else {
-                    out.append(finals[syllable.final])
+                    reading.append(finals[syllable.final])
                 }
+                result.append((display, reading))
             } else if let jamo = compatibilityJamoMap[scalar.value] {
                 carriedOnset = nil
-                out.append(jamo)
+                result.append((display, jamo))
             } else {
                 carriedOnset = nil
-                out.unicodeScalars.append(scalar)
+                result.append((display, display))
             }
         }
 
-        let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? text : trimmed
+        return result
     }
 }
 
@@ -357,7 +563,11 @@ enum ChineseRomanizer {
     static func containsHan(_ text: String) -> Bool {
         for scalar in text.unicodeScalars {
             let v = scalar.value
-            if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) {
+            if (0x4E00...0x9FFF).contains(v)
+                || (0x3400...0x4DBF).contains(v)
+                || (0xF900...0xFAFF).contains(v)
+                || (0x20000...0x2FA1F).contains(v)
+                || (0x30000...0x323AF).contains(v) {
                 return true
             }
         }
@@ -386,5 +596,43 @@ enum ChineseRomanizer {
             .replacingOccurrences(of: " .", with: ".")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return cleaned.isEmpty ? text : cleaned
+    }
+
+    /// Computes context-aware Pinyin for each contiguous Han run in `text` and slices it per Han character.
+    static func romanizeSyllables(_ text: String) -> [(display: String, reading: String)] {
+        let chars = Array(text)
+        var result: [(display: String, reading: String)] = []
+        result.reserveCapacity(chars.count)
+        var i = 0
+
+        while i < chars.count {
+            if containsHan(String(chars[i])) {
+                var end = i + 1
+                while end < chars.count, containsHan(String(chars[end])) {
+                    end += 1
+                }
+                let hanRun = chars[i..<end]
+                let hanWord = String(hanRun)
+                let pinyin = hanWord.applyingTransform(.mandarinToLatin, reverse: false)?
+                    .applyingTransform(.stripDiacritics, reverse: false) ?? ""
+                let parts = pinyin.split(whereSeparator: \.isWhitespace).map(String.init)
+                if parts.count == hanRun.count {
+                    for (ch, reading) in zip(hanRun, parts) {
+                        result.append((String(ch), reading))
+                    }
+                } else {
+                    for ch in hanRun {
+                        let s = String(ch)
+                        result.append((s, romanizeLine(s)))
+                    }
+                }
+                i = end
+            } else {
+                let s = String(chars[i])
+                result.append((s, s))
+                i += 1
+            }
+        }
+        return result
     }
 }

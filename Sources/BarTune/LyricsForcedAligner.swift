@@ -41,6 +41,16 @@ enum CTCForcedAlignment {
         )
     }
 
+    private struct StateMeta {
+        var kind: Int32
+        var token: Int32
+        var skipOffset: Int8
+        var hasStar: Bool
+        var trailingWildcard: Bool
+        var allowedLow: Int32
+        var allowedHigh: Int32
+    }
+
     static func align(
         logProbs: ArraySlice<Float>,
         vocabSize: Int,
@@ -52,46 +62,77 @@ enum CTCForcedAlignment {
         guard !tokens.isEmpty, frameCount > 0 else { return nil }
         let impossible = -Float.infinity
 
-        var stateKind: [Int] = []
-        stateKind.reserveCapacity(2 * tokens.count + 1 + wildcardPositions.count)
+        var meta: [StateMeta] = []
+        meta.reserveCapacity(2 * tokens.count + 1 + wildcardPositions.count)
         for boundary in 0...tokens.count {
-            stateKind.append(blankState)
+            meta.append(StateMeta(
+                kind: Int32(blankState),
+                token: Int32(blank),
+                skipOffset: 0,
+                hasStar: false,
+                trailingWildcard: false,
+                allowedLow: 0,
+                allowedHigh: Int32(frameCount - 1)
+            ))
             if wildcardPositions.contains(boundary) {
-                stateKind.append(wildcardState)
+                meta.append(StateMeta(
+                    kind: Int32(wildcardState),
+                    token: Int32(blank),
+                    skipOffset: 0,
+                    hasStar: false,
+                    trailingWildcard: false,
+                    allowedLow: 0,
+                    allowedHigh: Int32(frameCount - 1)
+                ))
             }
             if boundary < tokens.count {
-                stateKind.append(boundary)
+                let allowed = allowedFrames?[boundary]
+                meta.append(StateMeta(
+                    kind: Int32(boundary),
+                    token: Int32(tokens[boundary]),
+                    skipOffset: 0,
+                    hasStar: false,
+                    trailingWildcard: false,
+                    allowedLow: Int32(allowed?.lowerBound ?? 0),
+                    allowedHigh: Int32(allowed?.upperBound ?? (frameCount - 1))
+                ))
             }
         }
-        let stateCount = stateKind.count
+        let stateCount = meta.count
         let hasWildcards = stateCount > 2 * tokens.count + 1
 
-        var stateToken = [Int](repeating: blank, count: stateCount)
-        var stateHasStar = [Bool](repeating: false, count: stateCount)
-        var stateSkipOffset = [Int](repeating: 0, count: stateCount)
-        var stateTrailingWildcard = [Bool](repeating: false, count: stateCount)
-        var stateAllowedLow = [Int](repeating: 0, count: stateCount)
-        var stateAllowedHigh = [Int](repeating: frameCount - 1, count: stateCount)
-
         for state in 0..<stateCount {
-            let kind = stateKind[state]
+            let kind = Int(meta[state].kind)
             if kind == blankState {
-                stateTrailingWildcard[state] = state + 1 < stateCount && stateKind[state + 1] == wildcardState
+                meta[state].trailingWildcard = state + 1 < stateCount && Int(meta[state + 1].kind) == wildcardState
             } else if kind >= 0 {
-                stateToken[state] = tokens[kind]
-                let hasStar = state > 0 && stateKind[state - 1] == wildcardState
-                stateHasStar[state] = hasStar
+                let hasStar = state > 0 && Int(meta[state - 1].kind) == wildcardState
+                meta[state].hasStar = hasStar
                 if kind > 0, tokens[kind] != tokens[kind - 1] {
-                    stateSkipOffset[state] = hasStar ? 3 : 2
-                }
-                if let allowed = allowedFrames?[kind] {
-                    stateAllowedLow[state] = allowed.lowerBound
-                    stateAllowedHigh[state] = allowed.upperBound
+                    meta[state].skipOffset = hasStar ? 3 : 2
                 }
             }
         }
 
-        let hasLeadingWildcard = stateCount > 1 && stateKind[1] == wildcardState
+        // Tighten blank/wildcard [allowedLow...allowedHigh] bounds from adjacent token states.
+        var minLow: Int32 = 0
+        for state in 0..<stateCount {
+            if meta[state].kind >= 0 {
+                if meta[state].allowedLow > minLow { minLow = meta[state].allowedLow }
+            } else if minLow > meta[state].allowedLow {
+                meta[state].allowedLow = minLow
+            }
+        }
+        var maxHigh = Int32(frameCount - 1)
+        for state in stride(from: stateCount - 1, through: 0, by: -1) {
+            if meta[state].kind >= 0 {
+                if meta[state].allowedHigh < maxHigh { maxHigh = meta[state].allowedHigh }
+            } else if maxHigh < meta[state].allowedHigh {
+                meta[state].allowedHigh = maxHigh
+            }
+        }
+
+        let hasLeadingWildcard = stateCount > 1 && Int(meta[1].kind) == wildcardState
         let firstTokenState = hasLeadingWildcard ? 2 : 1
 
         var score = [Float](repeating: impossible, count: stateCount)
@@ -99,106 +140,151 @@ enum CTCForcedAlignment {
         // Signed offset from `state` to its chosen predecessor in the previous frame (`prev = state + step`).
         var steps = [Int8](repeating: 0, count: frameCount * stateCount)
 
+        let hasTrailingWildcard = Int(meta[stateCount - 1].kind) == wildcardState
+        let lastTokenState = stateCount - (hasTrailingWildcard ? 3 : 2)
+        var bestFinalState = lastTokenState
+        var bestFinalScore = impossible
+
         logProbs.withUnsafeBufferPointer { lpBuf in
             guard let lp = lpBuf.baseAddress else { return }
 
             func wildcardEmission(_ frameOffset: Int) -> Float {
+                guard vocabSize > firstLetter else { return impossible }
                 var best = impossible
-                for vocab in firstLetter..<vocabSize {
-                    let value = lp[frameOffset + vocab]
-                    if value > best { best = value }
-                }
+                vDSP_maxv(lp + frameOffset + firstLetter, 1, &best, vDSP_Length(vocabSize - firstLetter))
                 return min(best - wildcardPenalty, maxWildcardScore)
             }
 
             let frame0Wildcard = hasWildcards ? wildcardEmission(0) : impossible
+            var activeLow = stateCount
+            var activeHigh = -1
             for state in 0...firstTokenState {
-                let kind = stateKind[state]
-                if kind == blankState {
+                let m = meta[state]
+                if m.kind == Int32(blankState) {
                     score[state] = lp[blank]
-                } else if kind == wildcardState {
+                } else if m.kind == Int32(wildcardState) {
                     score[state] = frame0Wildcard
-                } else if stateAllowedLow[state] <= 0, stateAllowedHigh[state] >= 0 {
-                    score[state] = lp[stateToken[state]]
+                } else if m.allowedLow <= 0, m.allowedHigh >= 0 {
+                    score[state] = lp[Int(m.token)]
+                }
+                if score[state] > impossible {
+                    if state < activeLow { activeLow = state }
+                    if state > activeHigh { activeHigh = state }
                 }
             }
+            guard activeHigh >= activeLow else { return }
 
-            for frame in 1..<frameCount {
-                let frameOffset = frame * vocabSize
-                let wildcardScore = hasWildcards ? wildcardEmission(frameOffset) : impossible
-                let stepRowOffset = frame * stateCount
-                score.withUnsafeBufferPointer { sBuf in
+            meta.withUnsafeBufferPointer { metaBuf in
+                score.withUnsafeMutableBufferPointer { sBuf in
                     next.withUnsafeMutableBufferPointer { nBuf in
                         steps.withUnsafeMutableBufferPointer { stBuf in
-                            guard let s = sBuf.baseAddress, let n = nBuf.baseAddress, let st = stBuf.baseAddress else { return }
-                            for state in 0..<stateCount {
-                                if frame < stateAllowedLow[state] || frame > stateAllowedHigh[state] {
-                                    n[state] = impossible
-                                    continue
+                            guard let mPtr = metaBuf.baseAddress,
+                                  var s = sBuf.baseAddress,
+                                  var n = nBuf.baseAddress,
+                                  let st = stBuf.baseAddress
+                            else { return }
+
+                            var clearLow = 0
+                            var clearHigh = -1
+
+                            for frame in 1..<frameCount {
+                                let frame32 = Int32(frame)
+                                let frameOffset = frame * vocabSize
+                                let wildcardScore = hasWildcards ? wildcardEmission(frameOffset) : impossible
+                                let stepRowOffset = frame * stateCount
+
+                                if clearHigh >= clearLow {
+                                    for idx in clearLow...clearHigh {
+                                        n[idx] = impossible
+                                    }
                                 }
-                                let kind = stateKind[state]
-                                var best = s[state]
-                                var step: Int8 = 0
-                                let emit: Float
-                                if kind == blankState {
-                                    if stateTrailingWildcard[state], s[state + 1] > best {
-                                        best = s[state + 1]
-                                        step = 1
+
+                                let loopLow = max(0, activeLow - 1)
+                                let loopHigh = min(stateCount - 1, activeHigh + 3)
+                                var newLow = stateCount
+                                var newHigh = -1
+
+                                for state in loopLow...loopHigh {
+                                    let m = mPtr[state]
+                                    if frame32 < m.allowedLow || frame32 > m.allowedHigh {
+                                        n[state] = impossible
+                                        continue
                                     }
-                                    if state > 0, s[state - 1] > best {
-                                        best = s[state - 1]
-                                        step = -1
+                                    var best = s[state]
+                                    var step: Int8 = 0
+                                    let emit: Float
+                                    if m.kind == Int32(blankState) {
+                                        if m.trailingWildcard, s[state + 1] > best {
+                                            best = s[state + 1]
+                                            step = 1
+                                        }
+                                        if state > 0, s[state - 1] > best {
+                                            best = s[state - 1]
+                                            step = -1
+                                        }
+                                        emit = lp[frameOffset + blank]
+                                    } else if m.kind == Int32(wildcardState) {
+                                        if s[state - 1] > best {
+                                            best = s[state - 1]
+                                            step = -1
+                                        }
+                                        if state >= 2, s[state - 2] > best {
+                                            best = s[state - 2]
+                                            step = -2
+                                        }
+                                        emit = wildcardScore
+                                    } else {
+                                        if s[state - 1] > best {
+                                            best = s[state - 1]
+                                            step = -1
+                                        }
+                                        if m.hasStar, s[state - 2] > best {
+                                            best = s[state - 2]
+                                            step = -2
+                                        }
+                                        let skipOffset = Int(m.skipOffset)
+                                        if skipOffset > 0, s[state - skipOffset] > best {
+                                            best = s[state - skipOffset]
+                                            step = Int8(-skipOffset)
+                                        }
+                                        emit = lp[frameOffset + Int(m.token)]
                                     }
-                                    emit = lp[frameOffset + blank]
-                                } else if kind == wildcardState {
-                                    if s[state - 1] > best {
-                                        best = s[state - 1]
-                                        step = -1
+                                    let val = best + emit
+                                    n[state] = val
+                                    st[stepRowOffset + state] = step
+                                    if val > impossible {
+                                        if state < newLow { newLow = state }
+                                        if state > newHigh { newHigh = state }
                                     }
-                                    if state >= 2, s[state - 2] > best {
-                                        best = s[state - 2]
-                                        step = -2
-                                    }
-                                    emit = wildcardScore
-                                } else {
-                                    if s[state - 1] > best {
-                                        best = s[state - 1]
-                                        step = -1
-                                    }
-                                    if stateHasStar[state], s[state - 2] > best {
-                                        best = s[state - 2]
-                                        step = -2
-                                    }
-                                    let skipOffset = stateSkipOffset[state]
-                                    if skipOffset > 0, s[state - skipOffset] > best {
-                                        best = s[state - skipOffset]
-                                        step = Int8(-skipOffset)
-                                    }
-                                    emit = lp[frameOffset + stateToken[state]]
                                 }
-                                n[state] = best + emit
-                                st[stepRowOffset + state] = step
+
+                                clearLow = activeLow
+                                clearHigh = activeHigh
+                                activeLow = newLow
+                                activeHigh = newHigh
+                                swap(&s, &n)
+                                if activeHigh < activeLow { return }
+                            }
+
+                            bestFinalScore = s[lastTokenState]
+                            for candidate in (lastTokenState + 1)..<stateCount where s[candidate] >= bestFinalScore {
+                                bestFinalState = candidate
+                                bestFinalScore = s[candidate]
                             }
                         }
                     }
                 }
-                swap(&score, &next)
             }
         }
 
-        let hasTrailingWildcard = stateKind[stateCount - 1] == wildcardState
-        let lastTokenState = stateCount - (hasTrailingWildcard ? 3 : 2)
-        var state = lastTokenState
-        for candidate in (lastTokenState + 1)..<stateCount where score[candidate] >= score[state] {
-            state = candidate
-        }
-        guard score[state] > impossible else { return nil }
+        var state = bestFinalState
+        guard bestFinalScore > impossible else { return nil }
         var first = [Int](repeating: -1, count: tokens.count)
         var last = [Int](repeating: -1, count: tokens.count)
         var total = [Float](repeating: 0, count: tokens.count)
         let baseIdx = logProbs.startIndex
         for frame in stride(from: frameCount - 1, through: 0, by: -1) {
-            let kind = stateKind[state]
+            let kind = Int(meta[state].kind)
             if kind >= 0 {
                 if last[kind] < 0 { last[kind] = frame }
                 first[kind] = frame
@@ -263,22 +349,27 @@ enum ForcedAlignmentText {
         character.isLetter || character.isNumber || symbolReadings[character] != nil
     }
 
-    /// Same token boundaries as the original display, with inline backing vocals removed from readings.
-    static func leadDisplays(in displays: [String]) -> [String] {
-        guard displays.contains(where: { $0.contains("(") }) else { return displays }
-
+    private static func parentheticalGroups(in displays: [String]) -> [Range<Int>] {
         var groups: [Range<Int>] = []
-        var depth = 0
-        var start = 0
+        var stack: [(start: Int, isFullWidth: Bool)] = []
         for (offset, character) in displays.lazy.flatMap({ $0 }).enumerated() {
-            if character == "(" {
-                if depth == 0 { start = offset }
-                depth += 1
-            } else if character == ")", depth > 0 {
-                depth -= 1
-                if depth == 0 { groups.append(start..<(offset + 1)) }
+            if character == "(" || character == "（" {
+                stack.append((offset, character == "（"))
+            } else if character == ")" || character == "）", let top = stack.last {
+                let matchesFullWidth = character == "）"
+                if top.isFullWidth == matchesFullWidth {
+                    stack.removeLast()
+                    if stack.isEmpty { groups.append(top.start..<(offset + 1)) }
+                }
             }
         }
+        return groups
+    }
+
+    /// Same token boundaries as the original display, with inline backing vocals removed from readings.
+    static func leadDisplays(in displays: [String]) -> [String] {
+        guard displays.contains(where: { $0.contains("(") || $0.contains("（") }) else { return displays }
+        let groups = parentheticalGroups(in: displays)
         guard !groups.isEmpty else { return displays }
 
         var offset = 0
@@ -294,6 +385,50 @@ enum ForcedAlignmentText {
         return hasLead ? outside : displays
     }
 
+    /// Returns the extracted backing-vocal spans stripped by `leadDisplays(in:)`.
+    static func backingDisplays(in displays: [String]) -> [String] {
+        guard displays.contains(where: { $0.contains("(") || $0.contains("（") }) else { return [] }
+        let groups = parentheticalGroups(in: displays)
+        guard !groups.isEmpty else { return [] }
+
+        var offset = 0
+        var group = 0
+        var hasLead = false
+        var insideTokens: [String] = []
+        for display in displays {
+            var inside = ""
+            for ch in display {
+                defer { offset += 1 }
+                if group < groups.count, offset == groups[group].upperBound { group += 1 }
+                if group < groups.count, groups[group].contains(offset) {
+                    if ch != "(" && ch != ")" && ch != "（" && ch != "）" {
+                        inside.append(ch)
+                    }
+                } else if canBeSung(ch) {
+                    hasLead = true
+                }
+            }
+            let trimmed = inside.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, trimmed.contains(where: canBeSung) {
+                insideTokens.append(trimmed)
+            }
+        }
+        return hasLead ? insideTokens : []
+    }
+
+    static func resolveLineScript(for text: String, trackScript: Script) -> Script {
+        if JapaneseRomanizer.containsKana(text) {
+            return .japanese
+        }
+        if KoreanRomanizer.containsHangul(text) {
+            return .korean
+        }
+        if ChineseRomanizer.containsHan(text) {
+            return trackScript == .japanese ? .japanese : .chinese
+        }
+        return trackScript
+    }
+
     /// Lyric tokens of one line (as `LyricsAudioAligner.tokenizeLine` splits it) with their readings.
     /// Tokens with no model reading, such as decorative punctuation, are left out.
     static func words(for text: String, script: Script) -> [Word] {
@@ -302,7 +437,8 @@ enum ForcedAlignmentText {
         let lead = leadDisplays(in: tokens.map(\.display)).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let leadIndices = lead.indices.filter { !lead[$0].isEmpty }
         let spoken = leadIndices.map { lead[$0] }
-        let readings: [String] = switch script {
+        let lineScript = resolveLineScript(for: spoken.joined(separator: " "), trackScript: script)
+        let readings: [String] = switch lineScript {
         case .japanese: JapaneseRomanizer.romanizeWords(spoken, forAlignment: true)
         case .korean: spoken.map(KoreanRomanizer.romanizeLine)
         case .chinese: spoken.map(ChineseRomanizer.romanizeLine)
@@ -311,8 +447,13 @@ enum ForcedAlignmentText {
         var previousIndex: Int?
         return zip(leadIndices, readings).compactMap { index, reading in
             let leadDisplay = lead[index]
-            let isLatin = script == .latin || (!JapaneseRomanizer.containsJapaneseOrCJK(leadDisplay) && !KoreanRomanizer.containsHangul(leadDisplay))
-            let letters = letters(of: isLatin && !reading.isEmpty ? latinReading(leadDisplay) : reading)
+            let isLatin = lineScript == .latin || (!JapaneseRomanizer.containsJapaneseOrCJK(leadDisplay) && !KoreanRomanizer.containsHangul(leadDisplay))
+            let rawReading: String = if isLatin && !reading.isEmpty {
+                latinReading(leadDisplay)
+            } else {
+                reading
+            }
+            let letters = letters(of: rawReading, collapseElongations: isLatin)
             let display = tokens[index].display.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !letters.isEmpty else { return nil }
             let stripped = previousIndex.map { previous in
@@ -412,10 +553,46 @@ enum ForcedAlignmentText {
         return low == 0 ? high : high + " " + cardinal(low)
     }
 
-    /// The model's letters in `reading`, with diacritics stripped.
-    private static func letters(of reading: String) -> String {
-        let folded = (reading.applyingTransform(.stripDiacritics, reverse: false) ?? reading).lowercased()
-        return String(folded.filter { vocabulary[$0] != nil })
+    private static let nonDecomposingLatin: [Character: String] = [
+        "ß": "ss", "ẞ": "ss",
+        "æ": "ae", "Æ": "ae",
+        "ø": "o", "Ø": "o",
+        "œ": "oe", "Œ": "oe",
+        "ł": "l", "Ł": "l",
+        "đ": "d", "Đ": "d",
+        "ð": "d", "Ð": "d",
+        "þ": "th", "Þ": "th",
+        "ı": "i",
+    ]
+
+    /// The model's letters in `reading`, with non-decomposing Latin mapped, diacritics stripped,
+    /// and optionally 3+ consecutive identical letters collapsed to 2 (e.g. `"oooooh"` → `"ooh"`).
+    private static func letters(of reading: String, collapseElongations: Bool = false) -> String {
+        var mapped = ""
+        mapped.reserveCapacity(reading.count)
+        for ch in reading {
+            if let replacement = nonDecomposingLatin[ch] {
+                mapped.append(replacement)
+            } else {
+                mapped.append(ch)
+            }
+        }
+        let folded = (mapped.applyingTransform(.stripDiacritics, reverse: false) ?? mapped).lowercased()
+        var out = ""
+        out.reserveCapacity(folded.count)
+        var lastChar: Character?
+        var runLength = 0
+        for ch in folded where vocabulary[ch] != nil {
+            if collapseElongations, ch == lastChar {
+                runLength += 1
+                if runLength <= 2 { out.append(ch) }
+            } else {
+                lastChar = ch
+                runLength = 1
+                out.append(ch)
+            }
+        }
+        return out
     }
 
     struct Syllable: Equatable {
@@ -425,36 +602,39 @@ enum ForcedAlignmentText {
     }
 
     /// `word` split into sung syllables whose letters spell its reading in order: one per Hangul block,
-    /// one per hanzi in a Chinese song, vowel groups for Latin text. Empty for a one-syllable word, for
-    /// Japanese (a kanji's reading spans several morae), or when the pieces don't spell the reading.
+    /// one per hanzi in a Chinese song, per-mora for pure-kana Japanese, vowel groups for Latin text.
+    /// Empty for a one-syllable word, for Japanese kanji (a kanji's reading spans several morae),
+    /// or when the pieces don't spell the reading.
     static func syllables(of word: Word, script: Script, latinRules: LatinSyllabifier.Rules = .standard) -> [Syllable] {
-        let characters = Array(word.display)
-        let pieces: [String]
+        let composedDisplay = word.display.precomposedStringWithCanonicalMapping
+        let characters = Array(composedDisplay)
+        let spans: [(display: String, reading: String)]
+        let isLatinSpan: Bool
         if characters.contains(where: isHangulSyllable) {
-            pieces = split(characters, startingAt: isHangulSyllable)
+            spans = KoreanRomanizer.romanizeSyllables(composedDisplay)
+            isLatinSpan = false
         } else if characters.contains(where: { ChineseRomanizer.containsHan(String($0)) }) {
             guard script == .chinese else { return [] }
-            pieces = split(characters) { ChineseRomanizer.containsHan(String($0)) }
+            spans = ChineseRomanizer.romanizeSyllables(word.display)
+            isLatinSpan = false
         } else if JapaneseRomanizer.containsKana(word.display) {
-            return []
+            spans = JapaneseRomanizer.kanaMoraSpans(word.display)
+            isLatinSpan = false
         } else {
-            pieces = LatinSyllabifier.split(word.display, rules: latinRules)
+            spans = LatinSyllabifier.split(word.display, rules: latinRules).map { ($0, $0) }
+            isLatinSpan = true
         }
+        guard !spans.isEmpty else { return [] }
 
         var syllables: [(display: String, letters: String)] = []
         var pendingDisplay = ""
-        for piece in pieces {
-            let reading = switch script {
-            case .korean: KoreanRomanizer.romanizeLine(piece)
-            case .chinese: ChineseRomanizer.romanizeLine(piece)
-            case .latin, .japanese: piece
-            }
-            let pieceLetters = letters(of: reading)
+        for span in spans {
+            let pieceLetters = letters(of: span.reading, collapseElongations: isLatinSpan)
             if pieceLetters.isEmpty {
                 // Letterless pieces (punctuation) ride along with a neighbouring syllable.
-                if syllables.isEmpty { pendingDisplay += piece } else { syllables[syllables.count - 1].display += piece }
+                if syllables.isEmpty { pendingDisplay += span.display } else { syllables[syllables.count - 1].display += span.display }
             } else {
-                syllables.append((pendingDisplay + piece, pieceLetters))
+                syllables.append((pendingDisplay + span.display, pieceLetters))
                 pendingDisplay = ""
             }
         }
@@ -464,19 +644,6 @@ enum ForcedAlignmentText {
 
     private static func isHangulSyllable(_ character: Character) -> Bool {
         character.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
-    }
-
-    /// Starts a new piece at every character matching `isStart`; other characters join the current piece.
-    private static func split(_ characters: [Character], startingAt isStart: (Character) -> Bool) -> [String] {
-        var pieces: [String] = []
-        for character in characters {
-            if isStart(character) || pieces.isEmpty {
-                pieces.append(String(character))
-            } else {
-                pieces[pieces.count - 1].append(character)
-            }
-        }
-        return pieces
     }
 }
 
@@ -666,8 +833,10 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     private var runRate = 1.0
     private var expectedNextChunkStart: Double?
     private var history: [Float] = []
+    private var historyHead = 0
     private var runSamples = 0
     private var frames: [Float] = []
+    private var framesHead = 0
     private var heldBackFrames: [Float] = []
     private var heldBackFrameCount = 0
     private var prunedFrames = 0
@@ -743,7 +912,10 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                 normalizedWords: LyricsAudioAligner.tokenizeLine(line.text).map(\.normalized).filter { !$0.isEmpty },
                 wordIntervals: wordIntervals,
                 priorWordIntervals: priorWordIntervals,
-                syllables: words.map { ForcedAlignmentText.syllables(of: $0, script: script, latinRules: latinRules) }
+                syllables: words.map {
+                    let wordScript = ForcedAlignmentText.resolveLineScript(for: $0.display, trackScript: script)
+                    return ForcedAlignmentText.syllables(of: $0, script: wordScript, latinRules: latinRules)
+                }
             ))
             spans.append(anchors[line.id])
             anchoredWordIntervals.append(anchoredIntervals)
@@ -922,16 +1094,30 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         return words
     }
 
+    private var isWav2Vec2Stride: Bool {
+        model.windowSampleCount >= 400 && model.frameCount == (model.windowSampleCount - 400) / 320 + 1
+    }
+
     private var secondsPerFrame: Double {
-        Double(model.windowSampleCount) / Double(Self.sampleRate) / Double(model.frameCount)
+        if isWav2Vec2Stride {
+            return 320.0 / Double(Self.sampleRate)
+        }
+        return Double(model.windowSampleCount) / Double(Self.sampleRate) / Double(model.frameCount)
     }
 
     private func trackTime(ofRunFrame frame: Int) -> Double {
-        runStartTime + Double(frame) * secondsPerFrame * runRate
+        if isWav2Vec2Stride {
+            return runStartTime + ((Double(frame) * 320.0 + 200.0) / Double(Self.sampleRate)) * runRate
+        }
+        return runStartTime + Double(frame) * secondsPerFrame * runRate
     }
 
     private func runFrame(atTrackTime time: Double) -> Int {
-        Int(((time - runStartTime) / runRate / secondsPerFrame).rounded())
+        if isWav2Vec2Stride {
+            let centerOffset = 200.0 / Double(Self.sampleRate)
+            return Int((((time - runStartTime) / runRate - centerOffset) / secondsPerFrame).rounded())
+        }
+        return Int(((time - runStartTime) / runRate / secondsPerFrame).rounded())
     }
 
     private func startNewRunIfNeeded(for request: AudioSyncManager.AudioChunkRequest) {
@@ -939,9 +1125,11 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         if request.startsNewSpan || !contiguous || abs(request.playbackRate - runRate) > 0.001 {
             runStartTime = request.chunkStartTime
             runRate = request.playbackRate
-            history.removeAll()
+            history.removeAll(keepingCapacity: true)
+            historyHead = 0
             runSamples = 0
             frames.removeAll(keepingCapacity: true)
+            framesHead = 0
             heldBackFrames.removeAll(keepingCapacity: true)
             heldBackFrameCount = 0
             prunedFrames = 0
@@ -959,7 +1147,14 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     private func score(_ samples: [Float], holdingBack: Bool) throws {
         let windowSize = model.windowSampleCount
         history.append(contentsOf: samples)
-        if history.count > windowSize { history.removeFirst(history.count - windowSize) }
+        let activeAvailable = history.count - historyHead
+        if activeAvailable > windowSize {
+            historyHead = history.count - windowSize
+            if historyHead >= windowSize {
+                history.removeFirst(historyHead)
+                historyHead = 0
+            }
+        }
         runSamples += samples.count
         // The window stays pending until its prediction succeeds, so `finishRun` can score it again.
         holdsFrames = true
@@ -970,32 +1165,59 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         heldBackFrameCount = 0
 
         var window = [Float](repeating: 0, count: windowSize)
-        if !history.isEmpty {
-            let offset = windowSize - history.count
-            window.replaceSubrange(offset..<windowSize, with: history)
+        let activeCount = history.count - historyHead
+        if activeCount > 0 {
+            let offset = windowSize - activeCount
+            let activeLength = vDSP_Length(activeCount)
+            history.withUnsafeBufferPointer { hBuf in
+                guard let hBase = hBuf.baseAddress else { return }
+                let activePtr = hBase + historyHead
+                var mean: Float = 0
+                vDSP_meanv(activePtr, 1, &mean, activeLength)
+                var negMean = -mean
+                window.withUnsafeMutableBufferPointer { wBuf in
+                    guard let wBase = wBuf.baseAddress else { return }
+                    let dstPtr = wBase + offset
+                    vDSP_vsadd(activePtr, 1, &negMean, dstPtr, 1, activeLength)
+                    var variance: Float = 0
+                    vDSP_measqv(dstPtr, 1, &variance, activeLength)
+                    var scale = 1 / (variance.squareRoot() + 1e-7)
+                    vDSP_vsmul(dstPtr, 1, &scale, dstPtr, 1, activeLength)
+                }
+            }
         }
-        let length = vDSP_Length(windowSize)
-        var mean: Float = 0
-        vDSP_meanv(window, 1, &mean, length)
-        var negMean = -mean
-        vDSP_vsadd(window, 1, &negMean, &window, 1, length)
-        var variance: Float = 0
-        vDSP_measqv(window, 1, &variance, length)
-        var scale = 1 / (variance.squareRoot() + 1e-7)
-        vDSP_vsmul(window, 1, &scale, &window, 1, length)
 
         let logProbs = try model.logProbabilities(window: window)
+        var logProbMean: Float = 0
+        if !logProbs.isEmpty {
+            logProbs.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                vDSP_meanv(base, 1, &logProbMean, vDSP_Length(logProbs.count))
+            }
+        }
+        guard logProbMean.isFinite else {
+            heldBackFrames.removeAll(keepingCapacity: true)
+            heldBackFrameCount = 0
+            throw CoreMLAcousticModel.OutputError.invalidOutput
+        }
         holdsFrames = holdingBack
         let frameCount = model.frameCount
-        let windowStartFrame = Int((Double(runSamples - windowSize) / Double(windowSize) * Double(frameCount)).rounded())
         let heldBack = holdingBack ? holdBackSamples : 0
-        let keepEnd = Int((Double(windowSize - heldBack) / Double(windowSize) * Double(frameCount)).rounded())
+        let windowStartFrame: Int
+        let keepEnd: Int
+        if isWav2Vec2Stride {
+            windowStartFrame = Int((Double(runSamples - windowSize) / 320.0).rounded())
+            keepEnd = min(frameCount, max(0, Int((Double(windowSize - heldBack) / 320.0).rounded())))
+        } else {
+            windowStartFrame = Int((Double(runSamples - windowSize) / Double(windowSize) * Double(frameCount)).rounded())
+            keepEnd = Int((Double(windowSize - heldBack) / Double(windowSize) * Double(frameCount)).rounded())
+        }
         let keepStart = max(0, committedFrames - windowStartFrame)
         let vocab = model.vocabSize
         let startIdx = keepStart * vocab
         let endIdx = keepEnd * vocab
         if keepEnd > keepStart {
-            guard startIdx >= 0, endIdx <= logProbs.count, logProbs[startIdx..<endIdx].allSatisfy(\.isFinite) else {
+            guard startIdx >= 0, endIdx <= logProbs.count else {
                 heldBackFrames.removeAll(keepingCapacity: true)
                 heldBackFrameCount = 0
                 throw CoreMLAcousticModel.OutputError.invalidOutput
@@ -1007,7 +1229,7 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             let tailFrameStart = max(keepStart, keepEnd)
             let tailStart = tailFrameStart * vocab
             let tailEnd = frameCount * vocab
-            if tailFrameStart < frameCount, tailStart >= 0, tailEnd <= logProbs.count, logProbs[tailStart..<tailEnd].allSatisfy(\.isFinite) {
+            if tailFrameStart < frameCount, tailStart >= 0, tailEnd <= logProbs.count {
                 heldBackFrames = Array(logProbs[tailStart..<tailEnd])
                 heldBackFrameCount = frameCount - tailFrameStart
             } else {
@@ -1030,7 +1252,7 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             words += alignReadyBatch(throughEnd: throughEnd)
         } while done.count > previousDoneCount
         var pruneTarget = alignedUntilFrame
-        if frames.count > 60 * 100 * model.vocabSize {
+        if frames.count - framesHead > 60 * 100 * model.vocabSize {
             let halfWindow = effectiveHalfWindow(using: lineOffsets)
             var minRequiredFrame = committedFrames
             for index in lines.indices where !done.contains(index) && !skippedInRun.contains(index) {
@@ -1045,17 +1267,21 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         }
         let pruneCount = pruneTarget - prunedFrames
         if pruneCount > 0 {
-            let dropValues = min(frames.count, pruneCount * model.vocabSize)
+            let dropValues = min(frames.count - framesHead, pruneCount * model.vocabSize)
             if dropValues > 0 {
-                frames.removeFirst(dropValues)
+                framesHead += dropValues
                 prunedFrames += dropValues / model.vocabSize
+                if framesHead > 60 * 50 * model.vocabSize {
+                    frames.removeFirst(framesHead)
+                    framesHead = 0
+                }
             }
         }
         return words
     }
 
     private func alignReadyBatch(throughEnd: Bool) -> [RecognizedAudioWord] {
-        let coveredStart = trackTime(ofRunFrame: 0)
+        let coveredStart = runStartTime
         let coveredEnd = trackTime(ofRunFrame: committedFrames)
         let canProbe = lineOffsets.isEmpty && lineWindow > 0
         let halfWindow = effectiveHalfWindow(using: lineOffsets)
@@ -1119,7 +1345,7 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         let confidenceGain = 0.05
         let baselineLocks = baseline?.confidentOffsets.count ?? 0
 
-        let coveredStart = trackTime(ofRunFrame: alignedUntilFrame)
+        let coveredStart = alignedUntilFrame == 0 ? runStartTime : trackTime(ofRunFrame: alignedUntilFrame)
         let coveredEnd = trackTime(ofRunFrame: committedFrames)
         var winner: (alignment: Alignment, kept: ArraySlice<Int>, missed: ArraySlice<Int>, confidence: Double)?
         var waitingForAudio = false
@@ -1222,8 +1448,10 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         let vocab = model.vocabSize
         let localLow = lowFrame - prunedFrames
         let localHigh = highFrame - prunedFrames
-        guard localLow >= 0, (localHigh + 1) * vocab <= frames.count else { return nil }
-        let slice = frames[(localLow * vocab)..<((localHigh + 1) * vocab)]
+        let startFloat = framesHead + localLow * vocab
+        let endFloat = framesHead + (localHigh + 1) * vocab
+        guard localLow >= 0, endFloat <= frames.count else { return nil }
+        let slice = frames[startFloat..<endFloat]
         guard let spans = CTCForcedAlignment.align(
             logProbs: slice,
             vocabSize: vocab,
@@ -1652,7 +1880,31 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
             }
         #if arch(arm64)
         // Float16 is unavailable on Intel macOS; x86_64 builds take the default path.
-        case .float16: copy(Float16.self) { Float($0) }
+        case .float16:
+            var converted = false
+            if vocabStride == 1, frameStride >= vocabSize {
+                let srcPtr = output.dataPointer
+                let err = values.withUnsafeMutableBufferPointer { dst -> vImage_Error in
+                    guard let dstBase = dst.baseAddress else { return kvImageNullPointerArgument }
+                    var srcBuffer = vImage_Buffer(
+                        data: srcPtr,
+                        height: vImagePixelCount(frameCount),
+                        width: vImagePixelCount(vocabSize),
+                        rowBytes: frameStride * MemoryLayout<Float16>.stride
+                    )
+                    var dstBuffer = vImage_Buffer(
+                        data: UnsafeMutableRawPointer(dstBase),
+                        height: vImagePixelCount(frameCount),
+                        width: vImagePixelCount(vocabSize),
+                        rowBytes: vocabSize * MemoryLayout<Float>.stride
+                    )
+                    return vImageConvert_Planar16FtoPlanarF(&srcBuffer, &dstBuffer, 0)
+                }
+                converted = (err == kvImageNoError)
+            }
+            if !converted {
+                copy(Float16.self) { Float($0) }
+            }
         #endif
         default:
             for frame in 0..<frameCount {

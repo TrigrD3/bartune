@@ -10,10 +10,16 @@ struct NetEaseSongCandidate: Equatable {
 enum LyricsMatcher {
     private static let unwantedASCIIKeywordRegexes: [(keyword: String, regex: NSRegularExpression)] = [
         "karaoke", "instrumental", "cover", "live", "tour", "dome", "remix", "sped up", "slowed",
+        "acoustic", "unplugged", "demo", "nightcore", "8d", "reverb", "mashup", "tribute",
+        "piano", "orchestral", "acapella", "a cappella", "tv size", "short ver", "extended", "radio edit",
     ].map { keyword in
         let escaped = NSRegularExpression.escapedPattern(for: keyword)
         return (keyword, try! NSRegularExpression(pattern: "(?<![A-Za-z0-9])\(escaped)(?![A-Za-z0-9])", options: .caseInsensitive))
     }
+
+    private static let unwantedCJKKeywords = [
+        "翻自", "伴奏", "纯音乐", "翻唱", "现场", "カバー", "オフボーカル",
+    ]
 
     private static let artistSplitRegex = try! NSRegularExpression(
         pattern: #"(?:[,&/、·×]|\b(?:feat\.?|ft\.?|featuring)\b)"#,
@@ -33,10 +39,26 @@ enum LyricsMatcher {
             .filter { !$0.isEmpty }
     }
 
+    static func primaryArtist(of raw: String) -> String {
+        let nsRaw = raw as NSString
+        let replaced = artistSplitRegex.stringByReplacingMatches(
+            in: raw,
+            range: NSRange(location: 0, length: nsRaw.length),
+            withTemplate: "\u{1F}"
+        )
+        let first = replaced
+            .components(separatedBy: "\u{1F}")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        return first ?? raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func normalize(_ text: String) -> String {
+        let folded = text.precomposedStringWithCompatibilityMapping
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
         var scalars = String.UnicodeScalarView()
-        scalars.reserveCapacity(text.unicodeScalars.count)
-        for scalar in text.lowercased().unicodeScalars where CharacterSet.alphanumerics.contains(scalar) {
+        scalars.reserveCapacity(folded.unicodeScalars.count)
+        for scalar in folded.unicodeScalars where CharacterSet.alphanumerics.contains(scalar) {
             scalars.append(scalar)
         }
         return String(scalars)
@@ -58,7 +80,7 @@ enum LyricsMatcher {
             if candidateTokens.contains(expected) || !expectedTokens.isDisjoint(with: candidateTokens) {
                 return true
             }
-            guard min(candidate.count, expected.count) >= 3 else {
+            guard min(candidate.count, expected.count) >= 4 else {
                 return false
             }
             return candidate.contains(expected) || expected.contains(candidate)
@@ -66,17 +88,19 @@ enum LyricsMatcher {
     }
 
     static func isUnwantedVariant(candidateTitle: String, expectedTitle: String) -> Bool {
-        let candRange = NSRange(location: 0, length: (candidateTitle as NSString).length)
-        let expRange = NSRange(location: 0, length: (expectedTitle as NSString).length)
+        let cand = candidateTitle.precomposedStringWithCompatibilityMapping
+        let exp = expectedTitle.precomposedStringWithCompatibilityMapping
+        let candRange = NSRange(location: 0, length: (cand as NSString).length)
+        let expRange = NSRange(location: 0, length: (exp as NSString).length)
         for entry in unwantedASCIIKeywordRegexes {
-            let inCand = entry.regex.firstMatch(in: candidateTitle, range: candRange) != nil
+            let inCand = entry.regex.firstMatch(in: cand, range: candRange) != nil
             guard inCand else { continue }
-            let inExp = entry.regex.firstMatch(in: expectedTitle, range: expRange) != nil
+            let inExp = entry.regex.firstMatch(in: exp, range: expRange) != nil
             if !inExp {
                 return true
             }
         }
-        if candidateTitle.contains("翻自") && !expectedTitle.contains("翻自") {
+        for keyword in unwantedCJKKeywords where cand.contains(keyword) && !exp.contains(keyword) {
             return true
         }
         return false
@@ -90,7 +114,7 @@ enum LyricsMatcher {
         options: .caseInsensitive
     )
 
-    private static func stripTitleDecorations(_ title: String) -> String {
+    static func stripTitleDecorations(_ title: String) -> String {
         var stripped = titleBracketRegex.stringByReplacingMatches(
             in: title,
             range: NSRange(location: 0, length: (title as NSString).length),
@@ -106,7 +130,7 @@ enum LyricsMatcher {
             range: NSRange(location: 0, length: (stripped as NSString).length),
             withTemplate: ""
         )
-        return stripped
+        return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static let alternateBracketRegex = try? NSRegularExpression(pattern: #"[\(\[\（\【]([^\)\]\）\】]+)[\)\]\）\】]"#)
@@ -176,41 +200,135 @@ enum LyricsMatcher {
         duration.isFinite && duration > 0 && Int(exactly: duration.rounded()) != nil
     }
 
-    static func selectBestNetEaseSong(_ songs: [NetEaseSongCandidate], for track: TrackInfo) -> NetEaseSongCandidate? {
+    private static func containsNonLatinScript(_ text: String) -> Bool {
+        JapaneseRomanizer.containsJapaneseOrCJK(text) || KoreanRomanizer.containsHangul(text)
+    }
+
+    private static func romanizedForms(of text: String) -> [String] {
+        var forms: [String] = []
+        if KoreanRomanizer.containsHangul(text) {
+            let kr = normalize(KoreanRomanizer.romanizeLine(text))
+            if !kr.isEmpty { forms.append(kr) }
+        }
+        if JapaneseRomanizer.containsKana(text) {
+            let ja = normalize(JapaneseRomanizer.romanizeLine(text))
+            if !ja.isEmpty { forms.append(ja) }
+        } else if JapaneseRomanizer.containsJapaneseOrCJK(text) {
+            let ja = normalize(JapaneseRomanizer.romanizeLine(text))
+            if !ja.isEmpty { forms.append(ja) }
+            let zh = normalize(ChineseRomanizer.romanizeLine(text))
+            if !zh.isEmpty, zh != ja { forms.append(zh) }
+        }
+        return forms
+    }
+
+    private static func crossScriptMatches(_ lhs: String, _ rhs: String) -> Bool {
+        let lhsCompat = lhs.precomposedStringWithCompatibilityMapping
+        let rhsCompat = rhs.precomposedStringWithCompatibilityMapping
+        let lhsNonLatin = containsNonLatinScript(lhsCompat)
+        let rhsNonLatin = containsNonLatinScript(rhsCompat)
+        guard lhsNonLatin != rhsNonLatin else { return false }
+        let (nonLatin, ascii) = lhsNonLatin ? (lhsCompat, rhsCompat) : (rhsCompat, lhsCompat)
+        let asciiNorm = normalize(ascii)
+        guard !asciiNorm.isEmpty else { return false }
+        return romanizedForms(of: nonLatin).contains { $0 == asciiNorm }
+    }
+
+    private static func crossScriptTitleMatches(_ candidateTitle: String, _ expectedTitle: String) -> Bool {
+        if crossScriptMatches(candidateTitle, expectedTitle) {
+            return true
+        }
+        let candCore = stripTitleDecorations(candidateTitle)
+        let expCore = stripTitleDecorations(expectedTitle)
+        return crossScriptMatches(candCore, expCore)
+            || crossScriptMatches(candCore, expectedTitle)
+            || crossScriptMatches(candidateTitle, expCore)
+    }
+
+    private static func crossScriptArtistMatches(candidateArtists: [String], expectedArtist: String) -> Bool {
+        let expectedPrimary = primaryArtist(of: expectedArtist)
+        return candidateArtists.contains { raw in
+            crossScriptMatches(raw, expectedArtist)
+                || crossScriptMatches(primaryArtist(of: raw), expectedPrimary)
+        }
+    }
+
+    static func rankedNetEaseSongs(_ songs: [NetEaseSongCandidate], for track: TrackInfo) -> [NetEaseSongCandidate] {
         let nonVariant = songs.filter {
             !isUnwantedVariant(candidateTitle: $0.name, expectedTitle: track.title)
         }
 
         let hasValidDuration = hasValidDuration(track.duration)
+        func durationDelta(_ song: NetEaseSongCandidate) -> Double {
+            guard hasValidDuration else { return 0 }
+            return song.durationMs.map { abs($0 / 1000.0 - track.duration) } ?? 3.0
+        }
 
         // 1. Prefer candidates with matching artist and title within 6s duration tolerance.
-        let artistMatched = nonVariant.filter { song in
-            let durDiff = (hasValidDuration ? song.durationMs.map { abs($0 / 1000.0 - track.duration) } : nil) ?? 0
-            return artistMatches(candidateArtists: song.artists, expectedArtist: track.artist)
-                && titleMatches(candidateTitle: song.name, expectedTitle: track.title)
-                && durDiff <= 6.0
-        }
-        if let best = artistMatched.min(by: {
-            guard hasValidDuration else { return false }
-            return abs(($0.durationMs ?? 0) / 1000.0 - track.duration) < abs(($1.durationMs ?? 0) / 1000.0 - track.duration)
-        }) {
-            return best
+        let artistMatched = nonVariant
+            .filter { song in
+                let durDiff = (hasValidDuration ? song.durationMs.map { abs($0 / 1000.0 - track.duration) } : nil) ?? 0
+                return artistMatches(candidateArtists: song.artists, expectedArtist: track.artist)
+                    && titleMatches(candidateTitle: song.name, expectedTitle: track.title)
+                    && durDiff <= 6.0
+            }
+            .sorted {
+                guard hasValidDuration else { return false }
+                return durationDelta($0) < durationDelta($1)
+            }
+
+        var ranked: [NetEaseSongCandidate] = []
+        ranked.reserveCapacity(artistMatched.count)
+        var seenIds = Set<Int>()
+        for song in artistMatched where seenIds.insert(song.id).inserted {
+            ranked.append(song)
         }
 
-        // 2. Cross-script fallback (e.g. Kanji "澤野弘之" vs Romaji "Sawano Hiroyuki"):
-        // require a non-ASCII artist name, exact normalized title, and duration within 1.5s.
-        let expectedNormTitle = normalize(track.title)
-        guard !expectedNormTitle.isEmpty, hasValidDuration else { return nil }
-        let crossScript = nonVariant.filter { song in
-            let hasNonASCIIArtist = song.artists.contains { artist in
-                artist.unicodeScalars.contains { !$0.isASCII }
+        // 2. Cross-script romanized matching (e.g. "夜に駆ける" vs "Yoru ni Kakeru", "澤野弘之" vs "Sawano Hiroyuki").
+        let romanizedMatched = nonVariant
+            .filter { song in
+                guard !seenIds.contains(song.id) else { return false }
+                let durDiff = hasValidDuration
+                    ? (song.durationMs.map { abs($0 / 1000.0 - track.duration) } ?? .infinity)
+                    : 0
+                guard durDiff <= 3.0 else { return false }
+                let titleOk = titleMatches(candidateTitle: song.name, expectedTitle: track.title)
+                    || crossScriptTitleMatches(song.name, track.title)
+                let artistOk = artistMatches(candidateArtists: song.artists, expectedArtist: track.artist)
+                    || crossScriptArtistMatches(candidateArtists: song.artists, expectedArtist: track.artist)
+                return titleOk && artistOk
             }
-            let durDiff = song.durationMs.map { abs($0 / 1000.0 - track.duration) } ?? 999
-            return hasNonASCIIArtist && normalize(song.name) == expectedNormTitle && durDiff <= 1.5
+            .sorted {
+                guard hasValidDuration else { return false }
+                return durationDelta($0) < durationDelta($1)
+            }
+        for song in romanizedMatched where seenIds.insert(song.id).inserted {
+            ranked.append(song)
         }
-        return crossScript.min {
-            abs(($0.durationMs ?? 0) / 1000.0 - track.duration) < abs(($1.durationMs ?? 0) / 1000.0 - track.duration)
+
+        // 3. Legacy cross-script fallback: non-ASCII artist name, exact normalized title, and duration within 1.5s.
+        let expectedNormTitle = normalize(track.title)
+        if !expectedNormTitle.isEmpty, hasValidDuration {
+            let crossScript = nonVariant
+                .filter { song in
+                    guard !seenIds.contains(song.id) else { return false }
+                    let hasNonASCIIArtist = song.artists.contains { artist in
+                        artist.unicodeScalars.contains { !$0.isASCII }
+                    }
+                    let durDiff = song.durationMs.map { abs($0 / 1000.0 - track.duration) } ?? 999
+                    return hasNonASCIIArtist && normalize(song.name) == expectedNormTitle && durDiff <= 1.5
+                }
+                .sorted { durationDelta($0) < durationDelta($1) }
+            for song in crossScript where seenIds.insert(song.id).inserted {
+                ranked.append(song)
+            }
         }
+
+        return ranked
+    }
+
+    static func selectBestNetEaseSong(_ songs: [NetEaseSongCandidate], for track: TrackInfo) -> NetEaseSongCandidate? {
+        rankedNetEaseSongs(songs, for: track).first
     }
 
     static func selectBestLRCLibRecord(
@@ -228,18 +346,28 @@ enum LyricsMatcher {
         return records
             .compactMap { record -> (record: LyricsFetcher.LRCLibRecord, lines: [LyricLine], isAnnotated: Bool)? in
                 guard let synced = record.syncedLyrics, !synced.isEmpty else { return nil }
+                var usedCrossScript = false
                 if let trackName = record.trackName {
-                    guard !isUnwantedVariant(candidateTitle: trackName, expectedTitle: track.title),
-                          titleMatches(candidateTitle: trackName, expectedTitle: track.title)
-                    else { return nil }
+                    guard !isUnwantedVariant(candidateTitle: trackName, expectedTitle: track.title) else { return nil }
+                    if !titleMatches(candidateTitle: trackName, expectedTitle: track.title) {
+                        guard crossScriptTitleMatches(trackName, track.title) else { return nil }
+                        usedCrossScript = true
+                    }
                 } else if !normalize(track.title).isEmpty {
                     return nil
                 }
-                if let artist = record.artistName,
-                   !artistMatches(candidateArtists: [artist], expectedArtist: track.artist) {
-                    return nil
+                if let artist = record.artistName, !artistMatches(candidateArtists: [artist], expectedArtist: track.artist) {
+                    guard crossScriptArtistMatches(candidateArtists: [artist], expectedArtist: track.artist) else {
+                        return nil
+                    }
+                    usedCrossScript = true
                 }
-                if hasValidDuration, let dur = record.duration, abs(dur - track.duration) > 6.0 {
+                if hasValidDuration, let dur = record.duration {
+                    let maxDelta = usedCrossScript ? 3.0 : 6.0
+                    if abs(dur - track.duration) > maxDelta {
+                        return nil
+                    }
+                } else if usedCrossScript, hasValidDuration {
                     return nil
                 }
                 let parsed = LRCParser.parse(synced)
@@ -249,11 +377,19 @@ enum LyricsMatcher {
                 return (record, parsed, AnnotatedLyrics.isAnnotated(parsed))
             }
             .min { lhs, rhs in
-                // Prefer plain lyrics over annotated fan uploads, then the closest duration.
+                // Prefer plain lyrics over annotated fan uploads.
                 if lhs.isAnnotated != rhs.isAnnotated { return !lhs.isAnnotated }
+                let d1 = hasValidDuration ? (lhs.record.duration.map { abs($0 - track.duration) } ?? 3.0) : 0.0
+                let d2 = hasValidDuration ? (rhs.record.duration.map { abs($0 - track.duration) } ?? 3.0) : 0.0
+                // Prefer word-level enhanced LRC over line-only LRC when both are plain and duration is within 2.0s.
+                if !lhs.isAnnotated && !rhs.isAnnotated {
+                    let lhsEnhanced = !lhs.lines.allSatisfy(\.words.isEmpty)
+                    let rhsEnhanced = !rhs.lines.allSatisfy(\.words.isEmpty)
+                    if lhsEnhanced != rhsEnhanced, !hasValidDuration || abs(d1 - d2) <= 2.0 {
+                        return lhsEnhanced
+                    }
+                }
                 guard hasValidDuration else { return false }
-                let d1 = abs((lhs.record.duration ?? track.duration) - track.duration)
-                let d2 = abs((rhs.record.duration ?? track.duration) - track.duration)
                 return d1 < d2
             }
             .map { (record: $0.record, lines: $0.lines) }
@@ -272,11 +408,17 @@ enum AnnotatedLyrics {
         return annotated * 2 >= nonEmpty.count
     }
 
-    /// The lyric segment is Japanese/CJK and some later segment is not.
+    /// The lyric segment is Japanese/CJK/Korean and some later segment is not.
     private static func isAnnotated(_ text: String) -> Bool {
         let segments = text.components(separatedBy: separator)
-        guard segments.count >= 2, JapaneseRomanizer.containsJapaneseOrCJK(segments[0]) else { return false }
-        return segments.dropFirst().contains { !JapaneseRomanizer.containsJapaneseOrCJK($0) }
+        guard segments.count >= 2 else { return false }
+        if JapaneseRomanizer.containsJapaneseOrCJK(segments[0]) {
+            return segments.dropFirst().contains { !JapaneseRomanizer.containsJapaneseOrCJK($0) }
+        }
+        if KoreanRomanizer.containsHangul(segments[0]) {
+            return segments.dropFirst().contains { !KoreanRomanizer.containsHangul($0) }
+        }
+        return false
     }
 
     private static let furiganaRegex = try? NSRegularExpression(
