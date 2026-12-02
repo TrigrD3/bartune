@@ -217,8 +217,11 @@ struct LyricsDiskCache: Sendable {
             )
             guard let data = try? JSONEncoder().encode(entry) else { return }
             let url = fileURL(for: trackId)
+            let existed = fm.fileExists(atPath: url.path)
             try? data.write(to: url, options: .atomic)
-            prune(to: maxEntriesOverride ?? maxEntries)
+            if !existed {
+                prune(to: maxEntriesOverride ?? maxEntries)
+            }
         }
     }
 
@@ -450,11 +453,11 @@ struct LyricsDiskCache: Sendable {
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey],
+            includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else { return }
 
-        var primary: [(url: URL, cacheKey: String, modifiedAt: Date)] = []
+        var primaryURLs: [URL] = []
         var translationFiles: [(url: URL, sourceHash: String?)] = []
 
         for file in files where file.pathExtension == "json" {
@@ -462,14 +465,17 @@ struct LyricsDiskCache: Sendable {
             if fileName.hasSuffix(Self.translationSuffix) {
                 translationFiles.append((url: file, sourceHash: Self.sourceHashFromTranslationFilename(fileName)))
             } else {
-                let values = try? file.resourceValues(forKeys: [.contentModificationDateKey])
-                let modifiedAt = values?.contentModificationDate ?? .distantPast
-                let cacheKey = file.deletingPathExtension().lastPathComponent
-                primary.append((url: file, cacheKey: cacheKey, modifiedAt: modifiedAt))
+                primaryURLs.append(file)
             }
         }
 
-        guard primary.count > limit else { return }
+        guard primaryURLs.count > limit else { return }
+        let primary: [(url: URL, cacheKey: String, modifiedAt: Date)] = primaryURLs.map { file in
+            let values = try? file.resourceValues(forKeys: [.contentModificationDateKey])
+            let modifiedAt = values?.contentModificationDate ?? .distantPast
+            let cacheKey = file.deletingPathExtension().lastPathComponent
+            return (url: file, cacheKey: cacheKey, modifiedAt: modifiedAt)
+        }
         let sorted = primary.sorted { $0.modifiedAt < $1.modifiedAt }
         let excess = sorted.count - limit
         var evictedCacheKeys: Set<String> = []

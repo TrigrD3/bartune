@@ -1473,7 +1473,7 @@ final class LyricsState: ObservableObject {
         guard let target = targetTimestamp else { return nil }
         let rate = max(0.1, playbackRate)
         let delta = (target - selectionPos) / rate
-        return min(2.0, max(0.02, delta))
+        return max(0.02, delta)
     }
 
     private static func areTimestampsNonDecreasing(_ lines: [LyricLine]) -> Bool {

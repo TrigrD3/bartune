@@ -15,11 +15,14 @@ final class OverlayWindowController {
     private var localMouseDownMonitor: Any?
     private var keyDownMonitor: Any?
     private var screenObserver: NSObjectProtocol?
+    private var spaceObserver: NSObjectProtocol?
     private var workspaceObserver: NSObjectProtocol?
+    private var presentationOptionsObservation: NSKeyValueObservation?
     private var hoverCheckTimer: Timer?
 
     private var isHovered = false
     private var isMenuLikelyOpen = false
+    private var cachedHiddenByFullscreen = false
     private var unhoverWorkItem: DispatchWorkItem?
 
     /// Cached rect of the left-of-notch menu bar region (including Apple logo for smooth hover detection).
@@ -42,7 +45,9 @@ final class OverlayWindowController {
         if let m = localMouseDownMonitor { NSEvent.removeMonitor(m) }
         if let m = keyDownMonitor { NSEvent.removeMonitor(m) }
         if let observer = screenObserver { NotificationCenter.default.removeObserver(observer) }
+        if let observer = spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         if let observer = workspaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        presentationOptionsObservation?.invalidate()
     }
 
     private func setupPanel() {
@@ -80,6 +85,7 @@ final class OverlayWindowController {
         }
         self.panel = panel
         self.hostingView = view
+        recomputeHiddenByFullscreen()
     }
 
     private func observeState() {
@@ -106,6 +112,7 @@ final class OverlayWindowController {
         state.$hideInFullscreen
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
+                self?.recomputeHiddenByFullscreen()
                 self?.refreshVisibility()
             }
             .store(in: &cancellables)
@@ -119,6 +126,27 @@ final class OverlayWindowController {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.repositionPanel()
+                self?.refreshVisibility()
+            }
+        }
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.recomputeHiddenByFullscreen()
+                self?.refreshVisibility()
+            }
+        }
+        presentationOptionsObservation = NSApplication.shared.observe(
+            \.currentSystemPresentationOptions,
+            options: [.new]
+        ) { [weak self] _, _ in
+            Self.runOnMainActor {
+                guard let self else { return }
+                self.recomputeHiddenByFullscreen()
+                self.refreshVisibility()
             }
         }
     }
@@ -192,20 +220,62 @@ final class OverlayWindowController {
     func repositionPanel() {
         let frame = computeOverlayFrame()
         panel?.setFrame(frame, display: true)
+        recomputeHiddenByFullscreen()
+    }
+
+    private func recomputeHiddenByFullscreen() {
+        guard state.hideInFullscreen,
+              let screen = Self.overlayScreen(preference: state.overlayDisplayPreference)
+        else {
+            cachedHiddenByFullscreen = false
+            return
+        }
+        cachedHiddenByFullscreen = screen.auxiliaryTopLeftArea == nil && (screen.frame.maxY - screen.visibleFrame.maxY) < 1
     }
 
     private func updateHoverMonitoringState() {
         if state.shouldShowOverlay {
+            recomputeHiddenByFullscreen()
             startHoverMonitoring()
         } else {
             stopHoverMonitoring()
         }
     }
 
+    private nonisolated static func runOnMainActor(_ work: @MainActor @Sendable @escaping () -> Void) {
+        if #available(macOS 14, *) {
+            MainActor.assumeIsolated {
+                work()
+            }
+        } else {
+            Task { @MainActor in
+                work()
+            }
+        }
+    }
+
+    private func setMenuLikelyOpen(_ open: Bool) {
+        isMenuLikelyOpen = open
+        if open {
+            if keyDownMonitor == nil {
+                keyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in
+                    Self.runOnMainActor {
+                        guard let self, self.isMenuLikelyOpen else { return }
+                        self.setMenuLikelyOpen(false)
+                        self.evaluateMouseLocation()
+                    }
+                }
+            }
+        } else if let m = keyDownMonitor {
+            NSEvent.removeMonitor(m)
+            keyDownMonitor = nil
+        }
+    }
+
     private func startHoverMonitoring() {
         guard mouseMoveMonitor == nil else { return }
         mouseMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
-            Task { @MainActor in
+            Self.runOnMainActor {
                 self?.evaluateMouseLocation()
             }
         }
@@ -215,7 +285,7 @@ final class OverlayWindowController {
         }
 
         mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in
+            Self.runOnMainActor {
                 self?.handleGlobalMouseDown()
             }
         }
@@ -224,25 +294,20 @@ final class OverlayWindowController {
             return event
         }
 
-        keyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                if self.isMenuLikelyOpen {
-                    self.isMenuLikelyOpen = false
-                    self.evaluateMouseLocation()
-                }
-            }
-        }
-
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.isMenuLikelyOpen else { return }
-                self.isMenuLikelyOpen = false
-                self.evaluateMouseLocation()
+            Self.runOnMainActor {
+                guard let self else { return }
+                self.recomputeHiddenByFullscreen()
+                if self.isMenuLikelyOpen {
+                    self.setMenuLikelyOpen(false)
+                    self.evaluateMouseLocation()
+                } else {
+                    self.refreshVisibility()
+                }
             }
         }
 
@@ -257,13 +322,12 @@ final class OverlayWindowController {
         if let m = localMouseMoveMonitor { NSEvent.removeMonitor(m); localMouseMoveMonitor = nil }
         if let m = mouseDownMonitor { NSEvent.removeMonitor(m); mouseDownMonitor = nil }
         if let m = localMouseDownMonitor { NSEvent.removeMonitor(m); localMouseDownMonitor = nil }
-        if let m = keyDownMonitor { NSEvent.removeMonitor(m); keyDownMonitor = nil }
         if let observer = workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             workspaceObserver = nil
         }
         isHovered = false
-        isMenuLikelyOpen = false
+        setMenuLikelyOpen(false)
         state.cursorLocalX = nil
     }
 
@@ -271,10 +335,11 @@ final class OverlayWindowController {
         if active {
             guard hoverCheckTimer == nil else { return }
             hoverCheckTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
-                Task { @MainActor in
+                Self.runOnMainActor {
                     self?.evaluateMouseLocation()
                 }
             }
+            hoverCheckTimer?.tolerance = 0.02
         } else {
             hoverCheckTimer?.invalidate()
             hoverCheckTimer = nil
@@ -285,7 +350,7 @@ final class OverlayWindowController {
         let loc = NSEvent.mouseLocation
         if hoverTriggerRect.contains(loc) {
             // User clicked a menu item (File, Edit, View, etc.) — keep lyrics hidden while menu is open.
-            isMenuLikelyOpen = true
+            setMenuLikelyOpen(true)
             isHovered = true
             unhoverWorkItem?.cancel()
             refreshVisibility()
@@ -293,7 +358,7 @@ final class OverlayWindowController {
             // User clicked outside the menu bar (closing or selecting from the menu).
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
                 guard let self else { return }
-                self.isMenuLikelyOpen = false
+                self.setMenuLikelyOpen(false)
                 self.evaluateMouseLocation()
             }
         }
@@ -337,12 +402,7 @@ final class OverlayWindowController {
     private func refreshVisibility() {
         guard let panel else { return }
         let hiddenByHover = (state.hoverMode == .hideAll) && isHovered
-        let hiddenByFullscreen: Bool = {
-            guard state.hideInFullscreen,
-                  let screen = Self.overlayScreen(preference: state.overlayDisplayPreference)
-            else { return false }
-            return screen.auxiliaryTopLeftArea == nil && (screen.frame.maxY - screen.visibleFrame.maxY) < 1
-        }()
+        let hiddenByFullscreen = cachedHiddenByFullscreen
         let visible = state.shouldShowOverlay && !hiddenByHover && !isMenuLikelyOpen && !hiddenByFullscreen
         state.setOverlayHidden(!visible)
         let targetAlpha: CGFloat = visible ? 1.0 : 0.0

@@ -478,7 +478,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func loadLyrics(for track: TrackInfo) async {
         // Apply Custom lyrics immediately when selected, without waiting for network fetch.
+        let initialGeneration = customLyricsGeneration[track.id]
         let initialCustomLines = await readCustomLines(for: track.id)
+        let resolvedInitialGeneration = customLyricsGeneration[track.id]
         guard !Task.isCancelled, lastFetchedTrackId == track.id else { return }
 
         if state.lyricSourceChoice(for: track.id) == .custom,
@@ -500,8 +502,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 // A provider failed transiently (e.g. offline), so retry while this track stays current.
                 if retries == 0 {
                     // Meanwhile show a cached audio sync record, as a confirmed miss would.
-                    // Reread: custom lyrics may have been saved while the lookup ran.
-                    let currentCustomLines = await readCustomLines(for: track.id)
+                    // Reread only if custom lyrics may have been saved/deleted while the lookup ran.
+                    let currentCustomLines = (customLyricsGeneration[track.id] == resolvedInitialGeneration && initialGeneration == resolvedInitialGeneration)
+                        ? initialCustomLines
+                        : await readCustomLines(for: track.id)
                     guard !Task.isCancelled, lastFetchedTrackId == track.id else { return }
                     let resolvedTrack = lastLoadedTrack ?? track
                     if case .useAutomatic = resolvedAction(for: resolvedTrack, fetchedLines: [], customLines: .read(currentCustomLines)) {
@@ -519,7 +523,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 continue
             }
             lastFetchedLines = lyrics
-            let latestCustomLines = await readCustomLines(for: track.id)
+            let latestCustomLines = (customLyricsGeneration[track.id] == resolvedInitialGeneration && initialGeneration == resolvedInitialGeneration)
+                ? initialCustomLines
+                : await readCustomLines(for: track.id)
             guard !Task.isCancelled, lastFetchedTrackId == track.id else { return }
             let resolvedTrack = lastLoadedTrack ?? track
             apply(resolvedAction(for: resolvedTrack, fetchedLines: lyrics, customLines: .read(latestCustomLines)), for: resolvedTrack)

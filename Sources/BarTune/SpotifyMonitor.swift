@@ -19,6 +19,58 @@ private final class CompiledScriptBox: @unchecked Sendable {
     }
 }
 
+private final class RunningBundleIdsCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bundleIds: Set<String> = []
+    private var observers: [NSObjectProtocol] = []
+
+    init() {
+        let nc = NSWorkspace.shared.notificationCenter
+        observers.append(nc.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard let self,
+                  let bundleId = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier else {
+                return
+            }
+            self.lock.withLock {
+                _ = self.bundleIds.insert(bundleId)
+            }
+        })
+        observers.append(nc.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard let self,
+                  let bundleId = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier else {
+                return
+            }
+            self.lock.withLock {
+                if NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty {
+                    _ = self.bundleIds.remove(bundleId)
+                }
+            }
+        })
+        lock.withLock {
+            bundleIds = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        }
+    }
+
+    deinit {
+        let nc = NSWorkspace.shared.notificationCenter
+        for observer in observers {
+            nc.removeObserver(observer)
+        }
+    }
+
+    func current() -> Set<String> {
+        lock.withLock { bundleIds }
+    }
+}
+
 enum PlaybackCommand: Sendable, Equatable {
     case playPause
     case nextTrack
@@ -55,9 +107,10 @@ final class SpotifyMonitor {
         static func live() -> Dependencies {
             let spotifyScript = CompiledScriptBox(source: SpotifyMonitor.scriptSource)
             let browserMonitor = BrowserMediaMonitor()
+            let bundleIdsCache = RunningBundleIdsCache()
             return Dependencies(
                 runningBundleIds: {
-                    Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+                    bundleIdsCache.current()
                 },
                 executeNativeScript: {
                     spotifyScript.execute()
@@ -83,7 +136,7 @@ final class SpotifyMonitor {
 
     private let dependencies: Dependencies
     private var pollTimer: Timer?
-    private var interpolationTimer: Timer?
+    private(set) var interpolationTimer: Timer?
     private var lastSnapshot: PlaybackSnapshot?
     private var lastPollDate: Date = .now
     private var lowCPUMode: Bool = true
@@ -428,7 +481,7 @@ final class SpotifyMonitor {
                 return
             }
             let minStep: TimeInterval = lowCPUMode ? 0.10 : 0.03
-            let delay = min(2.0, max(minStep, nextDelta))
+            let delay = max(minStep, nextDelta)
             interpolationTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.emitInterpolated()
@@ -486,8 +539,9 @@ final class SpotifyMonitor {
                 let bStart = Date()
                 browserSnap = pollBrowser(runningBundleIds, includeYouTubeVideos)
                 let bEnd = Date()
-                browserNow = Date(timeIntervalSince1970: (bStart.timeIntervalSince1970 + bEnd.timeIntervalSince1970) / 2.0)
-                browserRoundTrip = bEnd.timeIntervalSince(bStart)
+                browserNow = browserSnap?.sampledAt
+                    ?? Date(timeIntervalSince1970: (bStart.timeIntervalSince1970 + bEnd.timeIntervalSince1970) / 2.0)
+                browserRoundTrip = browserSnap?.roundTrip ?? bEnd.timeIntervalSince(bStart)
             }
 
             Task { @MainActor [weak self] in
@@ -539,12 +593,13 @@ final class SpotifyMonitor {
                 ? browser.snapshot
                 : nil
             if var validBrowserSnap {
-                validBrowserSnap.sampledAt = browser.sampledAt
-                validBrowserSnap.roundTrip = browser.roundTrip
+                let resolvedSampledAt = validBrowserSnap.sampledAt ?? browser.sampledAt
+                validBrowserSnap.sampledAt = resolvedSampledAt
+                validBrowserSnap.roundTrip = validBrowserSnap.roundTrip ?? browser.roundTrip
                 lastTrackWasBrowser = true
                 lastBrowserTrackId = validBrowserSnap.track?.id
                 lastSnapshot = validBrowserSnap
-                lastPollDate = browser.sampledAt
+                lastPollDate = resolvedSampledAt
                 if isStarted {
                     updatePollTimer(isPlaying: validBrowserSnap.isPlaying)
                     updateInterpolationTimer(isPlaying: validBrowserSnap.isPlaying)

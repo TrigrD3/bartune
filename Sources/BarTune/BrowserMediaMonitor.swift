@@ -436,7 +436,7 @@ final class BrowserMediaMonitor: @unchecked Sendable {
             ? "||((h==='youtube.com'||h==='www.youtube.com')&&(location.pathname==='/watch'||location.pathname.indexOf('/watch/')===0))"
             : ""
         let youtubeChaptersBlock = includeYouTubeVideos
-            ? "if((h==='www.youtube.com'||h==='youtube.com')&&m.duration>=600){var vid=new URLSearchParams(location.search).get('v');if(vid){var gs=String.fromCharCode(29);var rs=String.fromCharCode(30);ch=Array.from(document.querySelectorAll('ytd-macro-markers-list-item-renderer')).map(function(el){var lk=el.querySelector('a[href]');var hr=lk?lk.getAttribute('href'):'';if(hr.indexOf('v='+vid)===-1)return '';var ti=el.querySelector('h4, #details h4');var tm=el.querySelector('#time');var tt=ti?ti.textContent.trim():'';var ts=tm?tm.textContent.trim():'';return (tt&&ts)?(ts+rs+tt):'';}).filter(Boolean).join(gs);}}"
+            ? "if((h==='www.youtube.com'||h==='youtube.com')&&m.duration>=600){var vid=new URLSearchParams(location.search).get('v');if(vid){var els=document.querySelectorAll('ytd-macro-markers-list-item-renderer');var cc=window.__barTuneChapters;if(cc&&cc.vid===vid&&cc.n===els.length&&cc.k>=2&&(Date.now()-cc.t)<15000){ch=cc.ch;}else{var gs=String.fromCharCode(29);var rs=String.fromCharCode(30);var items=Array.from(els).map(function(el){var lk=el.querySelector('a[href]');var hr=lk?lk.getAttribute('href'):'';if(hr.indexOf('v='+vid)===-1)return '';var ti=el.querySelector('h4, #details h4');var tm=el.querySelector('#time');var tt=ti?ti.textContent.trim():'';var ts=tm?tm.textContent.trim():'';return (tt&&ts)?(ts+rs+tt):'';}).filter(Boolean);ch=items.join(gs);if(items.length>=2&&items.length===els.length){window.__barTuneChapters={vid:vid,ch:ch,n:els.length,k:items.length,t:Date.now()};}}}}"
             : ""
         let youtubeAdCheck = includeYouTubeVideos
             ? "if((h==='youtube.com'||h==='www.youtube.com')&&document.querySelector('.html5-video-player.ad-showing'))return 'IDLE';"
@@ -486,13 +486,16 @@ final class BrowserMediaMonitor: @unchecked Sendable {
 
     private let listTabsHandler: ((BrowserTarget) -> [BrowserTabDescriptor])?
     private let probeTabHandler: ((BrowserTarget, BrowserTabDescriptor) -> String?)?
+    private let now: () -> Date
 
     init(
         listTabs: ((BrowserTarget) -> [BrowserTabDescriptor])? = nil,
-        probeTab: ((BrowserTarget, BrowserTabDescriptor) -> String?)? = nil
+        probeTab: ((BrowserTarget, BrowserTabDescriptor) -> String?)? = nil,
+        now: @escaping () -> Date = Date.init
     ) {
         listTabsHandler = listTabs
         probeTabHandler = probeTab
+        self.now = now
     }
 
     func poll(runningBundleIds: Set<String>, includeYouTubeVideos: Bool = false) -> PlaybackSnapshot? {
@@ -547,13 +550,16 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         in browser: BrowserTarget,
         includeYouTubeVideos: Bool
     ) -> PlaybackSnapshot? {
-        guard let raw = probeTab(tab, in: browser, includeYouTubeVideos: includeYouTubeVideos),
-              let parsed = BrowserMediaParser.parsePayloadWithChapterStart(
-                  raw,
-                  sourceBundleId: browser.bundleId,
-                  includeYouTubeVideos: includeYouTubeVideos
-              )
-        else {
+        let t0 = now()
+        guard let raw = probeTab(tab, in: browser, includeYouTubeVideos: includeYouTubeVideos) else {
+            return nil
+        }
+        let t1 = now()
+        guard let parsed = BrowserMediaParser.parsePayloadWithChapterStart(
+            raw,
+            sourceBundleId: browser.bundleId,
+            includeYouTubeVideos: includeYouTubeVideos
+        ) else {
             return nil
         }
         let effectiveURL = parsed.liveURL ?? tab.url
@@ -574,7 +580,10 @@ final class BrowserMediaMonitor: @unchecked Sendable {
             expectedMediaId: parsed.mediaId,
             expectedRoundedDuration: parsed.roundedDuration
         )
-        return parsed.snapshot
+        var snapshot = parsed.snapshot
+        snapshot.sampledAt = Date(timeIntervalSince1970: (t0.timeIntervalSince1970 + t1.timeIntervalSince1970) / 2.0)
+        snapshot.roundTrip = t1.timeIntervalSince(t0)
+        return snapshot
     }
 
     static func listTabsScriptSource(for browser: BrowserTarget) -> String {
