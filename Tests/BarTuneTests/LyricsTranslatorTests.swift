@@ -193,11 +193,13 @@ final class LyricsTranslatorTests: XCTestCase {
         let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
         let stubState = StubState()
 
-        // Each batch blocks until its worker is cancelled (or a 2s fallback), then answers.
+        // Each batch stays blocked until its worker is cancelled, then answers in full. A request that
+        // is never cancelled fails instead of succeeding, so a slow runner can't start the 5th batch early.
         let translator = LyricsTranslator(diskCache: diskCache) { request in
             stubState.recordCall()
-            let deadline = Date().addingTimeInterval(2)
-            while !Task.isCancelled, Date() < deadline {
+            let deadline = Date().addingTimeInterval(10)
+            while !Task.isCancelled {
+                guard Date() < deadline else { throw URLError(.timedOut) }
                 try? await Task.sleep(nanoseconds: 10_000_000)
             }
             let url = try XCTUnwrap(request.url)
