@@ -130,15 +130,14 @@ final class LyricsTranslatorTests: XCTestCase {
 
         let translator = LyricsTranslator(diskCache: diskCache) { request in
             let url = try XCTUnwrap(request.url)
-            let call = stubState.nextCall()
-            // First attempt: batch 1 (25 lines) succeeds, batch 2 (1 line) fails with 503.
-            // Second attempt: batch 3 (25 lines) and batch 4 (1 line) both succeed.
-            if call == 2 {
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let query = components?.queryItems?.first(where: { $0.name == "q" })?.value ?? ""
+            // Batches run concurrently, so pick the failing request by content, not arrival order:
+            // the 1-line trailing batch fails with 503 the first time only.
+            if query == "linea 25", stubState.nextCall() == 1 {
                 let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil))
                 return (Data(), response)
             }
-            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            let query = components?.queryItems?.first(where: { $0.name == "q" })?.value ?? ""
             let inputLines = query.components(separatedBy: "\n")
             let translated = inputLines.map { "EN:\($0)" }.joined(separator: "\n")
             let escaped = translated.replacingOccurrences(of: "\n", with: "\\n")
@@ -167,6 +166,62 @@ final class LyricsTranslatorTests: XCTestCase {
         XCTAssertEqual(second.count, 26)
         XCTAssertEqual(second.last?.text, "EN:linea 25")
         XCTAssertEqual(diskCache.load(trackId: cacheKey)?.count, 26)
+    }
+
+    func testCancellingLastWaiterStopsQueuedBatchesAndCacheWrite() async {
+        final class StubState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+
+            var callCount: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return count
+            }
+
+            func recordCall() {
+                lock.lock()
+                defer { lock.unlock() }
+                count += 1
+            }
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BarTuneTranslatorCancelTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
+        let stubState = StubState()
+
+        // Each batch blocks until its worker is cancelled (or a 2s fallback), then answers.
+        let translator = LyricsTranslator(diskCache: diskCache) { request in
+            stubState.recordCall()
+            let deadline = Date().addingTimeInterval(2)
+            while !Task.isCancelled, Date() < deadline {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let url = try XCTUnwrap(request.url)
+            let json = #"[[["EN","src",null,null,10]],null,"es"]"#
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (Data(json.utf8), response)
+        }
+
+        // 5 batches of 25 lines: 4 start at once, the 5th only after one of them finishes.
+        let source = (0..<125).map { LyricLine(id: $0, timestamp: Double($0), duration: 1.0, text: "linea \($0)") }
+        let trackId = "spotify:track:cancel"
+        let cacheKey = LyricsTranslator.cacheKey(trackId: trackId, targetLanguage: .english, lines: source)
+
+        let caller = Task {
+            await translator.translate(lines: source, trackId: trackId, targetLanguage: .english)
+        }
+        while stubState.callCount < 4 {
+            await Task.yield()
+        }
+        caller.cancel()
+        _ = await caller.value
+
+        XCTAssertEqual(stubState.callCount, 4, "No batch may start after the last waiter is cancelled")
+        XCTAssertNil(diskCache.load(trackId: cacheKey), "A cancelled translation must not be cached")
     }
 
     @MainActor

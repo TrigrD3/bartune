@@ -67,6 +67,8 @@ actor LyricsTranslator {
     private let dataLoader: DataLoader
     private var memoryCache: LRUMemoryCache<[LyricLine]>
     private var inFlight: [String: Task<[LyricLine], Never>] = [:]
+    private var activeWaiters: [String: Set<Int>] = [:]
+    private var nextWaiterId = 0
 
     init(
         diskCache: LyricsDiskCache = .default,
@@ -121,17 +123,43 @@ actor LyricsTranslator {
         if let mem = memoryCache[cacheKey] {
             return mem
         }
-        if let existing = inFlight[cacheKey] {
-            return await existing.value
+        let task: Task<[LyricLine], Never>
+        if let existing = inFlight[cacheKey], !existing.isCancelled {
+            task = existing
+        } else {
+            task = Task { [weak self] () -> [LyricLine] in
+                guard let self else { return lines }
+                return await self.performTranslate(lines: lines, cacheKey: cacheKey, targetLanguage: targetLanguage)
+            }
+            inFlight[cacheKey] = task
         }
 
-        let task = Task { [weak self] () -> [LyricLine] in
-            guard let self else { return lines }
-            return await self.performTranslate(lines: lines, cacheKey: cacheKey, targetLanguage: targetLanguage)
+        // The shared worker is cancelled once every caller waiting on it has been cancelled.
+        let waiterId = nextWaiterId
+        nextWaiterId += 1
+        activeWaiters[cacheKey, default: []].insert(waiterId)
+        defer {
+            activeWaiters[cacheKey]?.remove(waiterId)
+            if activeWaiters[cacheKey]?.isEmpty ?? true {
+                activeWaiters.removeValue(forKey: cacheKey)
+                if inFlight[cacheKey] == task {
+                    inFlight.removeValue(forKey: cacheKey)
+                }
+            }
         }
-        inFlight[cacheKey] = task
-        defer { inFlight.removeValue(forKey: cacheKey) }
-        return await task.value
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { await self.waiterCancelled(waiterId, cacheKey: cacheKey, task: task) }
+        }
+    }
+
+    private func waiterCancelled(_ waiterId: Int, cacheKey: String, task: Task<[LyricLine], Never>) {
+        guard inFlight[cacheKey] == task else { return }
+        activeWaiters[cacheKey]?.remove(waiterId)
+        if activeWaiters[cacheKey]?.isEmpty ?? true {
+            task.cancel()
+        }
     }
 
     private func performTranslate(
