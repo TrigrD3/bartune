@@ -2357,34 +2357,30 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testFailedPredictionAfterSuccessfulOneLeavesNoStaleTailForFinishRun() async throws {
-        // Regression: a failed prediction after a successful one must not leak held-back frames
-        // into finishRun(). The fix clears heldBackFrames at the start of each score() call.
+        // 24 s windows of 1200 frames (20 ms each) with a 2 s hold-back.
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // First call: line 0 peaks at 5 s (frame 850..851) -> alignment succeeds, holdback tail set.
-        model.peaksForCall = [[850: 14, 851: 4]]
-        // Second call: model throws -> heldBackFrames must already be cleared.
+        // Call 0 (0-12 s) hears nothing; call 1 (12-24 s) fails; the rescore in finishRun hears "ka" at 18 s.
+        model.peaksForCall = [[:], [900: 14, 901: 4]]
         model.failingCalls = [1]
-        let lines = [LyricLine(id: 0, timestamp: 5.0, text: "ka")]
-        let aligner = LyricsForcedAligner(lines: lines, model: model, lineWindow: 3.0, holdBack: 2.0)
-
-        // Non-final chunk: prediction succeeds, sets heldBackFrames.
-        _ = try await aligner.transcribe(chunk(start: 0, isFinal: false))
-        // Non-final chunk: prediction throws -> without fix, heldBackFrames from call 0 persists.
-        do {
-            _ = try await aligner.transcribe(chunk(start: 12, isFinal: false))
-            XCTFail("Expected model to throw on second call")
-        } catch {
-            // Expected throw from the model.
-        }
-
-        // finishRun() must see an empty held tail, not the stale frames from call 0.
-        let final = try await aligner.transcribe(chunk(start: 24, isFinal: true))
-        // Even though the model throws on call 1, finishRun rescoring with isFinal should work.
-        // The key assertion: heldBackFrames was cleared by the fix, so no stale tail pollutes finishRun.
-        XCTAssertTrue(
-            final.isEmpty || final.first?.startTime == 5.0,
-            "finishRun should not contain stale tail frames from the failed prediction"
+        let aligner = LyricsForcedAligner(
+            lines: [LyricLine(id: 0, timestamp: 18.0, text: "ka")],
+            model: model,
+            lineWindow: 3.0,
+            holdBack: 2.0
         )
+
+        // Call 0 keeps 0-10 s and holds back the 10-12 s tail.
+        _ = try await aligner.transcribe(chunk(start: 0))
+        do {
+            _ = try await aligner.transcribe(chunk(start: 12))
+            XCTFail("Expected the second prediction to fail")
+        } catch {}
+
+        // A stale 10-12 s tail from call 0 would be committed instead of rescoring 12-24 s, losing the line.
+        let words = try aligner.finishRun()
+        XCTAssertEqual(model.windows.count, 3, "finishRun must rescore the window whose prediction failed")
+        XCTAssertEqual(words.compactMap(\.sourceLineId), [0])
+        XCTAssertEqual(try XCTUnwrap(words.first?.startTime), 18.0, accuracy: 0.05)
     }
 
     private func chunk(start: Double, isFinal: Bool = false, startsNewSpan: Bool = false) -> AudioSyncManager.AudioChunkRequest {
