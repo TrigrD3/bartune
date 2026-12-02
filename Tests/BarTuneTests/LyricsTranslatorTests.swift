@@ -201,7 +201,11 @@ final class LyricsTranslatorTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: 10_000_000)
             }
             let url = try XCTUnwrap(request.url)
-            let json = #"[[["EN","src",null,null,10]],null,"es"]"#
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let query = components?.queryItems?.first(where: { $0.name == "q" })?.value ?? ""
+            let inputLines = query.components(separatedBy: "\n")
+            let escaped = inputLines.map { "EN:\($0)" }.joined(separator: "\\n")
+            let json = #"[[["\#(escaped)","src",null,null,10]],null,"es"]"#
             let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
             return (Data(json.utf8), response)
         }
