@@ -73,12 +73,29 @@ struct KaraokeSweepSchedule: Equatable {
         playbackRate: Double,
         isPlaying: Bool
     ) {
-        let initialProgress = LyricsState.computeLineProgress(
-            line: line,
-            nextTimestamp: nextTimestamp,
-            position: currentPosition,
-            boundaries: boundaries
-        )
+        let wordKnots: (times: [Double], shares: [Double])?
+        let effectiveDuration: Double
+        let initialProgress: Double
+        let endPosition: Double
+
+        if !line.words.isEmpty {
+            let lineEnd = line.duration.map { line.timestamp + $0 } ?? nextTimestamp
+            let computed = LyricsState.wordProgressKnots(words: line.words, lineEnd: lineEnd, boundaries: boundaries)
+            wordKnots = computed
+            effectiveDuration = 0
+            initialProgress = LyricsState.evaluateWordProgress(
+                times: computed.times,
+                shares: computed.shares,
+                position: currentPosition
+            )
+            endPosition = computed.times.last ?? currentPosition
+        } else {
+            wordKnots = nil
+            effectiveDuration = LyricsState.effectiveLineDuration(line: line, nextTimestamp: nextTimestamp)
+            let elapsed = max(0.0, currentPosition - line.timestamp)
+            initialProgress = min(1.0, max(0.0, elapsed / effectiveDuration))
+            endPosition = line.timestamp + effectiveDuration
+        }
 
         guard isPlaying, playbackRate.isFinite, playbackRate > 0 else {
             self.keyframes = [ProgressKeyframe(time: 0, progress: initialProgress)]
@@ -88,21 +105,25 @@ struct KaraokeSweepSchedule: Equatable {
             return
         }
 
-        let knots = Self.sweepKnotPositions(line: line, nextTimestamp: nextTimestamp, boundaries: boundaries)
-        let endPosition = knots.last ?? currentPosition
-
         if currentPosition >= endPosition - Self.flatEpsilon || initialProgress >= 1.0 - Self.flatEpsilon {
             self.keyframes = [ProgressKeyframe(time: 0, progress: initialProgress)]
             self.isStatic = true
-        } else {
-            let raw = Self.sampleProgress(
-                line: line,
-                nextTimestamp: nextTimestamp,
-                boundaries: boundaries,
+        } else if let wordKnots {
+            let raw = Self.sampleWordProgress(
+                wordKnots: wordKnots,
                 startPosition: currentPosition,
                 playbackRate: playbackRate
             )
             let collapsed = Self.collapseFlatProgressRuns(raw)
+            self.keyframes = collapsed.isEmpty ? [ProgressKeyframe(time: 0, progress: initialProgress)] : collapsed
+            self.isStatic = self.keyframes.count <= 1
+        } else {
+            var linear: [ProgressKeyframe] = [ProgressKeyframe(time: 0, progress: initialProgress)]
+            if currentPosition < line.timestamp - Self.flatEpsilon {
+                linear.append(ProgressKeyframe(time: (line.timestamp - currentPosition) / playbackRate, progress: 0.0))
+            }
+            linear.append(ProgressKeyframe(time: (endPosition - currentPosition) / playbackRate, progress: 1.0))
+            let collapsed = Self.collapseFlatProgressRuns(linear)
             self.keyframes = collapsed.isEmpty ? [ProgressKeyframe(time: 0, progress: initialProgress)] : collapsed
             self.isStatic = self.keyframes.count <= 1
         }
@@ -230,53 +251,19 @@ struct KaraokeSweepSchedule: Equatable {
 
     // MARK: - Sampling & Collapsing
 
-    /// Returns monotonically non-decreasing knot positions matching `LyricsState.computeLineProgress`.
-    private static func sweepKnotPositions(
-        line: LyricLine,
-        nextTimestamp: Double,
-        boundaries: [Double]?
-    ) -> [Double] {
-        if line.words.isEmpty {
-            let endPos = line.timestamp + LyricsState.effectiveLineDuration(line: line, nextTimestamp: nextTimestamp)
-            return [line.timestamp, endPos]
-        }
-
-        let lineEnd = line.duration.map { line.timestamp + $0 } ?? nextTimestamp
-        return LyricsState.wordProgressKnots(words: line.words, lineEnd: lineEnd, boundaries: boundaries).times
-    }
-
-    private static func sampleProgress(
-        line: LyricLine,
-        nextTimestamp: Double,
-        boundaries: [Double]?,
+    private static func sampleWordProgress(
+        wordKnots: (times: [Double], shares: [Double]),
         startPosition: Double,
         playbackRate: Double
     ) -> [ProgressKeyframe] {
-        let precomputedKnots: (times: [Double], shares: [Double])?
-        let knots: [Double]
-        if !line.words.isEmpty {
-            let lineEnd = line.duration.map { line.timestamp + $0 } ?? nextTimestamp
-            let computed = LyricsState.wordProgressKnots(words: line.words, lineEnd: lineEnd, boundaries: boundaries)
-            precomputedKnots = computed
-            knots = computed.times
-        } else {
-            precomputedKnots = nil
-            knots = sweepKnotPositions(line: line, nextTimestamp: nextTimestamp, boundaries: boundaries)
-        }
+        let knots = wordKnots.times
         guard let endPosition = knots.last else { return [] }
-        let effectiveDuration = precomputedKnots == nil
-            ? LyricsState.effectiveLineDuration(line: line, nextTimestamp: nextTimestamp)
-            : 0
         func eval(_ pos: Double) -> Double {
-            if let precomputedKnots {
-                return LyricsState.evaluateWordProgress(
-                    times: precomputedKnots.times,
-                    shares: precomputedKnots.shares,
-                    position: pos
-                )
-            }
-            let elapsed = max(0.0, pos - line.timestamp)
-            return min(1.0, max(0.0, elapsed / effectiveDuration))
+            LyricsState.evaluateWordProgress(
+                times: wordKnots.times,
+                shares: wordKnots.shares,
+                position: pos
+            )
         }
 
         // Collect segment anchors: startPosition, interior knots, endPosition.
@@ -291,11 +278,6 @@ struct KaraokeSweepSchedule: Equatable {
         } else if anchors.isEmpty {
             anchors.append(endPosition)
         }
-
-        // Step at 1/30 s in wall time (and <= 1/30 s in track time so fast rates stay dense).
-        let trackStep = min(sampleStep, sampleStep * playbackRate)
-        let segmentCount = max(1, anchors.count - 1)
-        let maxStepsPerSegment = max(1, maxSampleSteps / segmentCount)
 
         var result: [ProgressKeyframe] = []
 
@@ -321,7 +303,7 @@ struct KaraokeSweepSchedule: Equatable {
         }
 
         func appendSubdivided(p0: Double, v0: Double, p1: Double, v1: Double, depth: Int) {
-            if depth >= 6 || abs(v1 - v0) <= maxChordError || (p1 - p0) <= 1e-4 {
+            if depth >= 8 || abs(v1 - v0) <= maxChordError || (p1 - p0) <= 1e-4 {
                 result.append(ProgressKeyframe(time: (p1 - startPosition) / playbackRate, progress: v1))
                 return
             }
@@ -352,26 +334,7 @@ struct KaraokeSweepSchedule: Equatable {
                 continue
             }
 
-            let stepCount: Int
-            if trackStep.isFinite, trackStep > 0 {
-                let rawSteps = ceil(span / trackStep)
-                if rawSteps.isFinite, rawSteps < Double(maxStepsPerSegment) {
-                    stepCount = max(1, Int(rawSteps))
-                } else {
-                    stepCount = maxStepsPerSegment
-                }
-            } else {
-                stepCount = maxStepsPerSegment
-            }
-            var prevPos = segStart
-            var prevVal = vStart
-            for step in 1...stepCount {
-                let nextPos = (step == stepCount) ? segEnd : (segStart + span * Double(step) / Double(stepCount))
-                let nextVal = (step == stepCount) ? vEnd : eval(nextPos)
-                appendSubdivided(p0: prevPos, v0: prevVal, p1: nextPos, v1: nextVal, depth: 0)
-                prevPos = nextPos
-                prevVal = nextVal
-            }
+            appendSubdivided(p0: segStart, v0: vStart, p1: segEnd, v1: vEnd, depth: 0)
         }
 
         return result

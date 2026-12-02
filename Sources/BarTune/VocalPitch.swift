@@ -114,6 +114,25 @@ struct VocalPitchContour: Sendable {
     }
 
     private static let sharedFFTSetup: FFTSetup? = vDSP_create_fftsetup(YIN.fftOrder, FFTRadix(kFFTRadix2))
+    private static let bandpassSetup: vDSP_biquad_Setup? = {
+        func biquadCoeffs(highPass: Bool, cutoff: Double, sampleRate: Double) -> [Double] {
+            let omega = 2 * Double.pi * min(cutoff, sampleRate * 0.45) / sampleRate
+            let alpha = sin(omega) / (2 * 0.7071)
+            let cosine = cos(omega)
+            let a0 = 1 + alpha
+            let b0 = Float(highPass ? (1 + cosine) / 2 / a0 : (1 - cosine) / 2 / a0)
+            let b1 = Float(highPass ? -(1 + cosine) / a0 : (1 - cosine) / a0)
+            let b2 = b0
+            let a1 = Float(-2 * cosine / a0)
+            let a2 = Float((1 - alpha) / a0)
+            return [Double(b0), Double(b1), Double(b2), Double(a1), Double(a2)]
+        }
+        let coeffs = biquadCoeffs(highPass: true, cutoff: 80, sampleRate: Double(sampleRate))
+            + biquadCoeffs(highPass: false, cutoff: 1200, sampleRate: Double(sampleRate))
+        return coeffs.withUnsafeBufferPointer { ptr in
+            ptr.baseAddress.flatMap { vDSP_biquad_CreateSetup($0, 2) }
+        }
+    }()
 
     /// Estimates F0 on 16 kHz samples. All spectra and lag buffers are reused for the entire chunk.
     static func analyze(
@@ -130,28 +149,41 @@ struct VocalPitchContour: Sendable {
         else { return nil }
 
         let signal = bandpassed(mid)
-        let sideSignal = side.count == mid.count && side.contains(where: { $0 != 0 }) ? bandpassed(side) : []
+        let hasNonZeroSide: Bool = if side.count == mid.count, !side.isEmpty {
+            side.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return false }
+                var maxMag: Float = 0
+                vDSP_maxmgv(base, 1, &maxMag, vDSP_Length(side.count))
+                return maxMag > 0
+            }
+        } else {
+            false
+        }
+        let sideSignal = hasNonZeroSide ? bandpassed(side) : []
         var segment = Segment(start: start, step: Double(hop) / Double(sampleRate) * rate, f0Hz: [], harmonicity: [])
         segment.f0Hz.reserveCapacity(count)
         segment.harmonicity.reserveCapacity(count)
         segment.separatedVocals = [Bool](repeating: fromSeparatedVocals, count: count)
 
         signal.withUnsafeBufferPointer { buffer in
-            // Two split-complex spectra and the cumulative mean normalized differences.
-            let half = YIN.windowSize / 2
-            withUnsafeTemporaryAllocation(of: Float.self, capacity: 4 * half + YIN.maxLag + 2) { scratch in
-                guard let signalStart = buffer.baseAddress, let work = scratch.baseAddress else { return }
-                let yin = YIN(setup: setup, work: work)
-                for frame in 0..<count {
-                    // Shift boundary windows inward so complete hops meet without gaps across chunks.
-                    let offset = min(max(0, frame * hop + hop / 2 - half), buffer.count - YIN.windowSize)
-                    let window = signalStart + offset
-                    var energy: Float = 0
-                    vDSP_svesq(window, 1, &energy, vDSP_Length(YIN.referenceSize))
-                    let centre = centreWeight(side: sideSignal, offset: offset, midEnergy: energy)
-                    let estimate = yin.estimate(window: window, energy: energy, centre: centre)
-                    segment.f0Hz.append(estimate.f0Hz)
-                    segment.harmonicity.append(estimate.harmonicity)
+            sideSignal.withUnsafeBufferPointer { sideBuffer in
+                // Two split-complex spectra and the cumulative mean normalized differences.
+                let half = YIN.windowSize / 2
+                withUnsafeTemporaryAllocation(of: Float.self, capacity: 4 * half + YIN.maxLag + 2) { scratch in
+                    guard let signalStart = buffer.baseAddress, let work = scratch.baseAddress else { return }
+                    let sideStart = sideSignal.isEmpty ? nil : sideBuffer.baseAddress
+                    let yin = YIN(setup: setup, work: work)
+                    for frame in 0..<count {
+                        // Shift boundary windows inward so complete hops meet without gaps across chunks.
+                        let offset = min(max(0, frame * hop + hop / 2 - half), buffer.count - YIN.windowSize)
+                        let window = signalStart + offset
+                        var energy: Float = 0
+                        vDSP_svesq(window, 1, &energy, vDSP_Length(YIN.referenceSize))
+                        let centre = centreWeight(sideBase: sideStart, offset: offset, midEnergy: energy)
+                        let estimate = yin.estimate(window: window, energy: energy, centre: centre)
+                        segment.f0Hz.append(estimate.f0Hz)
+                        segment.harmonicity.append(estimate.harmonicity)
+                    }
                 }
             }
         }
@@ -159,17 +191,28 @@ struct VocalPitchContour: Sendable {
     }
 
     private static func bandpassed(_ samples: [Float]) -> [Float] {
-        var filter = VoiceBandFilter(sampleRate: Double(sampleRate), low: 80, high: 1200)
-        return filter.processBatch(samples)
+        guard !samples.isEmpty else { return [] }
+        guard let setup = bandpassSetup else {
+            var filter = VoiceBandFilter(sampleRate: Double(sampleRate), low: 80, high: 1200)
+            return filter.processBatch(samples)
+        }
+        var delays = [Float](repeating: 0, count: 6)
+        var output = [Float](repeating: 0, count: samples.count)
+        samples.withUnsafeBufferPointer { src in
+            output.withUnsafeMutableBufferPointer { dst in
+                delays.withUnsafeMutableBufferPointer { del in
+                    guard let s = src.baseAddress, let d = dst.baseAddress, let dl = del.baseAddress else { return }
+                    vDSP_biquad(setup, dl, s, 1, d, 1, vDSP_Length(samples.count))
+                }
+            }
+        }
+        return output
     }
 
-    private static func centreWeight(side: [Float], offset: Int, midEnergy: Float) -> Float {
-        guard !side.isEmpty, midEnergy > 0 else { return 1 }
+    private static func centreWeight(sideBase: UnsafePointer<Float>?, offset: Int, midEnergy: Float) -> Float {
+        guard let sideBase, midEnergy > 0 else { return 1 }
         var energy: Float = 0
-        side.withUnsafeBufferPointer { buffer in
-            guard let first = buffer.baseAddress else { return }
-            vDSP_svesq(first + offset, 1, &energy, vDSP_Length(YIN.referenceSize))
-        }
+        vDSP_svesq(sideBase + offset, 1, &energy, vDSP_Length(YIN.referenceSize))
         return max(0, 1 - energy / midEnergy)
     }
 

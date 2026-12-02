@@ -185,10 +185,30 @@ final class StereoAudioResampler {
         var channels: [[Float]] = []
         for buffer in buffers {
             guard let data = buffer.mData, buffer.mDataByteSize > 0 else { continue }
-            let samples: [Float]
+            let channelCount = max(1, Int(buffer.mNumberChannels))
             if isFloat {
                 let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-                samples = Array(UnsafeBufferPointer(start: data.bindMemory(to: Float.self, capacity: count), count: count))
+                let srcPtr = data.bindMemory(to: Float.self, capacity: count)
+                if channelCount == 1 {
+                    channels.append(Array(UnsafeBufferPointer(start: srcPtr, count: count)))
+                } else {
+                    let frames = count / channelCount
+                    if frames == 0 {
+                        channels.append(contentsOf: Array(repeating: [], count: channelCount))
+                    } else {
+                        let stride = Int32(channelCount)
+                        let n = Int32(frames)
+                        for ch in 0..<channelCount {
+                            var output = [Float](repeating: 0, count: frames)
+                            output.withUnsafeMutableBufferPointer { dst in
+                                if let d = dst.baseAddress {
+                                    cblas_scopy(n, srcPtr.advanced(by: ch), stride, d, 1)
+                                }
+                            }
+                            channels.append(output)
+                        }
+                    }
+                }
             } else {
                 let count = Int(buffer.mDataByteSize) / MemoryLayout<Int16>.size
                 var converted = [Float](repeating: 0, count: count)
@@ -199,9 +219,8 @@ final class StereoAudioResampler {
                     vDSP_vflt16(srcPtr, 1, d, 1, vDSP_Length(count))
                     vDSP_vsmul(d, 1, &scale, d, 1, vDSP_Length(count))
                 }
-                samples = converted
+                channels.append(contentsOf: AudioSampleExtractor.deinterleave(converted, channelCount: channelCount))
             }
-            channels.append(contentsOf: AudioSampleExtractor.deinterleave(samples, channelCount: max(1, Int(buffer.mNumberChannels))))
         }
         return channels
     }
