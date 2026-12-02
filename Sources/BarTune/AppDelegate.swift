@@ -500,8 +500,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 // A provider failed transiently (e.g. offline), so retry while this track stays current.
                 if retries == 0 {
                     // Meanwhile show a cached audio sync record, as a confirmed miss would.
+                    // Reread: custom lyrics may have been saved while the lookup ran.
+                    let currentCustomLines = await readCustomLines(for: track.id)
+                    guard !Task.isCancelled, lastFetchedTrackId == track.id else { return }
                     let resolvedTrack = lastLoadedTrack ?? track
-                    if case .useAutomatic = resolvedAction(for: resolvedTrack, fetchedLines: [], customLines: .read(initialCustomLines)) {
+                    if case .useAutomatic = resolvedAction(for: resolvedTrack, fetchedLines: [], customLines: .read(currentCustomLines)) {
                         audioSyncManager.handleTrackLoaded(track: resolvedTrack, rawLines: [])
                     }
                 }
