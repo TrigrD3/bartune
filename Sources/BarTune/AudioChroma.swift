@@ -58,13 +58,40 @@ struct AudioChromaProfile: Sendable {
         guard !samples.isEmpty, sampleRate.isFinite, sampleRate > 130,
               startTime.isFinite, rate.isFinite, rate > 0
         else { return }
+        let decimatedSamples: [Float]
+        let effectiveSampleRate: Double
+        if sampleRate > 24000 {
+            let factor = max(1, Int((sampleRate / 16000.0).rounded(.down)))
+            let outCount = samples.count / factor
+            guard outCount > 0 else { return }
+            if factor > 1 {
+                var decimated = [Float](repeating: 0, count: outCount)
+                let filter = [Float](repeating: 1 / Float(factor), count: factor)
+                samples.withUnsafeBufferPointer { src in
+                    filter.withUnsafeBufferPointer { flt in
+                        decimated.withUnsafeMutableBufferPointer { dst in
+                            guard let s = src.baseAddress, let f = flt.baseAddress, let d = dst.baseAddress else { return }
+                            vDSP_desamp(s, vDSP_Stride(factor), f, d, vDSP_Length(outCount), vDSP_Length(factor))
+                        }
+                    }
+                }
+                decimatedSamples = decimated
+                effectiveSampleRate = sampleRate / Double(factor)
+            } else {
+                decimatedSamples = samples
+                effectiveSampleRate = sampleRate
+            }
+        } else {
+            decimatedSamples = samples
+            effectiveSampleRate = sampleRate
+        }
         let firstFrame = Self.frameCeiling(max(0, startTime))
         let endFrame = Self.frameCeiling(startTime + Double(samples.count) / sampleRate * rate)
         let startFrame = max(firstFrame, endFrame - Self.maxFrames)
         guard startFrame < endFrame else { return }
 
         // Keep roughly the same window duration and frequency resolution at other sample rates.
-        let log2Size = vDSP_Length(max(5, log2(sampleRate * 2048 / 16000).rounded()))
+        let log2Size = vDSP_Length(max(5, log2(effectiveSampleRate * 2048 / 16000).rounded()))
         let size = 1 << Int(log2Size)
         guard let resources = Self.fftResources(for: log2Size) else { return }
         let fft = resources.fft
@@ -73,7 +100,7 @@ struct AudioChromaProfile: Sendable {
 
         let half = size / 2
         let nHalf = vDSP_Length(half)
-        let binWidth = sampleRate / Double(size)
+        let binWidth = effectiveSampleRate / Double(size)
         let firstBin = max(1, Int((65 / binWidth).rounded()))
         let lastBin = min(half - 2, Int((2093 / binWidth).rounded()))
         guard firstBin <= lastBin else { return }
@@ -83,7 +110,7 @@ struct AudioChromaProfile: Sendable {
         var power = [Float](repeating: 0, count: half)
         var frames = [Float](repeating: 0, count: (endFrame - startFrame) * Self.pitchClasses)
 
-        samples.withUnsafeBufferPointer { sBuf in
+        decimatedSamples.withUnsafeBufferPointer { sBuf in
             windowEven.withUnsafeBufferPointer { weBuf in
                 windowOdd.withUnsafeBufferPointer { woBuf in
                     real.withUnsafeMutableBufferPointer { real in
@@ -97,18 +124,18 @@ struct AudioChromaProfile: Sendable {
                             var split = DSPSplitComplex(realp: even, imagp: odd)
                             for frame in startFrame..<endFrame {
                                 let centerTime = Double(frame) * Self.frameSeconds
-                                let center = Int(((centerTime - startTime) * sampleRate / rate).rounded())
+                                let center = Int(((centerTime - startTime) * effectiveSampleRate / rate).rounded())
                                 let sampleStart = center - half
                                 // Real FFT input packs even and odd samples in separate buffers. Zero-pad
                                 // the chunk edges so the 50 ms grid can stay contiguous across chunks.
-                                if sampleStart >= 0 && sampleStart + size <= samples.count {
+                                if sampleStart >= 0 && sampleStart + size <= decimatedSamples.count {
                                     vDSP_vmul(srcBase + sampleStart, 2, wEven, 1, even, 1, nHalf)
                                     vDSP_vmul(srcBase + sampleStart + 1, 2, wOdd, 1, odd, 1, nHalf)
                                 } else {
                                     vDSP_vclr(even, 1, nHalf)
                                     vDSP_vclr(odd, 1, nHalf)
                                     let validStart = max(0, sampleStart)
-                                    let validEnd = min(samples.count, sampleStart + size)
+                                    let validEnd = min(decimatedSamples.count, sampleStart + size)
                                     for source in validStart..<validEnd {
                                         let local = source - sampleStart
                                         let index = local >> 1
@@ -253,7 +280,13 @@ struct AudioChromaProfile: Sendable {
 
     /// Searches only lags for which the whole template fits in the target. Lag is relative to the
     /// first target frame. The median uses all searched lags, including the peak.
-    static func bestMatch(template: [Float], in target: [Float], expectedLagFrames: Int, maxLagDeltaFrames: Int) -> Match? {
+    static func bestMatch(
+        template: [Float],
+        in target: [Float],
+        expectedLagFrames: Int,
+        maxLagDeltaFrames: Int,
+        allowTransposition: Bool = false
+    ) -> Match? {
         let lower = max(0, expectedLagFrames - maxLagDeltaFrames)
         let upper = min((target.count - template.count) / pitchClasses, expectedLagFrames + maxLagDeltaFrames)
         guard !template.isEmpty, template.count.isMultiple(of: pitchClasses),
@@ -283,33 +316,64 @@ struct AudioChromaProfile: Sendable {
             }
         }
 
-        var scores: [Double] = []
-        scores.reserveCapacity(upper - lower + 1)
-        template.withUnsafeBufferPointer { templateBuf in
-            target.withUnsafeBufferPointer { targetBuf in
-                guard let source = templateBuf.baseAddress, let targetBase = targetBuf.baseAddress else { return }
-                let sourceEnergyDouble = Double(sourceEnergy)
-                for lag in lower...upper {
-                    var dot: Float = 0
-                    vDSP_dotpr(source, 1, targetBase + lag * pitchClasses, 1, &dot, count)
-                    let targetEnergy = max(0, prefixEnergies[lag + templateFrames] - prefixEnergies[lag])
-                    let norm = sqrt(sourceEnergyDouble * targetEnergy)
-                    scores.append(norm > 0 ? min(1, max(0, Double(dot) / norm)) : 0)
+        let shifts = allowTransposition ? [0, -1, 1, -2, 2] : [0]
+        let lagCount = upper - lower + 1
+        var shiftedTemplate = allowTransposition ? [Float](repeating: 0, count: template.count) : []
+        var scores = [Double](repeating: 0, count: lagCount)
+        var combinedScores = [Double](repeating: 0, count: lagCount)
+        var bestShiftAtLag = [Int](repeating: 0, count: lagCount)
+        var scoresByShift: [[Double]] = []
+        scoresByShift.reserveCapacity(shifts.count)
+        let sourceEnergyDouble = Double(sourceEnergy)
+
+        for (shiftIndex, shift) in shifts.enumerated() {
+            if shift != 0 {
+                for f in 0..<templateFrames {
+                    let baseOffset = f * pitchClasses
+                    for pc in 0..<pitchClasses {
+                        let dstPC = (pc + shift + pitchClasses) % pitchClasses
+                        shiftedTemplate[baseOffset + dstPC] = template[baseOffset + pc]
+                    }
                 }
             }
+            let activeTemplate = shift == 0 ? template : shiftedTemplate
+            activeTemplate.withUnsafeBufferPointer { templateBuf in
+                target.withUnsafeBufferPointer { targetBuf in
+                    guard let source = templateBuf.baseAddress, let targetBase = targetBuf.baseAddress else { return }
+                    for (idx, lag) in (lower...upper).enumerated() {
+                        var dot: Float = 0
+                        vDSP_dotpr(source, 1, targetBase + lag * pitchClasses, 1, &dot, count)
+                        let targetEnergy = max(0, prefixEnergies[lag + templateFrames] - prefixEnergies[lag])
+                        let norm = sqrt(sourceEnergyDouble * targetEnergy)
+                        scores[idx] = norm > 0 ? min(1, max(0, Double(dot) / norm)) : 0
+                    }
+                }
+            }
+            scoresByShift.append(scores)
+            for idx in 0..<lagCount where scores[idx] > combinedScores[idx] {
+                combinedScores[idx] = scores[idx]
+                bestShiftAtLag[idx] = shiftIndex
+            }
         }
-        guard let peakIndex = scores.indices.max(by: { scores[$0] < scores[$1] }) else { return nil }
-        let peak = scores[peakIndex]
-        let sortedScores = scores.sorted()
-        let median = (sortedScores[(scores.count - 1) / 2] + sortedScores[scores.count / 2]) / 2
-        // Nearby lags are part of the same peak (three frames are 150 ms).
-        let separatePeak = scores.indices.lazy.filter { abs($0 - peakIndex) > peakNeighborhoodFrames }.map { scores[$0] }.max() ?? 0
 
+        guard let peakIndex = combinedScores.indices.max(by: { combinedScores[$0] < combinedScores[$1] }) else {
+            return nil
+        }
+        let peak = combinedScores[peakIndex]
+        let sortedScores = combinedScores.sorted()
+        let median = (sortedScores[(combinedScores.count - 1) / 2] + sortedScores[combinedScores.count / 2]) / 2
+        // Nearby lags are part of the same peak (three frames are 150 ms).
+        let separatePeak = combinedScores.indices.lazy
+            .filter { abs($0 - peakIndex) > peakNeighborhoodFrames }
+            .map { combinedScores[$0] }
+            .max() ?? 0
+
+        let winningScores = scoresByShift[bestShiftAtLag[peakIndex]]
         var correction = 0.0
-        if peakIndex > 0, peakIndex + 1 < scores.count {
-            let left = scores[peakIndex - 1]
-            let right = scores[peakIndex + 1]
-            let curvature = 2 * peak - left - right
+        if peakIndex > 0, peakIndex + 1 < winningScores.count {
+            let left = winningScores[peakIndex - 1]
+            let right = winningScores[peakIndex + 1]
+            let curvature = 2 * winningScores[peakIndex] - left - right
             if curvature > 0 {
                 correction = 0.5 * (right - left) / curvature
             }
@@ -367,10 +431,11 @@ enum ChorusSelfSimilarity {
         in lines: [LyricLine],
         lockedIDs: Set<Int>,
         chroma: AudioChromaProfile,
-        existing: [CachedTemplate] = []
+        existing: [CachedTemplate] = [],
+        precomputedTokens: [[String]]? = nil
     ) -> [CachedTemplate] {
         guard !lockedIDs.isEmpty else { return [] }
-        let tokens = lines.map { LyricsAudioAligner.tokenizeLine($0.text).map(\.normalized).filter { !$0.isEmpty } }
+        let tokens = precomputedTokens ?? lines.map { LyricsAudioAligner.tokenizeLine($0.text).map(\.normalized).filter { !$0.isEmpty } }
         let repeated = Dictionary(grouping: lines.indices.filter {
             tokens[$0].count >= 2 || (tokens[$0].first?.count ?? 0) >= 8
         }) { tokens[$0].joined(separator: " ") }
@@ -398,7 +463,8 @@ enum ChorusSelfSimilarity {
         chroma: AudioChromaProfile,
         cachedTemplates: [CachedTemplate] = [],
         medianOffset: Double?,
-        sourceTimestamps: [Int: Double] = [:]
+        sourceTimestamps: [Int: Double] = [:],
+        precomputedTokens: [[String]]? = nil
     ) -> Result {
         let offsetLimit = lockedIDs.count >= 2 ? LyricsAudioAligner.maxOwnedOffset : LyricsAudioAligner.standardOffsetLimit
         let offset = medianOffset ?? 0
@@ -407,7 +473,7 @@ enum ChorusSelfSimilarity {
         }
 
         let cachedByID = Dictionary(cachedTemplates.map { ($0.lineId, $0) }, uniquingKeysWith: { _, latest in latest })
-        let tokens = lines.map { LyricsAudioAligner.tokenizeLine($0.text).map(\.normalized).filter { !$0.isEmpty } }
+        let tokens = precomputedTokens ?? lines.map { LyricsAudioAligner.tokenizeLine($0.text).map(\.normalized).filter { !$0.isEmpty } }
         let repeated = Dictionary(grouping: lines.indices.filter {
             tokens[$0].count >= 2 || (tokens[$0].first?.count ?? 0) >= 8
         }) { tokens[$0].joined(separator: " ") }
@@ -477,7 +543,11 @@ enum ChorusSelfSimilarity {
             else { continue }
             let words = shiftedWords(from: best.template.line, to: target.text, start: best.start)
             updated[index] = LyricLine(
-                id: target.id, timestamp: best.start, duration: best.template.line.duration, text: target.text, words: words
+                id: target.id,
+                timestamp: best.start,
+                duration: best.template.line.duration,
+                text: target.text,
+                words: words
             )
             recovered.insert(target.id)
         }
@@ -563,7 +633,11 @@ enum ChorusSelfSimilarity {
             else { continue }
             let lags = (target.frames.count - template.frames.count) / AudioChromaProfile.pitchClasses
             guard let peak = AudioChromaProfile.bestMatch(
-                template: template.frames, in: target.frames, expectedLagFrames: lags / 2, maxLagDeltaFrames: (lags + 1) / 2
+                template: template.frames,
+                in: target.frames,
+                expectedLagFrames: lags / 2,
+                maxLagDeltaFrames: (lags + 1) / 2,
+                allowTransposition: true
             )
             else { continue }
             if let best, best.peak.similarity >= peak.similarity {

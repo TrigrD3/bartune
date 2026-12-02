@@ -154,41 +154,55 @@ actor LyricsFetcher {
         }
 
         do {
-            // 1. NetEase YRC (word-by-word sync), 2. LRCLIB exact + search (parallel), 3. NetEase line-level LRC
+            // 1. NetEase YRC (word-by-word sync), 2. LRCLIB exact, 3. LRCLIB search, 4. NetEase line-level LRC.
+            // Launch all three providers concurrently and cancel unneeded tasks as soon as a higher-priority source succeeds.
             try Task.checkCancellation()
-            let netEase = try await fetchNetEase(track: track, transientFailure: &transientFailure)
-            var found = accept(netEase.yrc)
-            if found == nil {
-                try Task.checkCancellation()
-                let exactTask = Task { () throws -> (lines: [LyricLine]?, transientFailure: Bool) in
-                    var failed = false
-                    let lines = try await self.fetchLRCLibExact(track: track, transientFailure: &failed)
-                    return (lines, failed)
-                }
-                let searchTask = Task { () throws -> (lines: [LyricLine]?, transientFailure: Bool) in
-                    var failed = false
-                    let lines = try await self.fetchLRCLibSearch(track: track, transientFailure: &failed)
-                    return (lines, failed)
-                }
-                let (exactLines, exactFailed, searchLines, searchFailed) = try await withTaskCancellationHandler {
-                    let e = try await exactTask.value
-                    if let exactLines = accept(e.lines) {
-                        searchTask.cancel()
-                        return (exactLines as [LyricLine]?, e.transientFailure, nil as [LyricLine]?, false)
-                    }
-                    let s = try await searchTask.value
-                    return (nil, e.transientFailure, s.lines, s.transientFailure)
-                } onCancel: {
+            let netEaseTask = Task { () throws -> (yrc: [LyricLine]?, lrc: [LyricLine]?, transientFailure: Bool) in
+                var failed = false
+                let result = try await self.fetchNetEase(track: track, transientFailure: &failed)
+                return (result.yrc, result.lrc, failed)
+            }
+            let exactTask = Task { () throws -> (lines: [LyricLine]?, transientFailure: Bool) in
+                var failed = false
+                let lines = try await self.fetchLRCLibExact(track: track, transientFailure: &failed)
+                return (lines, failed)
+            }
+            let searchTask = Task { () throws -> (lines: [LyricLine]?, transientFailure: Bool) in
+                var failed = false
+                let lines = try await self.fetchLRCLibSearch(track: track, transientFailure: &failed)
+                return (lines, failed)
+            }
+            defer {
+                netEaseTask.cancel()
+                exactTask.cancel()
+                searchTask.cancel()
+            }
+
+            let found: [LyricLine]? = try await withTaskCancellationHandler {
+                let netEase = try await netEaseTask.value
+                transientFailure = transientFailure || netEase.transientFailure
+                if let yrc = accept(netEase.yrc) {
                     exactTask.cancel()
                     searchTask.cancel()
+                    return yrc
                 }
-                transientFailure = transientFailure || exactFailed || searchFailed
-                found = exactLines ?? accept(searchLines)
+
+                let exact = try await exactTask.value
+                transientFailure = transientFailure || exact.transientFailure
+                if let exactLines = accept(exact.lines) {
+                    searchTask.cancel()
+                    return exactLines
+                }
+
+                let search = try await searchTask.value
+                transientFailure = transientFailure || search.transientFailure
+                return accept(search.lines) ?? accept(netEase.lrc)
+            } onCancel: {
+                netEaseTask.cancel()
+                exactTask.cancel()
+                searchTask.cancel()
             }
-            if found == nil {
-                try Task.checkCancellation()
-                found = accept(netEase.lrc)
-            }
+            try Task.checkCancellation()
 
             let fallback = annotatedFallback.map(AnnotatedLyrics.clean)
                 ?? diskFallback.map { AnnotatedLyrics.isAnnotated($0) ? AnnotatedLyrics.clean($0) : $0 }
@@ -251,67 +265,133 @@ actor LyricsFetcher {
         return "BarTune/\(version) (macOS)"
     }()
 
-    private func fetchNetEase(
-        track: TrackInfo,
+    private func searchNetEaseCandidates(
+        query: String,
         transientFailure: inout Bool
-    ) async throws -> (yrc: [LyricLine]?, lrc: [LyricLine]?) {
+    ) async throws -> [NetEaseSongCandidate] {
         try Task.checkCancellation()
         guard var searchComp = URLComponents(string: "https://music.163.com/api/search/get") else {
-            return (nil, nil)
+            return []
         }
         searchComp.queryItems = [
-            URLQueryItem(name: "s", value: "\(track.title) \(track.artist)"),
+            URLQueryItem(name: "s", value: query),
             URLQueryItem(name: "type", value: "1"),
             URLQueryItem(name: "limit", value: "5")
         ]
-        guard let searchURL = searchComp.url else { return (nil, nil) }
+        guard let searchURL = searchComp.url else { return [] }
 
         var searchReq = URLRequest(url: searchURL)
         searchReq.timeoutInterval = 5
         searchReq.httpShouldHandleCookies = false
         searchReq.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
+        guard let searchData = try await send(searchReq, transientFailure: &transientFailure) else {
+            return []
+        }
+        let decoded: NetEaseSearchResponse
         do {
-            guard let searchData = try await send(searchReq, transientFailure: &transientFailure) else {
-                return (nil, nil)
-            }
-            let decoded = try JSONDecoder().decode(NetEaseSearchResponse.self, from: searchData)
-            guard let songs = decoded.result?.songs, !songs.isEmpty else { return (nil, nil) }
+            decoded = try JSONDecoder().decode(NetEaseSearchResponse.self, from: searchData)
+        } catch {
+            transientFailure = true
+            return []
+        }
+        guard let songs = decoded.result?.songs, !songs.isEmpty else { return [] }
+        return songs.map { song in
+            NetEaseSongCandidate(
+                id: song.id,
+                name: song.name,
+                artists: (song.artists ?? []).map(\.name),
+                durationMs: song.duration
+            )
+        }
+    }
 
-            let candidates = songs.map { song in
-                NetEaseSongCandidate(
-                    id: song.id,
-                    name: song.name,
-                    artists: (song.artists ?? []).map(\.name),
-                    durationMs: song.duration
+    private func fetchNetEase(
+        track: TrackInfo,
+        transientFailure: inout Bool
+    ) async throws -> (yrc: [LyricLine]?, lrc: [LyricLine]?) {
+        try Task.checkCancellation()
+        do {
+            let rawQuery = "\(track.title) \(track.artist)"
+            let rawCandidates = try await searchNetEaseCandidates(query: rawQuery, transientFailure: &transientFailure)
+            let rawRanked = LyricsMatcher.rankedNetEaseSongs(rawCandidates, for: track)
+
+            var plainYRC: [LyricLine]?
+            var annotatedYRC: [LyricLine]?
+            var plainLRC: [LyricLine]?
+            var annotatedLRC: [LyricLine]?
+
+            func collect(from ranked: [NetEaseSongCandidate]) async throws -> Bool {
+                for song in ranked.prefix(3) {
+                    try Task.checkCancellation()
+                    guard let lyricURL = URL(string: "https://music.163.com/api/song/lyric/v1?id=\(song.id)&lv=1&yv=1") else {
+                        continue
+                    }
+                    var lyricReq = URLRequest(url: lyricURL)
+                    lyricReq.timeoutInterval = 5
+                    lyricReq.httpShouldHandleCookies = false
+                    lyricReq.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+
+                    guard let lyricData = try await send(lyricReq, transientFailure: &transientFailure) else {
+                        continue
+                    }
+                    let lyricObj: NetEaseLyricResponse
+                    do {
+                        lyricObj = try JSONDecoder().decode(NetEaseLyricResponse.self, from: lyricData)
+                    } catch {
+                        transientFailure = true
+                        continue
+                    }
+
+                    let parsedYRC = lyricObj.yrc?.lyric.flatMap { str -> [LyricLine]? in
+                        let lines = YRCParser.parse(str)
+                        return lines.isEmpty ? nil : lines
+                    }
+                    let parsedLRC = lyricObj.lrc?.lyric.flatMap { str -> [LyricLine]? in
+                        let lines = LRCParser.parse(str)
+                        return lines.isEmpty ? nil : lines
+                    }
+                    if let parsedLRC {
+                        if AnnotatedLyrics.isAnnotated(parsedLRC) {
+                            if annotatedLRC == nil { annotatedLRC = parsedLRC }
+                        } else if plainLRC == nil {
+                            plainLRC = parsedLRC
+                        }
+                    }
+                    if let parsedYRC {
+                        if !AnnotatedLyrics.isAnnotated(parsedYRC) {
+                            plainYRC = parsedYRC
+                            return true
+                        }
+                        if annotatedYRC == nil {
+                            annotatedYRC = parsedYRC
+                        }
+                    }
+                }
+                return false
+            }
+
+            if !rawRanked.isEmpty, try await collect(from: rawRanked), let plainYRC {
+                return (plainYRC, plainLRC ?? annotatedLRC)
+            }
+
+            let cleanedTitle = LyricsMatcher.stripTitleDecorations(track.title)
+            let cleanedArtist = LyricsMatcher.primaryArtist(of: track.artist)
+            let cleanedQuery = "\(cleanedTitle) \(cleanedArtist)"
+            if cleanedQuery != rawQuery, !cleanedTitle.isEmpty || !cleanedArtist.isEmpty {
+                let rawIDs = Set(rawRanked.prefix(3).map(\.id))
+                let cleanedCandidates = try await searchNetEaseCandidates(
+                    query: cleanedQuery,
+                    transientFailure: &transientFailure
                 )
-            }
-            guard let song = LyricsMatcher.selectBestNetEaseSong(candidates, for: track) else {
-                return (nil, nil)
+                let cleanedRanked = LyricsMatcher.rankedNetEaseSongs(cleanedCandidates, for: track)
+                    .filter { !rawIDs.contains($0.id) }
+                if !cleanedRanked.isEmpty, try await collect(from: cleanedRanked), let plainYRC {
+                    return (plainYRC, plainLRC ?? annotatedLRC)
+                }
             }
 
-            guard let lyricURL = URL(string: "https://music.163.com/api/song/lyric/v1?id=\(song.id)&lv=1&yv=1") else {
-                return (nil, nil)
-            }
-            var lyricReq = URLRequest(url: lyricURL)
-            lyricReq.timeoutInterval = 5
-            lyricReq.httpShouldHandleCookies = false
-            lyricReq.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-
-            guard let lyricData = try await send(lyricReq, transientFailure: &transientFailure) else {
-                return (nil, nil)
-            }
-            let lyricObj = try JSONDecoder().decode(NetEaseLyricResponse.self, from: lyricData)
-
-            let parsedYRC = lyricObj.yrc?.lyric.flatMap { str -> [LyricLine]? in
-                let lines = YRCParser.parse(str)
-                return lines.isEmpty ? nil : lines
-            }
-            let parsedLRC = lyricObj.lrc?.lyric.flatMap { str -> [LyricLine]? in
-                let lines = LRCParser.parse(str)
-                return lines.isEmpty ? nil : lines
-            }
-            return (parsedYRC, parsedLRC)
+            return (plainYRC ?? annotatedYRC, plainLRC ?? annotatedLRC)
         } catch {
             if Self.isCancellationError(error) {
                 throw CancellationError()
@@ -356,12 +436,17 @@ actor LyricsFetcher {
         }
     }
 
-    private func fetchLRCLibSearch(track: TrackInfo, transientFailure: inout Bool) async throws -> [LyricLine]? {
+    private func queryLRCLibSearch(
+        artist: String,
+        title: String,
+        track: TrackInfo,
+        transientFailure: inout Bool
+    ) async throws -> [LyricLine]? {
         try Task.checkCancellation()
         guard var components = URLComponents(string: "https://lrclib.net/api/search") else { return nil }
         components.queryItems = [
-            URLQueryItem(name: "artist_name", value: track.artist),
-            URLQueryItem(name: "track_name", value: track.title)
+            URLQueryItem(name: "artist_name", value: artist),
+            URLQueryItem(name: "track_name", value: title)
         ]
         guard let url = components.url else { return nil }
 
@@ -369,12 +454,43 @@ actor LyricsFetcher {
         request.timeoutInterval = 8
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
+        guard let data = try await send(request, transientFailure: &transientFailure) else {
+            return nil
+        }
+        let records: [LRCLibRecord]
         do {
-            guard let data = try await send(request, transientFailure: &transientFailure) else {
-                return nil
+            records = try JSONDecoder().decode([LRCLibRecord].self, from: data)
+        } catch {
+            transientFailure = true
+            return nil
+        }
+        return LyricsMatcher.selectBestLRCLibRecordWithLines(records, for: track)?.lines
+    }
+
+    private func fetchLRCLibSearch(track: TrackInfo, transientFailure: inout Bool) async throws -> [LyricLine]? {
+        try Task.checkCancellation()
+        do {
+            let rawLines = try await queryLRCLibSearch(
+                artist: track.artist,
+                title: track.title,
+                track: track,
+                transientFailure: &transientFailure
+            )
+            if let rawLines, !AnnotatedLyrics.isAnnotated(rawLines) {
+                return rawLines
             }
-            let records = try JSONDecoder().decode([LRCLibRecord].self, from: data)
-            return LyricsMatcher.selectBestLRCLibRecordWithLines(records, for: track)?.lines
+            let cleanedTitle = LyricsMatcher.stripTitleDecorations(track.title)
+            let cleanedArtist = LyricsMatcher.primaryArtist(of: track.artist)
+            guard cleanedTitle != track.title || cleanedArtist != track.artist,
+                  !cleanedTitle.isEmpty || !cleanedArtist.isEmpty
+            else { return rawLines }
+            let cleanedLines = try await queryLRCLibSearch(
+                artist: cleanedArtist,
+                title: cleanedTitle,
+                track: track,
+                transientFailure: &transientFailure
+            )
+            return cleanedLines ?? rawLines
         } catch {
             if Self.isCancellationError(error) {
                 throw CancellationError()
