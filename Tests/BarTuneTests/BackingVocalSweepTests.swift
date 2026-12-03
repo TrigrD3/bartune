@@ -440,4 +440,74 @@ final class BackingVocalSweepTests: XCTestCase {
         XCTAssertEqual(remapped.lines.first?.vocalRole, .backing)
         XCTAssertEqual(remapped.lines.first?.parentLineId, 99)
     }
+
+    func testSplitInlineBackingFallsBackToProportionalTimingWhenBackingWordsCollapsed() {
+        // Simulates a cached audio-synced line where the last lead word stretched across
+        // the backing vocal and trailing inline backing tokens were crushed against the next line.
+        let words = [
+            WordTimestamp(timestamp: 99.77, duration: 0.08, text: "I'm "),
+            WordTimestamp(timestamp: 99.89, duration: 0.34, text: "better "),
+            WordTimestamp(timestamp: 100.25, duration: 0.22, text: "off "),
+            WordTimestamp(timestamp: 100.55, duration: 1.28, text: "alone "),
+            WordTimestamp(timestamp: 101.83, duration: 0.02, text: "(I'm "),
+            WordTimestamp(timestamp: 101.85, duration: 0.0, text: "better "),
+            WordTimestamp(timestamp: 101.85, duration: 0.0, text: "off "),
+            WordTimestamp(timestamp: 101.85, duration: 0.0, text: "alone)"),
+        ]
+        let line = LyricLine(
+            id: 39,
+            timestamp: 99.77,
+            duration: 2.08,
+            text: "I'm better off alone (I'm better off alone)",
+            words: words
+        )
+
+        let split = VocalRoleClassifier.splitInlineBacking(from: line, nextTimestamp: 101.85)
+        XCTAssertNotNil(split)
+        guard let split else { return }
+
+        XCTAssertEqual(split.lead.text, "I'm better off alone")
+        XCTAssertEqual(
+            split.lead.words.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines),
+            split.lead.text
+        )
+        XCTAssertEqual(split.backing.count, 1)
+
+        let backing = split.backing[0]
+        XCTAssertEqual(backing.text, "I'm better off alone")
+        // Must fall back to proportional timing (~100.78s, dur ~1.07s) rather than 101.83s / 0.2s.
+        XCTAssertLessThan(backing.timestamp, 101.2)
+        XCTAssertGreaterThan(backing.duration ?? 0, 0.8)
+    }
+
+    func testSplitInlineBackingRejectsCompressedTailSliverAndNeverBleedsPastLineEnd() {
+        // Simulates a line where 4 backing words were squeezed into 0.16s at the very end
+        // of a 1.14s line (no 0s words, but compressed <40% of proportional duration).
+        let words = [
+            WordTimestamp(timestamp: 102.28, duration: 0.12, text: "I'm "),
+            WordTimestamp(timestamp: 102.48, duration: 0.28, text: "better "),
+            WordTimestamp(timestamp: 102.80, duration: 0.26, text: "off "),
+            WordTimestamp(timestamp: 103.12, duration: 0.14, text: "alone "),
+            WordTimestamp(timestamp: 103.26, duration: 0.05, text: "(I'm "),
+            WordTimestamp(timestamp: 103.31, duration: 0.05, text: "better "),
+            WordTimestamp(timestamp: 103.36, duration: 0.05, text: "off "),
+            WordTimestamp(timestamp: 103.41, duration: 0.01, text: "alone)"),
+        ]
+        let line = LyricLine(
+            id: 39,
+            timestamp: 102.28,
+            duration: 1.14,
+            text: "I'm better off alone (I'm better off alone)",
+            words: words
+        )
+
+        let split = VocalRoleClassifier.splitInlineBacking(from: line, nextTimestamp: 103.42)
+        XCTAssertNotNil(split)
+        guard let split else { return }
+
+        let backing = split.backing[0]
+        // Must fall back to proportional timing (~102.84..103.42) and never bleed past 103.42.
+        XCTAssertLessThan(backing.timestamp, 103.0)
+        XCTAssertLessThanOrEqual(backing.timestamp + (backing.duration ?? 0), 103.421)
+    }
 }

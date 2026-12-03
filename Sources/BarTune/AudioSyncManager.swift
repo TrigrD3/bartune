@@ -2458,7 +2458,7 @@ final class AudioSyncManager {
         )
     }
 
-    private nonisolated static func keepingLockedAndAccepted(
+    nonisolated static func keepingLockedAndAccepted(
         _ result: AudioAlignmentResult,
         baseLines: [LyricLine],
         anchoredLines: [Int: LyricLine],
@@ -2569,37 +2569,49 @@ final class AudioSyncManager {
             lastMatchedNonEmptyIdxByRole[role] = idx
         }
 
-        // Forward monotonicity pass bounded by both preceding and upcoming matched lines so fallback
-        // rows and blank markers stay monotonic without inverting against a tight later matched line.
-        // Precompute non-empty prefix counts and next matched non-empty index once in O(N).
-        var nonEmptyPrefix = [Int](repeating: 0, count: lines.count + 1)
+        // Forward monotonicity pass bounded per vocal role by both preceding and upcoming same-role
+        // matched lines so overlapping lead and backing rows never push each other out of time.
+        var leadNonEmptyPrefix = [Int](repeating: 0, count: lines.count + 1)
+        var backingNonEmptyPrefix = [Int](repeating: 0, count: lines.count + 1)
         for idx in lines.indices {
-            nonEmptyPrefix[idx + 1] = nonEmptyPrefix[idx] + (isNonEmpty(lines[idx]) ? 1 : 0)
+            let role = lines[idx].effectiveVocalRole
+            let nonEmpty = isNonEmpty(lines[idx])
+            leadNonEmptyPrefix[idx + 1] = leadNonEmptyPrefix[idx] + (nonEmpty && role == .lead ? 1 : 0)
+            backingNonEmptyPrefix[idx + 1] = backingNonEmptyPrefix[idx] + (nonEmpty && role == .backing ? 1 : 0)
         }
-        var nextMatchedAfter = [Int?](repeating: nil, count: lines.count)
-        var upcomingMatched: Int?
+        var leadNextMatchedAfter = [Int?](repeating: nil, count: lines.count)
+        var backingNextMatchedAfter = [Int?](repeating: nil, count: lines.count)
+        var upcomingMatchedByRole: [VocalRole: Int] = [:]
         for idx in lines.indices.reversed() {
-            nextMatchedAfter[idx] = upcomingMatched
+            leadNextMatchedAfter[idx] = upcomingMatchedByRole[.lead]
+            backingNextMatchedAfter[idx] = upcomingMatchedByRole[.backing]
             if isNonEmpty(lines[idx]), matched.contains(lines[idx].id) {
-                upcomingMatched = idx
+                upcomingMatchedByRole[lines[idx].effectiveVocalRole] = idx
             }
         }
 
-        var prevEmittedTimestamp: Double?
-        var prevLineEnd: Double = 0.0
-        var prevBlankTimestamp: Double?
-        var previousWasMatched = false
+        var prevEmittedTimestampByRole: [VocalRole: Double] = [:]
+        var prevLineEndByRole: [VocalRole: Double] = [:]
+        var prevBlankTimestampByRole: [VocalRole: Double] = [:]
+        var previousWasMatchedByRole: [VocalRole: Bool] = [:]
         for idx in lines.indices {
             let line = lines[idx]
+            let role = line.effectiveVocalRole
+            let nonEmptyPrefix = role == .lead ? leadNonEmptyPrefix : backingNonEmptyPrefix
+            let nextMatchedAfter = role == .lead ? leadNextMatchedAfter : backingNextMatchedAfter
+            let prevEmittedTimestamp = prevEmittedTimestampByRole[role]
+            let prevLineEnd = prevLineEndByRole[role] ?? 0.0
+            let prevBlankTimestamp = prevBlankTimestampByRole[role]
+            let previousWasMatched = previousWasMatchedByRole[role] ?? false
             if isNonEmpty(line) {
                 if matched.contains(line.id) {
-                    prevEmittedTimestamp = line.timestamp
+                    prevEmittedTimestampByRole[role] = line.timestamp
                     let end = line.duration.map { line.timestamp + $0 }
                         ?? line.words.last.map { $0.timestamp + ($0.duration ?? 0) }
                         ?? (line.timestamp + 0.25)
-                    prevLineEnd = max(line.timestamp + 0.25, end)
-                    prevBlankTimestamp = nil
-                    previousWasMatched = true
+                    prevLineEndByRole[role] = max(line.timestamp + 0.25, end)
+                    prevBlankTimestampByRole[role] = nil
+                    previousWasMatchedByRole[role] = true
                 } else {
                     let hasPrev = prevEmittedTimestamp != nil || prevBlankTimestamp != nil
                     // A matched tail and any markers placed after it can yield to the source lyric.
@@ -2672,12 +2684,12 @@ final class AudioSyncManager {
                             matchingRole: placed.effectiveVocalRole
                         )
                     }
-                    prevEmittedTimestamp = placed.timestamp
+                    prevEmittedTimestampByRole[role] = placed.timestamp
                     let placedSpan = !hasWordTimedTrack || placed.words.isEmpty ? max(0.25, placed.duration ?? 0.25) : 0.25
                     let placedEnd = placed.timestamp + placedSpan
-                    prevLineEnd = nextMatchedIdx.map { min(lines[$0].timestamp, placedEnd) } ?? placedEnd
-                    prevBlankTimestamp = nil
-                    previousWasMatched = false
+                    prevLineEndByRole[role] = nextMatchedIdx.map { min(lines[$0].timestamp, placedEnd) } ?? placedEnd
+                    prevBlankTimestampByRole[role] = nil
+                    previousWasMatchedByRole[role] = false
                 }
             } else {
                 let hasPrev = prevEmittedTimestamp != nil || prevBlankTimestamp != nil
@@ -2687,7 +2699,7 @@ final class AudioSyncManager {
                 let maxBlank: Double?
                 if let nextIdx = nextMatchedIdx {
                     let remainingNonEmpty = nonEmptyPrefix[nextIdx] - nonEmptyPrefix[idx + 1]
-                    let remainingBlanks = (nextIdx - idx - 1) - remainingNonEmpty
+                    let remainingBlanks = lines[(idx + 1)..<nextIdx].filter { !isNonEmpty($0) && $0.effectiveVocalRole == role }.count
                     let blanksToFit = remainingBlanks + 1
                     let nonEmptyCeiling = max(hardBlankFloor, lines[nextIdx].timestamp - Double(remainingNonEmpty) * minLineGap)
                     let availableSlack = max(0.0, nonEmptyCeiling - hardBlankFloor)
@@ -2723,7 +2735,7 @@ final class AudioSyncManager {
                         parentLineId: line.parentLineId
                     )
                 }
-                prevBlankTimestamp = lines[idx].timestamp
+                prevBlankTimestampByRole[role] = lines[idx].timestamp
             }
         }
 

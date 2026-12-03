@@ -489,4 +489,95 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         XCTFail("Expected tail finalizer to save record for track1 with usedVocalIsolation == true")
         manager.stop()
     }
+
+    func testAlignPlacesTrailingInlineBackingInsideHeldLeadTailInsteadOfCrushingAtNextLine() {
+        let lines = [
+            LyricLine(id: 39, timestamp: 99.79, text: "I'm better off alone (I'm better off alone)"),
+            LyricLine(id: 40, timestamp: 102.14, text: "Like a rolling stone"),
+        ]
+        // Line-owned CTC output: only lead words are aligned, and "alone" stretches across the backing vocal.
+        let heardWords = [
+            RecognizedAudioWord(text: "I'm", startTime: 99.77, duration: 0.08, confidence: 0.6, sourceLineId: 39),
+            RecognizedAudioWord(text: "better", startTime: 99.89, duration: 0.34, confidence: 0.6, sourceLineId: 39),
+            RecognizedAudioWord(text: "off", startTime: 100.25, duration: 0.22, confidence: 0.6, sourceLineId: 39),
+            RecognizedAudioWord(text: "alone", startTime: 100.55, duration: 1.28, confidence: 0.6, sourceLineId: 39),
+            RecognizedAudioWord(text: "Like", startTime: 101.85, duration: 0.42, confidence: 0.6, sourceLineId: 40),
+            RecognizedAudioWord(text: "a", startTime: 102.29, duration: 0.13, confidence: 0.6, sourceLineId: 40),
+            RecognizedAudioWord(text: "rolling", startTime: 102.47, duration: 0.48, confidence: 0.6, sourceLineId: 40),
+            RecognizedAudioWord(text: "stone", startTime: 103.01, duration: 0.58, confidence: 0.6, sourceLineId: 40),
+        ]
+
+        let result = LyricsAudioAligner.align(
+            lines: lines,
+            recognizedWords: heardWords,
+            regroupsCJKWords: false,
+            splitsSyllables: false
+        )
+
+        let line39 = result.lines[0]
+        let backingWords = line39.words.dropFirst(4)
+        XCTAssertEqual(backingWords.count, 4)
+        // Backing words must start well before the next line (101.85s) and keep positive durations.
+        XCTAssertLessThan(backingWords.first?.timestamp ?? 999, 101.3)
+        XCTAssertTrue(backingWords.allSatisfy { ($0.duration ?? 0) > 0.05 })
+    }
+
+    func testKeepingLockedAndAcceptedDoesNotPushOverlappingUnmatchedBackingPastLead() {
+        let baseLines = [
+            LyricLine(id: 0, timestamp: 10.0, duration: 4.0, text: "Main lead line", vocalRole: .lead),
+            LyricLine(id: 1, timestamp: 11.0, duration: 1.5, text: "(echo)", vocalRole: .backing),
+            LyricLine(id: 2, timestamp: 14.5, duration: 2.0, text: "Next lead line", vocalRole: .lead),
+        ]
+        let lockedNext = LyricLine(id: 2, timestamp: 14.5, duration: 2.0, text: "Next lead line", vocalRole: .lead)
+        let fresh = AudioAlignmentResult(
+            lines: baseLines,
+            matchedLineCount: 1,
+            matchedWordCount: 3,
+            medianOffset: 0.0,
+            matchedLineIDs: [2]
+        )
+
+        let merged = AudioSyncManager.keepingLockedAndAccepted(
+            fresh,
+            baseLines: baseLines,
+            anchoredLines: [2: lockedNext],
+            lockedThisPlay: [:],
+            acceptedSessionLines: [:]
+        )
+
+        XCTAssertEqual(merged.lines[1].timestamp, 11.0, accuracy: 0.01)
+    }
+
+    func testZeroLockRecordWithTenOrMoreAttemptsIsNotReliable() {
+        let lines = (0..<12).map { idx in
+            LyricLine(
+                id: idx,
+                timestamp: Double(idx * 3 + 2),
+                duration: 2.0,
+                text: "Line \(idx) lyrics",
+                words: [
+                    WordTimestamp(timestamp: Double(idx * 3 + 2), duration: 1.0, text: "Line "),
+                    WordTimestamp(timestamp: Double(idx * 3 + 3), duration: 1.0, text: "lyrics"),
+                ]
+            )
+        }
+        let record = AudioSyncedLyricsRecord(
+            trackId: "zero-lock-unlocked",
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: nil,
+            alignedLineCount: 12,
+            alignedLineIDs: Array(0..<12),
+            sourceLineCount: 12,
+            lines: lines,
+            heardWords: [],
+            lockedLineIDs: [],
+            attemptedLineIDs: Array(0..<12),
+            lockedAtPlayStart: 0,
+            newlyLockedLineIDs: [],
+            usedVocalIsolation: true
+        )
+        XCTAssertFalse(record.isReliable(expectedSourceLineCount: 12))
+        XCTAssertFalse(record.canResumePartial(expectedSourceLineCount: 12))
+    }
 }
