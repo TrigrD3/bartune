@@ -522,6 +522,44 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         XCTAssertTrue(backingWords.allSatisfy { ($0.duration ?? 0) > 0.05 })
     }
 
+    func testAudioAlignerPreservesBothLeadAndAlignedRepeatedEchoTimestamps() {
+        let lines = [
+            LyricLine(id: 39, timestamp: 99.79, text: "I'm better off alone (I'm better off alone)"),
+            LyricLine(id: 40, timestamp: 102.14, text: "Like a rolling stone"),
+        ]
+        // CTC output containing both lead words (~99.8s) and repeated echo words (~100.9s).
+        let recognized = [
+            RecognizedAudioWord(text: "I'm", startTime: 99.79, duration: 0.15, confidence: 0.3, sourceLineId: 39),
+            RecognizedAudioWord(text: "better", startTime: 99.96, duration: 0.30, confidence: 0.3, sourceLineId: 39),
+            RecognizedAudioWord(text: "off", startTime: 100.30, duration: 0.20, confidence: 0.3, sourceLineId: 39),
+            RecognizedAudioWord(text: "alone", startTime: 100.52, duration: 0.35, confidence: 0.3, sourceLineId: 39),
+            RecognizedAudioWord(text: "(I'm", startTime: 100.95, duration: 0.15, confidence: 0.2, sourceLineId: 39),
+            RecognizedAudioWord(text: "better", startTime: 101.12, duration: 0.30, confidence: 0.2, sourceLineId: 39),
+            RecognizedAudioWord(text: "off", startTime: 101.44, duration: 0.20, confidence: 0.2, sourceLineId: 39),
+            RecognizedAudioWord(text: "alone)", startTime: 101.66, duration: 0.35, confidence: 0.2, sourceLineId: 39),
+            RecognizedAudioWord(text: "Like", startTime: 102.14, duration: 0.25, confidence: 0.3, sourceLineId: 40),
+            RecognizedAudioWord(text: "a", startTime: 102.40, duration: 0.15, confidence: 0.3, sourceLineId: 40),
+            RecognizedAudioWord(text: "rolling", startTime: 102.56, duration: 0.30, confidence: 0.3, sourceLineId: 40),
+            RecognizedAudioWord(text: "stone", startTime: 102.88, duration: 0.35, confidence: 0.3, sourceLineId: 40),
+        ]
+
+        let result = LyricsAudioAligner.align(
+            lines: lines,
+            recognizedWords: recognized,
+            regroupsCJKWords: false,
+            splitsSyllables: false
+        )
+
+        let line39 = result.lines[0]
+        XCTAssertEqual(line39.timestamp, 99.79, accuracy: 0.01)
+        XCTAssertEqual(line39.words.count, 8)
+        // Lead words keep 99.79s..100.87s, echo words keep 100.95s..102.01s, and sungSpan stays lead-only.
+        XCTAssertEqual(line39.words[4].timestamp, 100.95, accuracy: 0.01)
+        let span = try? XCTUnwrap(AudioSyncManager.sungSpan(of: line39))
+        XCTAssertEqual(span?.lowerBound ?? 0, 99.79, accuracy: 0.001)
+        XCTAssertEqual(span?.upperBound ?? 0, 100.87, accuracy: 0.001)
+    }
+
     func testKeepingLockedAndAcceptedDoesNotPushOverlappingUnmatchedBackingPastLead() {
         let baseLines = [
             LyricLine(id: 0, timestamp: 10.0, duration: 4.0, text: "Main lead line", vocalRole: .lead),

@@ -2254,4 +2254,46 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(unchanged[0], source[0])
         XCTAssertEqual(unchanged[1], source[1])
     }
+
+    func testMatchLineTokensDropsWeakIsolatedLeadingWordBeforeCluster() {
+        let lines = [
+            LyricLine(id: 0, timestamp: 97.54, text: "I'll take the beach"),
+        ]
+        let heard = [
+            RecognizedAudioWord(text: "I'll", startTime: 95.905, duration: 0.287, confidence: 0.02, sourceLineId: 0),
+            RecognizedAudioWord(text: "take", startTime: 97.825, duration: 0.35, confidence: 0.35, sourceLineId: 0),
+            RecognizedAudioWord(text: "the", startTime: 98.185, duration: 0.16, confidence: 0.40, sourceLineId: 0),
+            RecognizedAudioWord(text: "beach", startTime: 98.545, duration: 0.35, confidence: 0.45, sourceLineId: 0),
+        ]
+
+        let result = LyricsAudioAligner.align(lines: lines, recognizedWords: heard, regroupsCJKWords: false)
+
+        XCTAssertEqual(result.matchedLineIDs, [0])
+        XCTAssertGreaterThan(result.lines[0].timestamp, 97.3)
+        XCTAssertLessThan(result.lines[0].timestamp, 97.8)
+        XCTAssertEqual(result.lines[0].words.dropFirst().first?.timestamp ?? 0, 97.825, accuracy: 0.001)
+    }
+
+    func testMatchLineTokensNeverMatchesLeadTokensOntoRepeatedInlineEchoWhenLeadFirstWordIsMissing() {
+        let lines = [
+            LyricLine(id: 0, timestamp: 99.79, text: "I'm better off alone (I'm better off alone)"),
+        ]
+        // Lead "I'm" wasn't recognized; lead "better off alone" sits at 99.59..101.13 s,
+        // while the repeated backing echo "(I'm better off alone)" sits at 101.23..102.21 s.
+        let heard = [
+            RecognizedAudioWord(text: "better", startTime: 99.59, duration: 0.54, confidence: 0.08, sourceLineId: 0),
+            RecognizedAudioWord(text: "off", startTime: 100.23, duration: 0.22, confidence: 0.03, sourceLineId: 0),
+            RecognizedAudioWord(text: "alone", startTime: 100.53, duration: 0.60, confidence: 0.14, sourceLineId: 0),
+            RecognizedAudioWord(text: "(I'm", startTime: 101.23, duration: 0.08, confidence: 0.005, sourceLineId: 0),
+            RecognizedAudioWord(text: "better", startTime: 101.31, duration: 0.40, confidence: 0.02, sourceLineId: 0),
+            RecognizedAudioWord(text: "off", startTime: 101.79, duration: 0.14, confidence: 0.01, sourceLineId: 0),
+            RecognizedAudioWord(text: "alone)", startTime: 101.93, duration: 0.28, confidence: 0.01, sourceLineId: 0),
+        ]
+
+        let result = LyricsAudioAligner.align(lines: lines, recognizedWords: heard, regroupsCJKWords: false)
+
+        XCTAssertEqual(result.matchedLineIDs, [0])
+        XCTAssertLessThan(result.lines[0].timestamp, 99.7)
+        XCTAssertEqual(result.lines[0].words[1].timestamp, 99.59, accuracy: 0.001)
+    }
 }
