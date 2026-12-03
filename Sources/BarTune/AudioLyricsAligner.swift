@@ -131,6 +131,10 @@ struct AudioAlignmentResult: Equatable, Sendable {
 }
 
 struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
+    /// Bump when an alignment accuracy improvement should transparently re-sync older cached
+    /// tracks on their next play (while still displaying the old cached alignment immediately).
+    static let currentAlgorithmVersion = 2
+
     let trackId: String
     let engine: AudioSyncEngine
     let syncedAt: Date
@@ -151,6 +155,8 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
     let newlyLockedLineIDs: [Int]?
     let chromaTemplates: [ChorusSelfSimilarity.CachedTemplate]?
     var usedVocalIsolation: Bool
+    /// Alignment algorithm version that produced this record (`1` for legacy records without this field).
+    let algorithmVersion: Int
 
     init(
         trackId: String,
@@ -167,7 +173,8 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         lockedAtPlayStart: Int? = nil,
         newlyLockedLineIDs: [Int]? = nil,
         chromaTemplates: [ChorusSelfSimilarity.CachedTemplate]? = nil,
-        usedVocalIsolation: Bool = false
+        usedVocalIsolation: Bool = false,
+        algorithmVersion: Int = AudioSyncedLyricsRecord.currentAlgorithmVersion
     ) {
         self.trackId = trackId
         self.engine = engine
@@ -184,6 +191,7 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         self.newlyLockedLineIDs = newlyLockedLineIDs
         self.chromaTemplates = chromaTemplates
         self.usedVocalIsolation = usedVocalIsolation
+        self.algorithmVersion = algorithmVersion
     }
 
     init(from decoder: Decoder) throws {
@@ -203,6 +211,7 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         newlyLockedLineIDs = try container.decodeIfPresent([Int].self, forKey: .newlyLockedLineIDs)
         chromaTemplates = try container.decodeIfPresent([ChorusSelfSimilarity.CachedTemplate].self, forKey: .chromaTemplates)
         usedVocalIsolation = try container.decodeIfPresent(Bool.self, forKey: .usedVocalIsolation) ?? false
+        algorithmVersion = try container.decodeIfPresent(Int.self, forKey: .algorithmVersion) ?? 1
     }
 
     /// Evaluates whether a cached alignment is trustworthy enough to skip live re-syncing.
@@ -312,7 +321,8 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
             chromaTemplates: chromaTemplates?.compactMap { template in
                 idMap[template.lineId].map { template.remapped(lineId: $0) }
             },
-            usedVocalIsolation: usedVocalIsolation
+            usedVocalIsolation: usedVocalIsolation,
+            algorithmVersion: algorithmVersion
         )
     }
 
