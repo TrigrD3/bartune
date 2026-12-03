@@ -116,10 +116,8 @@ final class SpotifyMonitorTests: XCTestCase {
     // MARK: - #116: Browser Music opt-out invalidates pending browser polls and blocks lookups
 
     @MainActor
-    func testDisablingBrowserMusicInvalidatesPendingPollClearsSnapshotAndSkipsLookup() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testDisablingBrowserMusicInvalidatesPendingPollClearsSnapshotAndSkipsLookup() async {
+        let ud = InMemoryUserDefaults()
 
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BarTuneMonitor116-\(UUID().uuidString)", isDirectory: true)
@@ -221,10 +219,8 @@ final class SpotifyMonitorTests: XCTestCase {
     }
 
     @MainActor
-    func testDisablingBrowserMusicClearsActiveBrowserSnapshotAndBlocksInFlightLookupPublish() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testDisablingBrowserMusicClearsActiveBrowserSnapshotAndBlocksInFlightLookupPublish() async {
+        let ud = InMemoryUserDefaults()
 
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BarTuneMonitor116Active-\(UUID().uuidString)", isDirectory: true)
@@ -411,10 +407,8 @@ final class SpotifyMonitorTests: XCTestCase {
     }
 
     @MainActor
-    func testAppDelegateBrowserHandoffUpdatesAudioCaptureTargetWithoutIdleGap() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testAppDelegateBrowserHandoffUpdatesAudioCaptureTargetWithoutIdleGap() async {
+        let ud = InMemoryUserDefaults()
 
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BarTuneHandoff118-\(UUID().uuidString)", isDirectory: true)
@@ -494,10 +488,8 @@ final class SpotifyMonitorTests: XCTestCase {
     }
 
     @MainActor
-    func testAppDelegateBrowserHandoffDuringInFlightLyricsFetchUsesLatestBundle() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testAppDelegateBrowserHandoffDuringInFlightLyricsFetchUsesLatestBundle() async {
+        let ud = InMemoryUserDefaults()
 
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BarTuneInFlight118-\(UUID().uuidString)", isDirectory: true)

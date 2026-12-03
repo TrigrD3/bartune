@@ -5,15 +5,13 @@ import XCTest
 final class EditorCustomTimingTests: XCTestCase {
     private let track = TrackInfo(id: "custom-test", title: "First", artist: "Artist", album: "", duration: 60, artworkURL: nil)
     private let store = CustomLyricsStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
-    private let suite = UUID().uuidString
 
     @MainActor
-    private func state(lines: [LyricLine] = []) throws -> LyricsState {
-        addTeardownBlock { [store, suite] in
+    private func state(lines: [LyricLine] = []) -> LyricsState {
+        addTeardownBlock { [store] in
             try? FileManager.default.removeItem(at: store.directory)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
         }
-        let state = try LyricsState(userDefaults: XCTUnwrap(UserDefaults(suiteName: suite)))
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
         state.audioSyncEngine = .off
         state.setTrack(track, lyrics: lines)
         return state
@@ -36,8 +34,8 @@ final class EditorCustomTimingTests: XCTestCase {
     }
 
     @MainActor
-    func testCustomRecordMissReadsOffMainAndCacheHitsApplySynchronously() async throws {
-        let state = try state(lines: [LyricLine(id: 0, timestamp: 2, text: "Fetched")])
+    func testCustomRecordMissReadsOffMainAndCacheHitsApplySynchronously() async {
+        let state = state(lines: [LyricLine(id: 0, timestamp: 2, text: "Fetched")])
         let read = expectation(description: "Read Custom timing")
         read.assertForOverFulfill = true
         var selections = 0
@@ -61,7 +59,7 @@ final class EditorCustomTimingTests: XCTestCase {
 
     @MainActor
     func testLyricsArrivalDuringCustomReadPreservesExplicitSourceSelection() async throws {
-        let state = try state()
+        let state = state()
         let releaseReads = DispatchGroup()
         releaseReads.enter()
         let model = editor(state, load: { _ in
@@ -87,7 +85,7 @@ final class EditorCustomTimingTests: XCTestCase {
 
     @MainActor
     func testLateCustomReadKeepsEditsAndChecksForOverwrite() async throws {
-        let state = try state()
+        let state = state()
         state.setLyricSourceChoice(.custom, for: track.id)
         let lines = [LyricLine(id: 0, timestamp: 3, text: "Saved lyrics")]
         try store.save(CustomLyricsRecord(trackId: track.id, title: track.title, artist: track.artist, savedAt: Date(), lines: lines))
@@ -105,7 +103,7 @@ final class EditorCustomTimingTests: XCTestCase {
 
     @MainActor
     func testLateCustomReadNeverPublishesPreviousTracksLyrics() async throws {
-        let state = try state()
+        let state = state()
         state.setLyricSourceChoice(.custom, for: track.id)
         try store.save(CustomLyricsRecord(
             trackId: track.id, title: track.title, artist: track.artist,
@@ -129,7 +127,7 @@ final class EditorCustomTimingTests: XCTestCase {
 
     @MainActor
     func testSupersededSameTrackCustomReadCannotApplyAnOldSourceSelection() async throws {
-        let state = try state()
+        let state = state()
         var applied: [TrackLyricSource] = []
         let model = editor(state, select: { _, source, _ in
             applied.append(source)
@@ -150,7 +148,7 @@ final class EditorCustomTimingTests: XCTestCase {
 
     @MainActor
     func testOverwriteConfirmationExpiresAfterAnEditOrSameTrackReload() async throws {
-        let state = try state(lines: [LyricLine(id: 0, timestamp: 2, text: "Original")])
+        let state = state(lines: [LyricLine(id: 0, timestamp: 2, text: "Original")])
         state.audioSyncEngine = .lyricsAlignment
         try store.save(CustomLyricsRecord(
             trackId: track.id, title: track.title, artist: track.artist,
@@ -183,7 +181,7 @@ final class EditorCustomTimingTests: XCTestCase {
     @MainActor
     func testAutoFinalLineEndStaysAutoThroughCachedSelectionAndDiskReopen() async throws {
         // The final row derives an Auto end from a later timestamp in an earlier row.
-        let state = try state(lines: [
+        let state = state(lines: [
             LyricLine(id: 0, timestamp: 10, text: "Later"),
             LyricLine(id: 1, timestamp: 4, text: "Earlier"),
         ])
@@ -221,7 +219,7 @@ final class EditorCustomTimingTests: XCTestCase {
 
     @MainActor
     func testLateCustomReadDefersDuringActiveStampingAndTrackSwitchDoesNotPolluteStatus() async throws {
-        let state = try state(lines: [LyricLine(id: 0, timestamp: 2, text: "Fetched")])
+        let state = state(lines: [LyricLine(id: 0, timestamp: 2, text: "Fetched")])
         let releaseRead = DispatchGroup()
         releaseRead.enter()
         let model = editor(state, load: { _ in
@@ -248,7 +246,7 @@ final class EditorCustomTimingTests: XCTestCase {
 
     @MainActor
     func testEditingDuringPendingSourceSwitchRestoresPickerAndKeepsEdits() async throws {
-        let state = try state(lines: [LyricLine(id: 0, timestamp: 2, text: "Default")])
+        let state = state(lines: [LyricLine(id: 0, timestamp: 2, text: "Default")])
         let releaseRead = DispatchGroup()
         releaseRead.enter()
         var selectCalls = 0
@@ -278,7 +276,7 @@ final class EditorCustomTimingTests: XCTestCase {
 
     @MainActor
     func testRetainedTrackSourceSwitchLoadsCacheOffMainActor() async throws {
-        let state = try state(lines: [LyricLine(id: 0, timestamp: 2, text: "Draft A")])
+        let state = state(lines: [LyricLine(id: 0, timestamp: 2, text: "Draft A")])
         let readOffMain = expectation(description: "Read retained track cache off main actor")
         var selectedPayloads: [[LyricLine]] = []
         let model = editor(state, loadRetained: { _, source in
@@ -312,7 +310,7 @@ final class EditorCustomTimingTests: XCTestCase {
 
     @MainActor
     func testCancellingRetainedSourceSwitchPreservesExistingRowsAndRestoresAppliedSource() async throws {
-        let state = try state(lines: [LyricLine(id: 0, timestamp: 2, text: "Custom A")])
+        let state = state(lines: [LyricLine(id: 0, timestamp: 2, text: "Custom A")])
         let releaseRead = DispatchGroup()
         releaseRead.enter()
         let model = editor(state, loadRetained: { _, _ in
@@ -357,7 +355,7 @@ final class EditorCustomTimingTests: XCTestCase {
         // Removing an already-absent file succeeds cleanly.
         try store.remove(trackId: "nonexistent-track-id")
 
-        let state = try state(lines: [LyricLine(id: 0, timestamp: 2, text: "Saved Custom")])
+        let state = state(lines: [LyricLine(id: 0, timestamp: 2, text: "Saved Custom")])
         let record = CustomLyricsRecord(
             trackId: track.id,
             title: track.title,

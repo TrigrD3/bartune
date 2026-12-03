@@ -39,14 +39,12 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
     }
 
     @MainActor
-    func testZeroLockCachedRecordRetriesWithVocalIsolationAndSettlesOnceIsolated() async throws {
+    func testZeroLockCachedRecordRetriesWithVocalIsolationAndSettlesOnceIsolated() async {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BarTuneParallelTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let suite = "BarTuneTests.Parallel.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
@@ -311,14 +309,12 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
     }
 
     @MainActor
-    func testNonMatchingCacheDoesNotCarryUsedVocalIsolationAndRetryKeepsLocks() async throws {
+    func testNonMatchingCacheDoesNotCarryUsedVocalIsolationAndRetryKeepsLocks() async {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BarTuneParallelTests2-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let suite = "BarTuneTests.Parallel2.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
@@ -388,9 +384,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             .appendingPathComponent("BarTuneParallelTests3-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let suite = "BarTuneTests.Parallel3.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         final class BlockingTranscriber: AudioChunkTranscribing, LineAttemptReporting, @unchecked Sendable {
             let onStarted: @Sendable () -> Void

@@ -99,9 +99,7 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
             .appendingPathComponent("BarTuneAlgoRefresh-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let suite = "BarTuneTests.AlgoRefresh.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
@@ -226,14 +224,12 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
     }
 
     @MainActor
-    func testOutdatedZeroLockRecordDoesNotTriggerVocalIsolationRetryFromOldAlgorithm() async throws {
+    func testOutdatedZeroLockRecordDoesNotTriggerVocalIsolationRetryFromOldAlgorithm() async {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BarTuneAlgoRefresh2-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let suite = "BarTuneTests.AlgoRefresh2.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
@@ -305,9 +301,7 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
             .appendingPathComponent("BarTuneAlgoRefresh3-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let suite = "BarTuneTests.AlgoRefresh3.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment

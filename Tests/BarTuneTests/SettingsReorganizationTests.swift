@@ -17,10 +17,8 @@ final class SettingsReorganizationTests: XCTestCase {
         }
     }
 
-    func testSelectedSettingsPanePersistsAndRestoresNonDefaultTab() throws {
-        let suiteName = "bartune.test.settings-tab.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testSelectedSettingsPanePersistsAndRestoresNonDefaultTab() {
+        let ud = InMemoryUserDefaults()
 
         XCTAssertEqual(SettingsTab.load(from: ud), .general)
 

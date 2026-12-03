@@ -5,14 +5,12 @@ import XCTest
 final class BackingVocalSweepTests: XCTestCase {
     private func makeIsolatedState(
         separateBackingVocalSweep: Bool = true
-    ) -> (state: LyricsState, defaults: UserDefaults, suiteName: String) {
-        let suite = "BarTuneTests.BackingVocal.\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: suite) ?? .standard
-        ud.removePersistentDomain(forName: suite)
+    ) -> LyricsState {
+        let ud = InMemoryUserDefaults()
         ud.set(separateBackingVocalSweep, forKey: "separateBackingVocalSweep")
         let state = LyricsState(userDefaults: ud)
         state.isEnabled = true
-        return (state, ud, suite)
+        return state
     }
 
     // MARK: - VocalRoleClassifier
@@ -127,8 +125,7 @@ final class BackingVocalSweepTests: XCTestCase {
     // MARK: - Dual-Slot Tracking & Playback Extrapolation
 
     func testDualSlotTrackingDoesNotEvictLeadAndClearsAtBackingEnd() {
-        let (state, ud, suite) = makeIsolatedState(separateBackingVocalSweep: true)
-        defer { ud.removePersistentDomain(forName: suite) }
+        let state = makeIsolatedState(separateBackingVocalSweep: true)
 
         let lines = [
             LyricLine(id: 0, timestamp: 10.0, duration: 5.0, text: "Lead line", vocalRole: .lead),
@@ -158,8 +155,7 @@ final class BackingVocalSweepTests: XCTestCase {
     }
 
     func testDisablingSeparateBackingVocalSweepRevertsToSingleTrack() {
-        let (state, ud, suite) = makeIsolatedState(separateBackingVocalSweep: true)
-        defer { ud.removePersistentDomain(forName: suite) }
+        let state = makeIsolatedState(separateBackingVocalSweep: true)
 
         let lines = [
             LyricLine(id: 0, timestamp: 10.0, duration: 5.0, text: "Lead line", vocalRole: .lead),
@@ -180,8 +176,7 @@ final class BackingVocalSweepTests: XCTestCase {
     }
 
     func testNextLineTransitionIntervalWakesOnBackingStartAndEndWithoutTwoSecondClamp() {
-        let (state, ud, suite) = makeIsolatedState(separateBackingVocalSweep: true)
-        defer { ud.removePersistentDomain(forName: suite) }
+        let state = makeIsolatedState(separateBackingVocalSweep: true)
 
         let lines = [
             LyricLine(id: 0, timestamp: 0.0, duration: 20.0, text: "Long lead line", vocalRole: .lead),
@@ -208,8 +203,7 @@ final class BackingVocalSweepTests: XCTestCase {
     }
 
     func testUpdatePlaybackUsesExtrapolatedPositionWithinDeadband() {
-        let (state, ud, suite) = makeIsolatedState(separateBackingVocalSweep: true)
-        defer { ud.removePersistentDomain(forName: suite) }
+        let state = makeIsolatedState(separateBackingVocalSweep: true)
 
         let lines = [
             LyricLine(id: 0, timestamp: 10.0, duration: 5.0, text: "First"),
@@ -275,8 +269,7 @@ final class BackingVocalSweepTests: XCTestCase {
     }
 
     func testOverdueNextLineTransitionIntervalReturnsMinimumDelay() {
-        let (state, ud, suite) = makeIsolatedState(separateBackingVocalSweep: false)
-        defer { ud.removePersistentDomain(forName: suite) }
+        let state = makeIsolatedState(separateBackingVocalSweep: false)
 
         let lines = [
             LyricLine(id: 0, timestamp: 10.0, duration: 2.0, text: "First"),
@@ -350,8 +343,7 @@ final class BackingVocalSweepTests: XCTestCase {
     }
 
     func testBackingSweepUsesUnadvancedTimeAndPreservesBackingAcrossRomanizationAndTranslation() {
-        let (state, ud, suite) = makeIsolatedState(separateBackingVocalSweep: true)
-        defer { ud.removePersistentDomain(forName: suite) }
+        let state = makeIsolatedState(separateBackingVocalSweep: true)
 
         state.romanizeKorean = true
         state.lineTransitionStyle = .subtle
@@ -410,8 +402,7 @@ final class BackingVocalSweepTests: XCTestCase {
     }
 
     func testProjectDisplayTracksSkipsStaleTranslationAndPreservesDirectBackingTranslation() {
-        let (state, ud, suite) = makeIsolatedState(separateBackingVocalSweep: true)
-        defer { ud.removePersistentDomain(forName: suite) }
+        let state = makeIsolatedState(separateBackingVocalSweep: true)
 
         let track = TrackInfo(id: "t-stale", title: "Song", artist: "Artist", album: "Album", duration: 60, artworkURL: nil)
         let lines = [

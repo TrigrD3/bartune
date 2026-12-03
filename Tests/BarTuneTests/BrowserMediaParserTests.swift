@@ -351,9 +351,7 @@ final class BrowserMediaParserTests: XCTestCase {
         let paused = PlaybackSnapshot(isRunning: true, isPlaying: false, track: fast.track, position: 20, playbackRate: 2)
         XCTAssertEqual(paused.position(after: 0.5), 20.0, accuracy: 0.001)
 
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
         let line = LyricLine(id: 0, timestamp: 20.0, duration: 4.0, text: "Line")
         state.setTrack(fast.track, lyrics: [line])

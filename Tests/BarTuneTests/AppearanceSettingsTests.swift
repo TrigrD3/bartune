@@ -13,10 +13,8 @@ final class AppearanceSettingsTests: XCTestCase {
     }
 
     @MainActor
-    func testLyricsStatePersistsExpandedAppearanceSettings() throws {
-        let suiteName = "bartune.test.appearance.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testLyricsStatePersistsExpandedAppearanceSettings() {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         XCTAssertEqual(state.lyricsColorPreset, .matchTheme)

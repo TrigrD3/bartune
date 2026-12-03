@@ -8,7 +8,6 @@ import XCTest
 
 final class AudioSyncManagerTests: XCTestCase {
     private var tempDir: URL!
-    private var suiteName: String!
     private var defaults: UserDefaults!
 
     override func setUpWithError() throws {
@@ -16,19 +15,14 @@ final class AudioSyncManagerTests: XCTestCase {
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("bartune-audio-sync-manager-tests-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        suiteName = "com.bartune.tests.audiosyncmanager.\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = InMemoryUserDefaults()
     }
 
     override func tearDown() {
-        if let suiteName {
-            defaults?.removePersistentDomain(forName: suiteName)
-        }
         if let tempDir {
             try? FileManager.default.removeItem(at: tempDir)
         }
         defaults = nil
-        suiteName = nil
         tempDir = nil
         super.tearDown()
     }
@@ -5231,9 +5225,7 @@ final class AudioSyncManagerTests: XCTestCase {
     func testReplayPassesPriorUnlockedLinesToAligner() async {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let suiteName = "test.prior-replay.\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: suiteName) ?? .standard
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
         let cache = AudioSyncedLyricsCache(directory: dir)
         let state = LyricsState(userDefaults: ud)
         state.audioSyncEngine = .lyricsAlignment
@@ -5298,9 +5290,7 @@ final class AudioSyncManagerTests: XCTestCase {
     func testRepeatAfterFullPassRollsOverIntoNextPassFromCache() async {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let suiteName = "test.repeat-rollover.\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: suiteName) ?? .standard
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
         let cache = AudioSyncedLyricsCache(directory: dir)
         let state = LyricsState(userDefaults: ud)
         state.audioSyncEngine = .lyricsAlignment

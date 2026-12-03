@@ -44,10 +44,8 @@ final class KaraokeCaretTests: XCTestCase {
         XCTAssertLessThanOrEqual(caretRightEdge, availableWidth + 0.001)
     }
 
-    func testTypingCaretSettingPersists() throws {
-        let suiteName = "bartune.test.caret.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testTypingCaretSettingPersists() {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         XCTAssertFalse(state.typingCaretEnabled)

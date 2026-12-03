@@ -5,10 +5,8 @@ import XCTest
 
 final class PerformanceOptimizationTests: XCTestCase {
     @MainActor
-    func testOverlayVisibilityStateIsIsolatedFromCursorJitterAndSubThresholdWrites() throws {
-        let suiteName = "com.arya.bartune.perf-tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    func testOverlayVisibilityStateIsIsolatedFromCursorJitterAndSubThresholdWrites() {
+        let defaults = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: defaults)
         var hoverEmissions = 0

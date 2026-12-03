@@ -82,10 +82,8 @@ final class OverlayAndMonitorPerfTests: XCTestCase {
     }
 
     @MainActor
-    func testNextLineTransitionIntervalIsUnclampedAboveTwoSeconds() throws {
-        let suite = "BarTuneTests.PerfTransition.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { ud.removePersistentDomain(forName: suite) }
+    func testNextLineTransitionIntervalIsUnclampedAboveTwoSeconds() {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         state.lineTransitionStartsEarly = false

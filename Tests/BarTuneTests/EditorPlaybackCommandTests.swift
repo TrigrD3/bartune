@@ -5,12 +5,10 @@ import XCTest
 final class EditorPlaybackCommandTests: XCTestCase {
     private let track = TrackInfo(id: "song", title: "Song", artist: "Artist", album: "", duration: 120, artworkURL: nil)
 
-    private func makeModel(playing: Bool, onSeek: @escaping (String, Double) -> Void) async throws -> (LyricsState, LyricTimingEditorModel) {
-        let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    private func makeModel(playing: Bool, onSeek: @escaping (String, Double) -> Void) async -> (LyricsState, LyricTimingEditorModel) {
+        let defaults = InMemoryUserDefaults()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock {
-            defaults.removePersistentDomain(forName: suite)
             if FileManager.default.fileExists(atPath: directory.path) {
                 try FileManager.default.removeItem(at: directory)
             }
@@ -34,9 +32,9 @@ final class EditorPlaybackCommandTests: XCTestCase {
         }
     }
 
-    func testActiveLineLoopBoundsPollingAndSeekCooldownAtFourTimesSpeed() async throws {
+    func testActiveLineLoopBoundsPollingAndSeekCooldownAtFourTimesSpeed() async {
         var seeks: [Double] = []
-        let (state, model) = try await makeModel(playing: true) { _, pos in seeks.append(pos) }
+        let (state, model) = await makeModel(playing: true) { _, pos in seeks.append(pos) }
         model.loopMode = .line
         defer { model.loopMode = .off }
         XCTAssertEqual(model.loopPollingInterval, 0.1)
@@ -73,7 +71,7 @@ final class EditorPlaybackCommandTests: XCTestCase {
     }
 
     func testStampSelectedLineEndGuardedOnRetainedTrackAndAllowedWhenPausedOnActiveTrack() async throws {
-        let (state, model) = try await makeModel(playing: false) { _, _ in }
+        let (state, model) = await makeModel(playing: false) { _, _ in }
         model.seek(to: 11.4)
         XCTAssertTrue(model.canStampSelectedLineEnd)
         model.stampSelectedLineEndNow()
@@ -96,9 +94,9 @@ final class EditorPlaybackCommandTests: XCTestCase {
         XCTAssertNil(model.session.lines.first?.endTimestamp)
     }
 
-    func testStaleScrubKeepsRetainedPlayheadAndSuppressesSeek() async throws {
+    func testStaleScrubKeepsRetainedPlayheadAndSuppressesSeek() async {
         var targets: [String] = []
-        let (state, model) = try await makeModel(playing: false) { id, _ in targets.append(id) }
+        let (state, model) = await makeModel(playing: false) { id, _ in targets.append(id) }
         model.seek(to: 11)
         XCTAssertEqual(targets, [track.id])
         model.updateLineText(at: 0, to: "Edited")
