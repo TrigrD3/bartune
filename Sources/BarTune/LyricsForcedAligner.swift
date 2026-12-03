@@ -316,6 +316,9 @@ enum ForcedAlignmentText {
         let tokenIndex: Int
         /// A backing vocal stripped from the lyric sits between this word and the previous one.
         var followsBackingVocal = false
+        /// True when this word belongs to a repeated inline backing echo kept in CTC to prevent
+        /// the lead words from latching onto the later echo.
+        var isBackingEcho = false
         var tokenIDs: [Int] { reading.compactMap { ForcedAlignmentText.vocabulary[$0] } }
     }
 
@@ -429,12 +432,131 @@ enum ForcedAlignmentText {
         return trackScript
     }
 
+    struct AlignmentDisplays {
+        let displays: [String]
+        let echoTokenIndices: Set<Int>
+    }
+
+    /// Same token boundaries as the original display, stripping unrelated inline backing vocals
+    /// while keeping parenthetical groups that repeat a contiguous phrase of the lead vocal.
+    static func alignmentDisplays(in displays: [String]) -> AlignmentDisplays {
+        guard displays.contains(where: { $0.contains("(") || $0.contains("（") }) else {
+            return AlignmentDisplays(displays: displays, echoTokenIndices: [])
+        }
+        let groups = parentheticalGroups(in: displays)
+        guard !groups.isEmpty else {
+            return AlignmentDisplays(displays: displays, echoTokenIndices: [])
+        }
+
+        let totalChars = displays.reduce(0) { $0 + $1.count }
+        var groupAtOffset = [Int?](repeating: nil, count: totalChars)
+        var tokenAtOffset = [Int](repeating: 0, count: totalChars)
+        var offset = 0
+        var groupIdx = 0
+        for (tokIdx, display) in displays.enumerated() {
+            for _ in display {
+                if groupIdx < groups.count, offset == groups[groupIdx].upperBound { groupIdx += 1 }
+                if groupIdx < groups.count, groups[groupIdx].contains(offset) {
+                    groupAtOffset[offset] = groupIdx
+                }
+                tokenAtOffset[offset] = tokIdx
+                offset += 1
+            }
+        }
+
+        var outsideChars = ""
+        var tokenHasOutsideSung = [Bool](repeating: false, count: displays.count)
+        offset = 0
+        for (tokIdx, display) in displays.enumerated() {
+            for ch in display {
+                if groupAtOffset[offset] == nil {
+                    outsideChars.append(ch)
+                    if canBeSung(ch) { tokenHasOutsideSung[tokIdx] = true }
+                }
+                offset += 1
+            }
+        }
+        let hasLead = outsideChars.contains(where: canBeSung)
+        guard hasLead else {
+            return AlignmentDisplays(displays: displays, echoTokenIndices: [])
+        }
+
+        let outsideWords = LyricsAudioAligner.tokenizeLine(outsideChars).map(\.normalized).filter { !$0.isEmpty }
+        var groupInnerTexts = [String](repeating: "", count: groups.count)
+        var groupSharesTokenWithOutside = [Bool](repeating: false, count: groups.count)
+        offset = 0
+        for display in displays {
+            for ch in display {
+                if let gIdx = groupAtOffset[offset] {
+                    if ch != "(" && ch != ")" && ch != "（" && ch != "）" {
+                        groupInnerTexts[gIdx].append(ch)
+                    }
+                    if canBeSung(ch), tokenHasOutsideSung[tokenAtOffset[offset]] {
+                        groupSharesTokenWithOutside[gIdx] = true
+                    }
+                }
+                offset += 1
+            }
+        }
+
+        var keptEchoGroups = Set<Int>()
+        for gIdx in groups.indices where !groupSharesTokenWithOutside[gIdx] {
+            let inner = groupInnerTexts[gIdx].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !inner.isEmpty, !isStructuralTag("(\(inner))") else { continue }
+            let innerWords = LyricsAudioAligner.tokenizeLine(inner).map(\.normalized).filter { !$0.isEmpty }
+            if isRepeatedLeadEcho(inner: innerWords, outside: outsideWords) {
+                keptEchoGroups.insert(gIdx)
+            }
+        }
+
+        guard !keptEchoGroups.isEmpty else {
+            let lead = leadDisplays(in: displays)
+            return AlignmentDisplays(displays: lead, echoTokenIndices: [])
+        }
+
+        offset = 0
+        var echoTokens = Set<Int>()
+        let filtered = displays.enumerated().map { tokIdx, display in
+            String(display.filter { ch in
+                defer { offset += 1 }
+                guard let gIdx = groupAtOffset[offset] else { return true }
+                guard keptEchoGroups.contains(gIdx) else { return false }
+                if canBeSung(ch) { echoTokens.insert(tokIdx) }
+                return true
+            })
+        }
+        return AlignmentDisplays(displays: filtered, echoTokenIndices: echoTokens)
+    }
+
+    /// True when `inner` consists entirely of contiguous phrase(s) from `outside` (e.g. a full or partial echo).
+    private static func isRepeatedLeadEcho(inner: [String], outside: [String]) -> Bool {
+        guard !inner.isEmpty, !outside.isEmpty else { return false }
+        let minSlice = outside.count == 1 ? 1 : 2
+        guard inner.count >= minSlice else { return false }
+
+        var reachable = [Bool](repeating: false, count: inner.count + 1)
+        reachable[0] = true
+        for start in 0..<inner.count where reachable[start] {
+            let maxLen = min(outside.count, inner.count - start)
+            guard maxLen >= minSlice else { continue }
+            for len in minSlice...maxLen {
+                let candidate = inner[start..<(start + len)]
+                for outStart in 0...(outside.count - len) where outside[outStart..<(outStart + len)].elementsEqual(candidate) {
+                    reachable[start + len] = true
+                    break
+                }
+            }
+        }
+        return reachable[inner.count]
+    }
+
     /// Lyric tokens of one line (as `LyricsAudioAligner.tokenizeLine` splits it) with their readings.
     /// Tokens with no model reading, such as decorative punctuation, are left out.
     static func words(for text: String, script: Script) -> [Word] {
         guard !isStructuralTag(text) else { return [] }
         let tokens = LyricsAudioAligner.tokenizeLine(text)
-        let lead = leadDisplays(in: tokens.map(\.display)).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let alignment = alignmentDisplays(in: tokens.map(\.display))
+        let lead = alignment.displays.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let leadIndices = lead.indices.filter { !lead[$0].isEmpty }
         let spoken = leadIndices.map { lead[$0] }
         let lineScript = resolveLineScript(for: spoken.joined(separator: " "), trackScript: script)
@@ -460,7 +582,13 @@ enum ForcedAlignmentText {
                 ((previous + 1)..<index).contains { lead[$0].isEmpty && !tokens[$0].display.allSatisfy(\.isWhitespace) }
             } ?? false
             previousIndex = index
-            return Word(display: display, reading: letters, tokenIndex: index, followsBackingVocal: stripped)
+            return Word(
+                display: display,
+                reading: letters,
+                tokenIndex: index,
+                followsBackingVocal: stripped,
+                isBackingEcho: alignment.echoTokenIndices.contains(index)
+            )
         }
     }
 
@@ -812,6 +940,13 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         var confidentOffsets: [Int: Double] = [:]
         var nearlyConfident: Set<Int> = []
         var confidenceSum = 0.0
+        var lineConfidences: [Int: Double] = [:]
+        var leadEnds: [Int: Double] = [:]
+    }
+
+    private struct AlignedWord {
+        let word: RecognizedAudioWord
+        let internalBlankGap: Double
     }
 
     private let model: CTCAcousticModel
@@ -851,6 +986,8 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     static let maxBracketWindow = 24.0
     static let maxWordSpan = 3.5
     static let maxIntroStart = 10.0
+    private static let maxWeakBlankGap = 0.6
+    private static let maxUnconfidentBlankGap = 0.75
 
     static func maxLineSpan(wordCount: Int) -> Double {
         max(6, Double(wordCount) * 1.7)
@@ -1405,7 +1542,12 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
 
     /// Aligns `batch` together and evaluates the words of its first `keep` lines.
     private func align(
-        _ batch: [Int], keeping keep: Int, coarseShift: Double? = nil, usesWordPriors: Bool = true, frameBounds: ClosedRange<Int>? = nil
+        _ batch: [Int],
+        keeping keep: Int,
+        coarseShift: Double? = nil,
+        usesWordPriors: Bool = true,
+        frameBounds: ClosedRange<Int>? = nil,
+        suppressEchoForLines: Set<Int> = []
     ) -> Alignment? {
         let halfWindow = coarseShift == nil ? effectiveHalfWindow(using: lineOffsets) : lineWindow
         let windows = batch.map { searchWindow(for: $0, coarseShift: coarseShift, halfWindowOverride: halfWindow) }
@@ -1422,6 +1564,7 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         var restrictedByWordPriors = false
         for (index, window) in zip(batch, windows) {
             let line = lines[index]
+            let skipEcho = suppressEchoForLines.contains(index)
             let low = max(lowFrame, runFrame(atTrackTime: window.start))
             let high = min(highFrame, runFrame(atTrackTime: window.end))
             guard high >= low else { return nil }
@@ -1433,8 +1576,13 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                     ?? priorFrameRanges(line.wordIntervals, offset: window.wordOffset, in: window, frames: low...high, from: lowFrame))
                 : nil
             pinningRanges.append(runFrame(atTrackTime: window.rawStart)...min(committedFrames - 1, runFrame(atTrackTime: window.rawEnd)))
+            var previousWasEcho = false
             for (wordIndex, word) in line.words.enumerated() {
-                if word.followsBackingVocal { wildcardBoundaries.insert(tokens.count) }
+                if skipEcho && word.isBackingEcho { continue }
+                if word.followsBackingVocal || (word.isBackingEcho && !previousWasEcho) {
+                    wildcardBoundaries.insert(tokens.count)
+                }
+                previousWasEcho = word.isBackingEcho
                 let range = wordRanges?[wordIndex] ?? lineRange
                 if range != lineRange { restrictedByWordPriors = true }
                 for token in word.tokenIDs {
@@ -1445,6 +1593,9 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             }
             wildcardBoundaries.insert(tokens.count)
         }
+        let echoLines = Set(batch.filter {
+            !suppressEchoForLines.contains($0) && lines[$0].words.contains(where: \.isBackingEcho)
+        })
         let vocab = model.vocabSize
         let localLow = lowFrame - prunedFrames
         let localHigh = highFrame - prunedFrames
@@ -1459,10 +1610,25 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             allowedFrames: allowed,
             wildcardPositions: wildcardBoundaries
         )
-        else { return restrictedByWordPriors ? align(batch, keeping: keep, coarseShift: coarseShift, usesWordPriors: false) : nil }
+        else {
+            if restrictedByWordPriors {
+                return align(
+                    batch, keeping: keep, coarseShift: coarseShift, usesWordPriors: false,
+                    frameBounds: frameBounds, suppressEchoForLines: suppressEchoForLines
+                )
+            }
+            if !echoLines.isEmpty {
+                return align(
+                    batch, keeping: keep, coarseShift: coarseShift, usesWordPriors: usesWordPriors,
+                    frameBounds: frameBounds, suppressEchoForLines: suppressEchoForLines.union(echoLines)
+                )
+            }
+            return nil
+        }
 
         let kept = Set(batch.prefix(keep))
-        var words: [RecognizedAudioWord] = []
+        let frameSeconds = secondsPerFrame * runRate
+        var words: [AlignedWord] = []
         var cursor = 0
         while cursor < spans.count, kept.contains(owners[cursor].line) {
             let owner = owners[cursor]
@@ -1473,31 +1639,88 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             let wordSpans = spans[cursor...end]
             let frameCount = wordSpans.reduce(0) { $0 + $1.lastFrame - $1.firstFrame + 1 }
             let logProbability = wordSpans.reduce(Float(0)) { $0 + $1.logProbability }
+            let maxInternalGap = (cursor..<end).reduce(0.0) { best, idx in
+                let gapFrames = spans[idx + 1].firstFrame - spans[idx].lastFrame - 1
+                return gapFrames > 0 ? max(best, Double(gapFrames) * frameSeconds) : best
+            }
             let start = trackTime(ofRunFrame: lowFrame + spans[cursor].firstFrame)
             let finish = trackTime(ofRunFrame: lowFrame + spans[end].lastFrame + 1)
-            words.append(RecognizedAudioWord(
+            let word = RecognizedAudioWord(
                 text: lines[owner.line].words[owner.word].display,
                 startTime: start,
                 duration: finish - start,
                 confidence: Double(exp(logProbability / Float(max(1, frameCount)))),
                 syllables: syllables(lines[owner.line].syllables[owner.word], spans: spans[cursor...end], from: lowFrame),
                 sourceLineId: lines[owner.line].id
-            ))
+            )
+            words.append(AlignedWord(word: word, internalBlankGap: maxInternalGap))
             cursor = end + 1
         }
         let keptLines = batch.prefix(keep)
-        let alignment = dropUnreliableLines(words, lines: keptLines, pinningRanges: pinningRanges, isCoarseProbe: coarseShift != nil)
-        guard restrictedByWordPriors else { return alignment }
-        if alignment.words.isEmpty {
-            // A provider's times can spell the lyrics correctly yet miss the actual vocal entirely.
-            return align(batch, keeping: keep, coarseShift: coarseShift, usesWordPriors: false) ?? alignment
+        let trailingContext = batch.dropFirst(keep)
+        var alignment = dropUnreliableLines(
+            words,
+            lines: keptLines,
+            pinningRanges: pinningRanges,
+            isCoarseProbe: coarseShift != nil,
+            suppressEchoForLines: suppressEchoForLines
+        )
+        if restrictedByWordPriors {
+            if alignment.words.isEmpty {
+                // A provider's times can spell the lyrics correctly yet miss the actual vocal entirely.
+                return align(
+                    batch, keeping: keep, coarseShift: coarseShift, usesWordPriors: false,
+                    frameBounds: frameBounds, suppressEchoForLines: suppressEchoForLines
+                ) ?? alignment
+            }
+            alignment = retryRejectedLines(
+                in: alignment,
+                keeping: keptLines,
+                coarseShift: coarseShift,
+                usesWordPriors: false,
+                suppressEchoForLines: suppressEchoForLines
+            )
         }
-        return retryRejectedLines(in: alignment, keeping: keptLines, coarseShift: coarseShift)
+        if !echoLines.isEmpty {
+            let acceptedIDs = Set(alignment.words.compactMap(\.sourceLineId))
+            let hasRejectedEcho = keptLines.contains { echoLines.contains($0) && !acceptedIDs.contains(lines[$0].id) }
+            if hasRejectedEcho {
+                // When an inline echo wasn't sung separately, retrying lead-only lets the lead lock cleanly.
+                alignment = retryRejectedLines(
+                    in: alignment,
+                    keeping: keptLines,
+                    coarseShift: coarseShift,
+                    usesWordPriors: usesWordPriors,
+                    suppressEchoForLines: suppressEchoForLines.union(echoLines),
+                    onlyIfRunMatches: { $0.contains { echoLines.contains($0) } }
+                )
+            }
+            alignment = uncrowdEchoSuffixes(
+                in: alignment,
+                keeping: keptLines,
+                trailingContext: trailingContext,
+                echoLines: echoLines,
+                highFrame: highFrame,
+                options: RetryOptions(
+                    coarseShift: coarseShift,
+                    usesWordPriors: usesWordPriors,
+                    suppressEchoForLines: suppressEchoForLines
+                )
+            )
+        }
+        return alignment
     }
 
-    private func retryRejectedLines(in alignment: Alignment, keeping kept: ArraySlice<Int>, coarseShift: Double?) -> Alignment {
+    private func retryRejectedLines(
+        in alignment: Alignment,
+        keeping kept: ArraySlice<Int>,
+        coarseShift: Double?,
+        usesWordPriors: Bool = false,
+        suppressEchoForLines: Set<Int> = [],
+        onlyIfRunMatches: (ArraySlice<Int>) -> Bool = { _ in true }
+    ) -> Alignment {
         let accepted = Dictionary(grouping: alignment.words, by: \.sourceLineId)
-        let rejectedRuns = kept.split { accepted[lines[$0].id] != nil }
+        let rejectedRuns = kept.split { accepted[lines[$0].id] != nil }.filter(onlyIfRunMatches)
         guard !rejectedRuns.isEmpty else { return alignment }
 
         var combined = alignment
@@ -1505,22 +1728,149 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         for run in rejectedRuns {
             var low = alignedUntilFrame
             var high = committedFrames - 1
-            if run.startIndex > kept.startIndex, let previous = accepted[lines[kept[run.startIndex - 1]].id]?.last {
-                low = runFrame(atTrackTime: previous.startTime + previous.duration)
+            if run.startIndex > kept.startIndex {
+                let prevLine = kept[run.startIndex - 1]
+                if let leadEnd = alignment.leadEnds[prevLine] {
+                    low = runFrame(atTrackTime: leadEnd)
+                } else if let previous = accepted[lines[prevLine].id]?.last {
+                    low = runFrame(atTrackTime: previous.startTime + previous.duration)
+                }
             }
             if run.endIndex < kept.endIndex, let next = accepted[lines[kept[run.endIndex]].id]?.first {
                 high = runFrame(atTrackTime: next.startTime) - 1
             }
             guard low < high,
-                  let retry = align(Array(run), keeping: run.count, coarseShift: coarseShift, usesWordPriors: false, frameBounds: low...high)
+                  let retry = align(
+                      Array(run),
+                      keeping: run.count,
+                      coarseShift: coarseShift,
+                      usesWordPriors: usesWordPriors,
+                      frameBounds: low...high,
+                      suppressEchoForLines: suppressEchoForLines
+                  )
             else { continue }
             combined.words.append(contentsOf: retry.words)
             combined.confidentOffsets.merge(retry.confidentOffsets) { accepted, _ in accepted }
             combined.nearlyConfident.formUnion(retry.nearlyConfident)
             combined.confidenceSum += retry.confidenceSum
+            combined.lineConfidences.merge(retry.lineConfidences) { accepted, _ in accepted }
+            combined.leadEnds.merge(retry.leadEnds) { accepted, _ in accepted }
         }
         combined.words.sort { $0.startTime < $1.startTime }
         return combined
+    }
+
+    private struct RetryOptions {
+        let coarseShift: Double?
+        let usesWordPriors: Bool
+        let suppressEchoForLines: Set<Int>
+    }
+
+    private static let minUncrowdConfidence = 0.03
+
+    /// Re-aligns lines pushed past a preceding line's overlapping backing echo from that line's lead end.
+    private func uncrowdEchoSuffixes(
+        in alignment: Alignment,
+        keeping kept: ArraySlice<Int>,
+        trailingContext: ArraySlice<Int> = [],
+        echoLines: Set<Int>,
+        highFrame: Int,
+        options: RetryOptions
+    ) -> Alignment {
+        guard kept.count > 1 else { return alignment }
+        var current = alignment
+        var wordsByID = Dictionary(grouping: current.words, by: \.sourceLineId)
+        for pos in kept.indices where pos + 1 < kept.endIndex {
+            let line = kept[pos]
+            let lineWords = wordsByID[lines[line].id] ?? []
+            guard echoLines.contains(line),
+                  let leadEnd = current.leadEnds[line],
+                  let lastEcho = lineWords.last,
+                  lastEcho.startTime + lastEcho.duration > leadEnd + 0.1
+            else { continue }
+
+            let echoStart = lineWords.first { $0.startTime + $0.duration > leadEnd + 0.1 }?.startTime
+            let echoEnd = lastEcho.startTime + lastEcho.duration
+            let nextLine = kept[pos + 1]
+            let existingNext = wordsByID[lines[nextLine].id] ?? []
+            var localOffsets = lineOffsets.merging(current.confidentOffsets) { _, new in new }
+            for idx in current.nearlyConfident where localOffsets[idx] == nil {
+                if let first = wordsByID[lines[idx].id]?.first {
+                    localOffsets[idx] = first.startTime - lines[idx].start
+                }
+            }
+            let expectedOnset = lines[nextLine].start + offsetEstimate(around: nextLine, using: localOffsets).offset
+            let isDelayedPastExpected = !existingNext.isEmpty && existingNext[0].startTime > expectedOnset + 0.4
+            let crowdedMissing = existingNext.isEmpty
+            let crowdedLate = !existingNext.isEmpty
+                && current.confidentOffsets[nextLine] == nil
+                && existingNext[0].startTime >= echoEnd - 0.15
+                && (isDelayedPastExpected
+                    || (echoEnd - leadEnd >= 0.4 && existingNext[0].startTime <= echoEnd + 0.15))
+            guard crowdedMissing || crowdedLate else { continue }
+
+            let retryLow = runFrame(atTrackTime: leadEnd)
+            let suffix = Array(kept[(pos + 1)...])
+            guard retryLow < highFrame,
+                  let retried = align(
+                      suffix + trailingContext,
+                      keeping: suffix.count,
+                      coarseShift: options.coarseShift,
+                      usesWordPriors: options.usesWordPriors,
+                      frameBounds: retryLow...highFrame,
+                      suppressEchoForLines: options.suppressEchoForLines
+                  )
+            else { continue }
+
+            let suffixSet = Set(suffix)
+            let existingSuffixConfident = current.confidentOffsets.keys.filter(suffixSet.contains).count
+            guard retried.confidentOffsets.count >= existingSuffixConfident else { continue }
+            let retriedNext = retried.words.filter { $0.sourceLineId == lines[nextLine].id }
+            guard let retriedFirst = retriedNext.first else { continue }
+            let retriedMean = retried.lineConfidences[nextLine] ?? 0
+            guard retried.confidentOffsets[nextLine] != nil
+                || (retriedFirst.startTime >= expectedOnset - maxOffsetDeviation
+                    && (retriedMean >= Self.onsetLockConfidence
+                        || retriedFirst.startTime >= expectedOnset - 0.5))
+            else { continue }
+
+            let shouldAdopt: Bool
+            if let existingFirst = existingNext.first {
+                let existingMean = current.lineConfidences[nextLine] ?? 0
+                let retriedEnd = retriedNext.last.map { $0.startTime + $0.duration } ?? retriedFirst.startTime
+                let overlapsKeptEchoWithoutLock = retried.confidentOffsets[nextLine] == nil
+                    && existingFirst.startTime <= echoEnd + 0.15
+                    && echoStart.map { retriedFirst.startTime < echoEnd && retriedEnd > $0 } == true
+                let closerWithoutLock = isDelayedPastExpected
+                    || (retriedMean >= Self.onsetLockConfidence
+                        && abs(retriedFirst.startTime - expectedOnset) <= abs(existingFirst.startTime - expectedOnset))
+                shouldAdopt = retried.confidentOffsets[nextLine] != nil
+                    || (!overlapsKeptEchoWithoutLock
+                        && closerWithoutLock
+                        && retriedFirst.startTime < existingFirst.startTime - 0.35
+                        && retriedMean >= max(Self.minUncrowdConfidence, existingMean)
+                        && (existingMean < Self.onsetLockConfidence || retriedMean >= Self.onsetLockConfidence))
+            } else {
+                shouldAdopt = true
+            }
+            guard shouldAdopt else { continue }
+
+            let prefixLines = Set(kept[...pos])
+            let prefixIDs = Set(prefixLines.map { lines[$0].id })
+            var updated = Alignment()
+            updated.words = current.words.filter { $0.sourceLineId.map(prefixIDs.contains) ?? false } + retried.words
+            updated.confidentOffsets = current.confidentOffsets.filter { prefixLines.contains($0.key) }
+                .merging(retried.confidentOffsets) { prefix, _ in prefix }
+            updated.nearlyConfident = current.nearlyConfident.filter(prefixLines.contains).union(retried.nearlyConfident)
+            updated.lineConfidences = current.lineConfidences.filter { prefixLines.contains($0.key) }
+                .merging(retried.lineConfidences) { prefix, _ in prefix }
+            updated.leadEnds = current.leadEnds.filter { prefixLines.contains($0.key) }
+                .merging(retried.leadEnds) { prefix, _ in prefix }
+            updated.confidenceSum = updated.lineConfidences.values.reduce(0, +)
+            current = updated
+            wordsByID = Dictionary(grouping: current.words, by: \.sourceLineId)
+        }
+        return current
     }
 
     private func priorFrameRanges(
@@ -1606,7 +1956,9 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         lineOffsets.merge(alignment.confidentOffsets) { _, offset in offset }
         nearlyConfident.formUnion(alignment.nearlyConfident)
         recordLockedWordIntervals(from: alignment)
-        if let last = alignment.words.last {
+        if let maxLeadEnd = alignment.leadEnds.values.max() {
+            alignedUntilFrame = runFrame(atTrackTime: maxLeadEnd)
+        } else if let last = alignment.words.last {
             alignedUntilFrame = runFrame(atTrackTime: last.startTime + last.duration)
         }
         return alignment.words
@@ -1626,6 +1978,8 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         accepted.words = alignment.words.filter { $0.sourceLineId.map(prefixIDs.contains) ?? false }
         accepted.confidentOffsets = alignment.confidentOffsets.filter { $0.key < kept[firstRejected] }
         accepted.nearlyConfident = alignment.nearlyConfident.filter { $0 < kept[firstRejected] }
+        accepted.lineConfidences = alignment.lineConfidences.filter { $0.key < kept[firstRejected] }
+        accepted.leadEnds = alignment.leadEnds.filter { $0.key < kept[firstRejected] }
         return commit(accepted)
     }
 
@@ -1660,12 +2014,12 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         return min(lineWindow, max(1.0, 3.0 * mad))
     }
 
-    static func localOffsetEstimate(
+    private static func localNeighbors(
         around index: Int,
         in indices: Range<Int>,
         using offsets: [Int: Double]
-    ) -> (offset: Double, priorCount: Int, neighborCount: Int) {
-        guard !offsets.isEmpty, indices.contains(index) else { return (0, 0, 0) }
+    ) -> (priorCount: Int, combined: [Double]) {
+        guard !offsets.isEmpty, indices.contains(index) else { return (0, []) }
         let before = Array(indices[..<index].reversed().lazy.compactMap { offsets[$0] }.prefix(3))
         let after = Array(indices[(index + 1)...].lazy.compactMap { offsets[$0] }.prefix(3))
         let combined: [Double] = if !before.isEmpty, !after.isEmpty {
@@ -1675,7 +2029,28 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         } else {
             after
         }
-        return (median(combined) ?? median(Array(offsets.values)) ?? 0, before.count, combined.count)
+        return (before.count, combined)
+    }
+
+    static func localOffsetEstimate(
+        around index: Int,
+        in indices: Range<Int>,
+        using offsets: [Int: Double]
+    ) -> (offset: Double, priorCount: Int, neighborCount: Int) {
+        let (priorCount, combined) = localNeighbors(around: index, in: indices, using: offsets)
+        return (median(combined) ?? median(Array(offsets.values)) ?? 0, priorCount, combined.count)
+    }
+
+    private static func coherentNeighborOffset(
+        around index: Int,
+        in indices: Range<Int>,
+        using offsets: [Int: Double],
+        deviation: Double
+    ) -> Double? {
+        let (_, combined) = localNeighbors(around: index, in: indices, using: offsets)
+        guard combined.count >= 2, let center = median(combined) else { return nil }
+        let agreeing = combined.filter { abs($0 - center) <= deviation * 0.5 }
+        return agreeing.count >= 2 ? center : nil
     }
 
     private func offsetEstimate(around index: Int, using offsets: [Int: Double]) -> (offset: Double, priorCount: Int) {
@@ -1731,54 +2106,177 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     }
 
     private func dropUnreliableLines(
-        _ words: [RecognizedAudioWord],
+        _ words: [AlignedWord],
         lines kept: ArraySlice<Int>,
         pinningRanges: [ClosedRange<Int>],
-        isCoarseProbe: Bool
+        isCoarseProbe: Bool,
+        suppressEchoForLines: Set<Int> = []
     ) -> Alignment {
-        var accepted = Alignment()
+        struct Candidate {
+            let line: Int
+            let leadEnd: Double
+            let emittedWords: [RecognizedAudioWord]
+            let trimmedPrefix: Bool
+            let meanConfidence: Double
+            let offset: Double
+            let supportsLock: Bool
+            let isConfident: Bool
+        }
+
+        var candidates: [Candidate] = []
         var offsets = lineOffsets
         var cursor = 0
         for (line, range) in zip(kept, pinningRanges) {
-            let next = cursor + lines[line].words.count
-            let lineWords = words[cursor..<next]
+            let preparedWords = suppressEchoForLines.contains(line)
+                ? lines[line].words.filter { !$0.isBackingEcho }
+                : lines[line].words
+            let next = cursor + preparedWords.count
+            let lineItems = Array(words[cursor..<next])
             cursor = next
-            guard let first = lineWords.first, let last = lineWords.last else { continue }
+            var leadItems: [AlignedWord] = []
+            var echoWords: [RecognizedAudioWord] = []
+            leadItems.reserveCapacity(lineItems.count)
+            for (item, meta) in zip(lineItems, preparedWords) {
+                if meta.isBackingEcho {
+                    echoWords.append(item.word)
+                } else {
+                    leadItems.append(item)
+                }
+            }
+            let evaluatedItems = leadItems.isEmpty ? lineItems : leadItems
+            if let firstItem = evaluatedItems.first,
+               firstItem.word.confidence < Self.lockConfidence,
+               firstItem.internalBlankGap > Self.maxWeakBlankGap
+                   || (firstItem.word.confidence < 0.02
+                       && firstItem.word.duration > Self.maxUnconfidentBlankGap
+                       && firstItem.internalBlankGap >= 0.45) {
+                continue
+            }
+            let interiorItems = evaluatedItems.count >= 2 ? Array(evaluatedItems.dropFirst().dropLast()) : []
+            guard !interiorItems.contains(where: {
+                $0.word.confidence < Self.lockConfidence && $0.internalBlankGap > Self.maxUnconfidentBlankGap
+            }) else { continue }
+            if evaluatedItems.count >= 2,
+               let lastItem = evaluatedItems.last,
+               lastItem.word.confidence < Self.lockConfidence,
+               lastItem.internalBlankGap > maxOffsetDeviation {
+                continue
+            }
+
+            let evaluatedWords = evaluatedItems.map(\.word)
+            guard !evaluatedWords.contains(where: { $0.duration > Self.maxWordSpan }),
+                  !zip(evaluatedWords, evaluatedWords.dropFirst()).contains(where: { $1.startTime - $0.endTime > Self.maxWordSpan })
+            else { continue }
+
+            let (trimmedWords, trimmedPrefix) = Self.trimWeakLeadingGap(in: evaluatedWords) ?? ([], false)
+            guard let first = trimmedWords.first, let last = trimmedWords.last else { continue }
             let end = last.startTime + last.duration
-            let meanConfidence = lineWords.reduce(0) { $0 + $1.confidence } / Double(lineWords.count)
+            let meanConfidence = trimmedWords.reduce(0) { $0 + $1.confidence } / Double(trimmedWords.count)
             // A CTC path can bridge silence without losing token confidence.
             guard meanConfidence >= 0.01,
-                  end - first.startTime <= Self.maxLineSpan(wordCount: lineWords.count),
-                  !lineWords.contains(where: { $0.duration > Self.maxWordSpan }),
-                  !zip(lineWords, lineWords.dropFirst()).contains(where: { $1.startTime - $0.endTime > Self.maxWordSpan })
+                  end - first.startTime <= Self.maxLineSpan(wordCount: trimmedWords.count)
             else { continue }
-            let squished = lineWords.count >= 4 && end - first.startTime < Double(lineWords.count) * 0.16
+            let squished = trimmedWords.count >= 4 && end - first.startTime + 1e-9 < Double(trimmedWords.count) * 0.16
             if squished, meanConfidence < Self.lockConfidence { continue }
             let pinned = runFrame(atTrackTime: first.startTime) <= range.lowerBound + 1
                 || runFrame(atTrackTime: end) >= range.upperBound
             if pinned, meanConfidence < Self.onsetLockConfidence { continue }
             // A few high-confidence words can lift the mean of a coarse match made mostly of guesses.
-            if isCoarseProbe, lineWords.count > 1,
-               lineWords.lazy.filter({ $0.confidence >= 0.10 }).count <= lineWords.count / 2 { continue }
+            if isCoarseProbe, trimmedWords.count > 1,
+               trimmedWords.lazy.filter({ $0.confidence >= 0.10 }).count <= trimmedWords.count / 2 { continue }
 
             let offset = first.startTime - lines[line].start
-            let supportsLock = meanConfidence >= Self.onsetLockConfidence
-                && Self.hasAcousticSupport(in: lineWords.map(\.confidence))
-            if supportsLock, meanConfidence >= Self.lockConfidence {
-                accepted.confidentOffsets[line] = offset
+            let supportsLock = !trimmedPrefix
+                && meanConfidence >= Self.onsetLockConfidence
+                && Self.hasAcousticSupport(in: trimmedWords.map(\.confidence))
+            let isConfident = supportsLock && meanConfidence >= Self.lockConfidence
+            if isConfident {
                 offsets[line] = offset
-            } else {
-                if offsets.count >= 4, abs(offset - offsetEstimate(around: line, using: offsets).offset) > maxOffsetDeviation {
+            }
+            let emittedWords = !echoWords.isEmpty && Self.hasReliableEchoWords(echoWords, after: end)
+                ? trimmedWords + echoWords
+                : trimmedWords
+            candidates.append(Candidate(
+                line: line,
+                leadEnd: end,
+                emittedWords: emittedWords,
+                trimmedPrefix: trimmedPrefix,
+                meanConfidence: meanConfidence,
+                offset: offset,
+                supportsLock: supportsLock,
+                isConfident: isConfident
+            ))
+        }
+
+        let provisionalOffsets = Dictionary(
+            uniqueKeysWithValues: candidates
+                .filter { !$0.trimmedPrefix }
+                .map { ($0.line, $0.offset) }
+        )
+        var accepted = Alignment()
+        for candidate in candidates {
+            if candidate.isConfident {
+                accepted.confidentOffsets[candidate.line] = candidate.offset
+            } else if offsets.count >= 2 {
+                if offsets.count >= 4 || !candidate.supportsLock {
+                    let estimate = offsetEstimate(around: candidate.line, using: offsets).offset
+                    if candidate.trimmedPrefix {
+                        if candidate.offset < estimate - maxOffsetDeviation { continue }
+                    } else if abs(candidate.offset - estimate) > maxOffsetDeviation {
+                        continue
+                    }
+                }
+            } else if !isCoarseProbe, !candidate.trimmedPrefix {
+                let others = provisionalOffsets.filter { $0.key != candidate.line }
+                if let cluster = Self.coherentNeighborOffset(
+                    around: candidate.line, in: lines.indices, using: others, deviation: maxOffsetDeviation
+                ) {
+                    if abs(candidate.offset - cluster) > maxOffsetDeviation { continue }
+                } else if candidate.meanConfidence < Self.onsetLockConfidence,
+                          abs(candidate.offset) > maxOffsetDeviation {
                     continue
                 }
-                if supportsLock {
-                    accepted.nearlyConfident.insert(line)
-                }
             }
-            accepted.words.append(contentsOf: lineWords)
-            accepted.confidenceSum += meanConfidence
+            if candidate.supportsLock, !candidate.isConfident {
+                accepted.nearlyConfident.insert(candidate.line)
+            }
+            accepted.words.append(contentsOf: candidate.emittedWords)
+            accepted.confidenceSum += candidate.meanConfidence
+            accepted.lineConfidences[candidate.line] = candidate.meanConfidence
+            accepted.leadEnds[candidate.line] = candidate.leadEnd
         }
         return accepted
+    }
+
+    private static func trimWeakLeadingGap(in words: [RecognizedAudioWord]) -> ([RecognizedAudioWord], Bool)? {
+        var lastWeakBreak: Int?
+        for idx in 0..<max(0, words.count - 1) {
+            let gap = words[idx + 1].startTime - words[idx].endTime
+            if gap > maxWeakBlankGap,
+               min(words[idx].confidence, words[idx + 1].confidence) < onsetLockConfidence {
+                lastWeakBreak = idx
+            }
+        }
+        guard let cut = lastWeakBreak else { return (words, false) }
+        guard words[...cut].allSatisfy({ $0.confidence < onsetLockConfidence }) else { return nil }
+        let suffix = Array(words[(cut + 1)...])
+        guard !suffix.isEmpty else { return nil }
+        let suffixMean = suffix.reduce(0) { $0 + $1.confidence } / Double(suffix.count)
+        guard suffixMean >= onsetLockConfidence else { return nil }
+        return (suffix, true)
+    }
+
+    private static func hasReliableEchoWords(_ echoWords: [RecognizedAudioWord], after leadEnd: Double) -> Bool {
+        guard let first = echoWords.first, let last = echoWords.last else { return false }
+        let echoMean = echoWords.reduce(0) { $0 + $1.confidence } / Double(echoWords.count)
+        let span = last.startTime + last.duration - first.startTime
+        guard echoMean >= 0.01,
+              first.startTime - leadEnd <= maxWordSpan,
+              span <= maxLineSpan(wordCount: echoWords.count),
+              !echoWords.contains(where: { $0.duration > maxWordSpan }),
+              !zip(echoWords, echoWords.dropFirst()).contains(where: { $1.startTime - $0.endTime > maxWordSpan })
+        else { return false }
+        return !(echoWords.count >= 3 && span < Double(echoWords.count) * 0.10)
     }
 
     static func hasAcousticSupport(in confidences: [Double]) -> Bool {

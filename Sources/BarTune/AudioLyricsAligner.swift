@@ -133,7 +133,7 @@ struct AudioAlignmentResult: Equatable, Sendable {
 struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
     /// Bump when an alignment accuracy improvement should transparently re-sync older cached
     /// tracks on their next play (while still displaying the old cached alignment immediately).
-    static let currentAlgorithmVersion = 2
+    static let currentAlgorithmVersion = 3
 
     let trackId: String
     let engine: AudioSyncEngine
@@ -885,8 +885,8 @@ enum LyricsAudioAligner {
         let structuralRows = lines.map { !regroupsCJKWords && ForcedAlignmentText.isStructuralTag($0.text) }
         let forcedTokens: [[DisplayToken]] = regroupsCJKWords ? [] : lines.indices.map { index in
             let tokens = displayTokens[index]
-            let lead = ForcedAlignmentText.leadDisplays(in: tokens.map(\.display))
-            return zip(tokens, lead).map { token, spoken in
+            let aligned = ForcedAlignmentText.alignmentDisplays(in: tokens.map(\.display)).displays
+            return zip(tokens, aligned).map { token, spoken in
                 let isSung = ForcedAlignmentText.containsLead(token.display, withBackingVocalsRemoved: spoken)
                 let normal = token.normalized.isEmpty ? ForcedAlignmentText.displaySymbols(in: token.display) : token.normalized
                 return DisplayToken(display: token.display, normalized: isSung ? normal : "")
@@ -928,11 +928,15 @@ enum LyricsAudioAligner {
                 guard matches.count >= minMatches, let first = matches.first, first.tokenIndex == firstMeaningfulIndex else { continue }
                 let offset = first.word.startTime - line.timestamp
                 if isLineOwned {
-                    guard abs(offset) <= maxOwnedOffset, hasConfidentWords(matches) else { continue }
-                    if abs(offset) > standardOffsetLimit, matches.count < meaningfulCount {
-                        guard meaningfulCount >= 4 else { continue }
-                        let confidences = Dictionary(uniqueKeysWithValues: matches.map { ($0.tokenIndex, $0.word.confidence) })
-                        guard LyricsForcedAligner.hasAcousticSupport(in: meaningfulIndices.map { confidences[$0] ?? 0 })
+                    let leadMatches = matches.filter { leadTokenMask[lineIdx][$0.tokenIndex] }
+                    let confidenceMatches = leadMatches.isEmpty ? matches : leadMatches
+                    let leadMeaningful = meaningfulIndices.filter { leadTokenMask[lineIdx][$0] }
+                    let checkIndices = leadMeaningful.isEmpty ? meaningfulIndices : leadMeaningful
+                    guard abs(offset) <= maxOwnedOffset, hasConfidentWords(confidenceMatches) else { continue }
+                    if abs(offset) > standardOffsetLimit, confidenceMatches.count < checkIndices.count {
+                        guard checkIndices.count >= 4 else { continue }
+                        let confidences = Dictionary(uniqueKeysWithValues: confidenceMatches.map { ($0.tokenIndex, $0.word.confidence) })
+                        guard LyricsForcedAligner.hasAcousticSupport(in: checkIndices.map { confidences[$0] ?? 0 })
                         else { continue }
                     }
                     ownedOffsetSamples.append(offset)
@@ -1036,7 +1040,7 @@ enum LyricsAudioAligner {
 
             var bestCandidate: (
                 matches: [TokenMatch], words: [WordTimestamp], start: Double, end: Double,
-                hasFirstToken: Bool, isLineOwned: Bool, rawOffset: Double
+                hasFirstToken: Bool, hasConfidentLead: Bool, isLineOwned: Bool, rawOffset: Double
             )?
             for source in sources(for: line.id, excludingConsumedUnowned: true) where isNonEmpty {
                 let isLineOwnedMatch = !regroupsCJKWords && source.first?.word.sourceLineId == line.id
@@ -1081,11 +1085,20 @@ enum LyricsAudioAligner {
                     // Leading display tokens can start before the first owned word is sung.
                     let onsetForOffset = (isLineOwnedMatch ? firstMatchedWord?.startTime : nil) ?? newLineStart
                     let rawOffset = onsetForOffset - line.timestamp
-                    let confidentOnset = hasFirstToken && hasConfidentWords(matches)
+                    let confidenceMatches: [TokenMatch] = if isLineOwnedMatch {
+                        {
+                            let leadMatches = matches.filter { leadTokenMask[lineIdx][$0.tokenIndex] }
+                            return leadMatches.isEmpty ? matches : leadMatches
+                        }()
+                    } else {
+                        matches
+                    }
+                    let hasConfidentLead = hasConfidentWords(confidenceMatches)
+                    let confidentOnset = hasFirstToken && hasConfidentLead
                     let maxOwnedShift = confidentOnset ? maxConfidentOwnedShift : maxLineShift
                     let earlyIntro = leadingOwnedLine && rawOffset < 0 && hasFirstToken
                         && (confidentOnset || (matches.count == meaningfulTokenCount
-                            && hasConfidentWords(matches, minimum: LyricsForcedAligner.onsetLockConfidence)))
+                            && hasConfidentWords(confidenceMatches, minimum: LyricsForcedAligner.onsetLockConfidence)))
                     let withinShift = abs(onsetForOffset - shiftedStart) <= maxLineShift
                         || (isLineOwnedMatch && (abs(rawOffset) <= maxLineShift || abs(onsetForOffset - expectedStart) <= maxOwnedShift))
                         || earlyIntro
@@ -1096,10 +1109,10 @@ enum LyricsAudioAligner {
                         let strictlyBetter = matches.count > currentBest.matches.count
                             || (matches.count == currentBest.matches.count && hasFirstToken && !currentBest.hasFirstToken)
                         if strictlyBetter {
-                            bestCandidate = (matches, builtWords, newLineStart, rawEnd, hasFirstToken, isLineOwnedMatch, rawOffset)
+                            bestCandidate = (matches, builtWords, newLineStart, rawEnd, hasFirstToken, hasConfidentLead, isLineOwnedMatch, rawOffset)
                         }
                     } else {
-                        bestCandidate = (matches, builtWords, newLineStart, rawEnd, hasFirstToken, isLineOwnedMatch, rawOffset)
+                        bestCandidate = (matches, builtWords, newLineStart, rawEnd, hasFirstToken, hasConfidentLead, isLineOwnedMatch, rawOffset)
                     }
                 }
                 if bestCandidate != nil { break }
@@ -1154,7 +1167,7 @@ enum LyricsAudioAligner {
                     previousMatchByRole[lineRole] = (fallbackEnd, recentOwnedOffset)
                 }
                 // A pickup well before the first LRC row can have a different offset from the verse.
-                if best.isLineOwned, best.hasFirstToken, clampedEnd == best.end, hasConfidentWords(best.matches),
+                if best.isLineOwned, best.hasFirstToken, clampedEnd == best.end, best.hasConfidentLead,
                    lineIdx != firstLyricIndex || best.rawOffset >= -localPadding {
                     recentOwnedOffset = best.rawOffset
                 }
@@ -1408,6 +1421,8 @@ enum LyricsAudioAligner {
         }
         guard lo < end else { return [] }
         let candidates = source[lo..<end]
+        let tokenInParens = parenthesizedMask(in: lineTokens.map(\.display))
+        let candidateInParens = parenthesizedMask(in: candidates.map(\.word.text))
 
         func scan(startingAt initialCursor: Int) -> [TokenMatch] {
             var matches: [TokenMatch] = []
@@ -1417,6 +1432,7 @@ enum LyricsAudioAligner {
                 guard !token.normalized.isEmpty else { continue }
                 let searchLimit = min(candidates.endIndex, cursor + 8)
                 for cIdx in cursor..<searchLimit where tokensMatch(token.normalized, candidates[cIdx].normalized) {
+                    if !tokenInParens[tokenIdx], candidateInParens[cIdx - candidates.startIndex] { continue }
                     let word = candidates[cIdx].word
                     if let previous = matches.last?.word {
                         let gapStart = word.sourceLineId == nil ? previous.startTime : previous.endTime
@@ -1430,11 +1446,34 @@ enum LyricsAudioAligner {
             return matches
         }
 
+        let trimmableMeaningfulCount = lineTokens.filter { !$0.normalized.isEmpty }.count
+        let minKeptAfterTrim = trimmableMeaningfulCount <= 2 ? 1 : max(2, trimmableMeaningfulCount / 3)
+        func trimmedWeakLeadingOutliers(in run: [TokenMatch]) -> [TokenMatch] {
+            guard run.count >= 2 else { return run }
+            let threshold = LyricsForcedAligner.onsetLockConfidence
+            var cutIndex: Int?
+            for idx in 0..<(run.count - 1) {
+                let gap = run[idx + 1].word.startTime - run[idx].word.endTime
+                if gap >= 0.55,
+                   run[...idx].allSatisfy({ $0.word.confidence < threshold }) {
+                    cutIndex = idx + 1
+                }
+            }
+            guard let start = cutIndex else { return run }
+            let suffix = Array(run[start...])
+            let suffixMean = suffix.reduce(0.0) { $0 + $1.word.confidence } / Double(suffix.count)
+            guard suffix.count >= max(minKeptAfterTrim, run.count / 2), suffixMean >= threshold else { return run }
+            return suffix
+        }
+
         // Try starting from each candidate matching the first meaningful token (plus cursor 0 fallback)
         // and pick the temporally coherent run with the most matches, breaking ties by proximity to expectedStart.
         var startIndices: [Int] = [candidates.startIndex]
-        if let firstNorm = lineTokens.first(where: { !$0.normalized.isEmpty })?.normalized {
+        if let firstTokenIdx = lineTokens.firstIndex(where: { !$0.normalized.isEmpty }) {
+            let firstNorm = lineTokens[firstTokenIdx].normalized
+            let firstIsPlain = !tokenInParens[firstTokenIdx]
             for idx in candidates.indices where idx > candidates.startIndex && tokensMatch(firstNorm, candidates[idx].normalized) {
+                if firstIsPlain, candidateInParens[idx - candidates.startIndex] { continue }
                 startIndices.append(idx)
             }
         }
@@ -1443,7 +1482,7 @@ enum LyricsAudioAligner {
         var bestDistance = Double.greatestFiniteMagnitude
 
         for startIdx in startIndices {
-            let run = scan(startingAt: startIdx)
+            let run = trimmedWeakLeadingOutliers(in: scan(startingAt: startIdx))
             guard !run.isEmpty else { continue }
             let distance = abs((run.first?.word.startTime ?? expectedStart) - expectedStart)
             if run.count > bestMatches.count || (run.count == bestMatches.count && distance < bestDistance) {
@@ -1453,6 +1492,23 @@ enum LyricsAudioAligner {
         }
 
         return bestMatches
+    }
+
+    private static func parenthesizedMask(in texts: some Sequence<String>) -> [Bool] {
+        var depth = 0
+        return texts.map { text in
+            let wasInside = depth > 0
+            var opens = false
+            for ch in text {
+                if ch == "(" {
+                    depth += 1
+                    opens = true
+                } else if ch == ")" {
+                    depth = max(0, depth - 1)
+                }
+            }
+            return wasInside || opens
+        }
     }
 
     private static func tokensMatch(_ lhs: String, _ rhs: String) -> Bool {
