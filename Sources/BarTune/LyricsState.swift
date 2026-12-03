@@ -876,14 +876,22 @@ final class LyricsState: ObservableObject {
     private var cacheLimitRequestID = 0
 
     /// Applies a limit that deletes nothing; a limit below the cached song count waits in `pendingCacheLimit`.
-    func requestCacheLimit(_ limit: LyricsCacheLimit, cache: LyricsDiskCache = .default) async {
+    func requestCacheLimit(
+        _ limit: LyricsCacheLimit,
+        cache: LyricsDiskCache = .default,
+        countEntries: (@Sendable () async -> Int)? = nil
+    ) async {
         // The latest selection wins over an earlier one still scanning the cache.
         cacheLimitRequestID += 1
         let requestID = cacheLimitRequestID
         pendingCacheLimit = nil
         guard limit != lyricsCacheLimit else { return }
         if limit != .unlimited {
-            let count = await Task.detached(priority: .utility) { cache.stats().count }.value
+            let count: Int = if let countEntries {
+                await countEntries()
+            } else {
+                await Task.detached(priority: .utility) { cache.stats().count }.value
+            }
             guard requestID == cacheLimitRequestID else { return }
             if count > limit.rawValue {
                 pendingCacheLimit = CacheLimitChange(limit: limit, removalCount: count - limit.rawValue)
@@ -897,11 +905,19 @@ final class LyricsState: ObservableObject {
         pendingCacheLimit = nil
     }
 
-    func confirmCacheLimitChange(_ change: CacheLimitChange, cache: LyricsDiskCache = .default) async {
+    func confirmCacheLimitChange(
+        _ change: CacheLimitChange,
+        cache: LyricsDiskCache = .default,
+        countEntries: (@Sendable () async -> Int)? = nil
+    ) async {
         pendingCacheLimit = nil
         let requestID = cacheLimitRequestID
         // A song saved while the alert was open changes how many the prune removes, so ask again.
-        let count = await Task.detached(priority: .utility) { cache.stats().count }.value
+        let count: Int = if let countEntries {
+            await countEntries()
+        } else {
+            await Task.detached(priority: .utility) { cache.stats().count }.value
+        }
         guard requestID == cacheLimitRequestID else { return }
         let removalCount = count - change.limit.rawValue
         if removalCount > 0, removalCount != change.removalCount {

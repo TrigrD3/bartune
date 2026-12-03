@@ -149,10 +149,17 @@ final class LyricsCacheTests: XCTestCase {
             cache.save(trackId: "track-\(index)", lines: sample)
         }
 
-        // Pick 100 songs, then switch back to Unlimited before that scan finishes.
-        let earlier = Task { await state.requestCacheLimit(.songs100, cache: cache) }
-        await Task.yield()
+        // Pick 100 songs, then switch back to Unlimited while that scan is suspended.
+        let gate = CacheCountGate()
+        let earlier = Task {
+            await state.requestCacheLimit(.songs100, cache: cache) {
+                await gate.pause()
+                return cache.stats().count
+            }
+        }
+        await gate.waitUntilPaused()
         await state.requestCacheLimit(.unlimited, cache: cache)
+        await gate.release()
         await earlier.value
 
         XCTAssertNil(state.pendingCacheLimit, "An earlier selection must not ask after a later one")
@@ -173,12 +180,18 @@ final class LyricsCacheTests: XCTestCase {
 
         await state.requestCacheLimit(.songs100, cache: cache)
         let change = try XCTUnwrap(state.pendingCacheLimit)
-        // Confirm, then pick Unlimited while the confirmation is still recounting.
-        let confirmation = Task { await state.confirmCacheLimitChange(change, cache: cache) }
-        while state.pendingCacheLimit != nil {
-            await Task.yield()
+        // Confirm, then pick Unlimited while the confirmation is suspended recounting.
+        let gate = CacheCountGate()
+        let confirmation = Task {
+            await state.confirmCacheLimitChange(change, cache: cache) {
+                await gate.pause()
+                return cache.stats().count
+            }
         }
+        await gate.waitUntilPaused()
+        XCTAssertNil(state.pendingCacheLimit)
         await state.requestCacheLimit(.unlimited, cache: cache)
+        await gate.release()
         await confirmation.value
 
         XCTAssertEqual(state.lyricsCacheLimit, .unlimited)
@@ -1011,5 +1024,33 @@ private final class LockedCalls: @unchecked Sendable {
             keys.append(cacheKey)
             existed.append(recordExisted)
         }
+    }
+}
+
+private actor CacheCountGate {
+    private var arrived = false
+    private var arrivalWaiter: CheckedContinuation<Void, Never>?
+    private var released = false
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    func pause() async {
+        arrived = true
+        arrivalWaiter?.resume()
+        arrivalWaiter = nil
+        if !released {
+            await withCheckedContinuation { releaseWaiter = $0 }
+        }
+    }
+
+    func waitUntilPaused() async {
+        if !arrived {
+            await withCheckedContinuation { arrivalWaiter = $0 }
+        }
+    }
+
+    func release() {
+        released = true
+        releaseWaiter?.resume()
+        releaseWaiter = nil
     }
 }
