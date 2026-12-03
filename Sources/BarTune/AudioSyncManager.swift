@@ -839,6 +839,8 @@ final class AudioSyncManager {
     private var nearlyConfidentLineIDs: Set<Int> = []
     private var acceptedSessionLines: [Int: LyricLine] = [:]
     private var priorUnlockedLines: [Int: LyricLine] = [:]
+    /// Display-only fallback lines from an outdated `algorithmVersion` cache; never persisted into v2 records or priors.
+    private var refreshDisplayFallbackLines: [Int: LyricLine] = [:]
     private var cachedChromaTemplates: [ChorusSelfSimilarity.CachedTemplate] = []
     private var activeTrackDuration: Double = 0
     private(set) var recognizedWords: [RecognizedAudioWord] = []
@@ -1270,7 +1272,8 @@ final class AudioSyncManager {
         var cachedRecordForIsolation: AudioSyncedLyricsRecord?
 
         if !rawLines.isEmpty, loaded?.hasLowYieldLocks == true {
-            if loaded?.matchesSource(rawLines) == true {
+            if loaded?.matchesSource(rawLines) == true,
+               (loaded?.algorithmVersion ?? 0) >= AudioSyncedLyricsRecord.currentAlgorithmVersion {
                 cachedRecordForIsolation = loaded
             }
             removeCachedAlignment(trackId: track.id)
@@ -1280,10 +1283,12 @@ final class AudioSyncManager {
         } else if let loaded {
             let current = rawLines.isEmpty
                 || loaded.matchesSource(rawLines)
-            if current {
+            let cached = (current && !rawLines.isEmpty) ? loaded.remapped(to: rawLines) : loaded
+            let needsAlgorithmRefresh = current && !rawLines.isEmpty
+                && cached.algorithmVersion < AudioSyncedLyricsRecord.currentAlgorithmVersion
+            if current, !needsAlgorithmRefresh {
                 cachedRecordForIsolation = loaded
             }
-            let cached = (current && !rawLines.isEmpty) ? loaded.remapped(to: rawLines) : loaded
             let reliable = current && cached.isReliable(expectedSourceLineCount: expectedSourceLineCount)
             // A Lyrics Alignment record keeps filling in until no further play could lock another line.
             let fillsIn = engine == .lyricsAlignment && cached.engine == .lyricsAlignment
@@ -1295,11 +1300,12 @@ final class AudioSyncManager {
             let hasCurrentLockProgress = current && fillsIn && cached.lockedLineIDs != nil
             let isFullyLocked = progress.totalLines > 0 && progress.lockedLines == progress.totalLines
             let needsVocalIsolationRetry = current && !rawLines.isEmpty && fillsIn
+                && !needsAlgorithmRefresh
                 && !isFullyLocked
                 && !cached.usedVocalIsolation
                 && shouldIsolateVocals(for: cached)
-            cachedRecordUsedVocalIsolation = current ? cached.usedVocalIsolation : false
-            if rawLines.isEmpty ? reliable : complete && (canResume || hasCurrentLockProgress) && !needsVocalIsolationRetry {
+            cachedRecordUsedVocalIsolation = (current && !needsAlgorithmRefresh) ? cached.usedVocalIsolation : false
+            if rawLines.isEmpty ? reliable : complete && (canResume || hasCurrentLockProgress) && !needsVocalIsolationRetry && !needsAlgorithmRefresh {
                 if baseLines.isEmpty {
                     baseLines = cached.lines
                 }
@@ -1311,7 +1317,19 @@ final class AudioSyncManager {
                     : .cached(cached.engine)
                 return
             }
-            if canResume {
+            if needsAlgorithmRefresh {
+                if canResume {
+                    // Display the previous algorithm's alignment immediately as a display-only fallback
+                    // while re-syncing fresh in the background, without feeding old lines into current-version priors or saves.
+                    state.applyAudioSyncedLines(cached.lines)
+                    cachedAlignedLineCount = 0
+                    let aligned = cached.alignedLineIDs.map(Set.init) ?? Self.alignedLineIDs(in: cached.lines)
+                    refreshDisplayFallbackLines = Dictionary(
+                        cached.lines.filter { aligned.contains($0.id) }.map { ($0.id, $0) },
+                        uniquingKeysWith: { _, latest in latest }
+                    )
+                }
+            } else if canResume {
                 // Show the partial sync now and keep listening to fill in the lines it missed.
                 state.applyAudioSyncedLines(cached.lines)
                 cachedAlignedLineCount = cached.alignedLineCount
@@ -2986,6 +3004,7 @@ final class AudioSyncManager {
         nearlyConfidentLineIDs = []
         acceptedSessionLines = [:]
         priorUnlockedLines = [:]
+        refreshDisplayFallbackLines = [:]
         cachedChromaTemplates = []
         cachedAlignedLineCount = 0
         observedVocalIsolationInSession = false
@@ -2994,6 +3013,37 @@ final class AudioSyncManager {
         cachedPrecomputedChromaTokens = []
         pendingAlignmentSave = nil
         lastAlignmentPersistTime = nil
+    }
+
+    /// Overlays remaining outdated-cache fallback lines onto `lines` for display only,
+    /// dropping any fallback that would break non-decreasing timestamp order within its vocal role.
+    private func mergeRefreshDisplayFallback(into lines: [LyricLine]) -> [LyricLine] {
+        var nextFixedByIndex = [Double?](repeating: nil, count: lines.count)
+        var nextFixedByRole: [VocalRole: Double] = [:]
+        for idx in lines.indices.reversed() {
+            let line = lines[idx]
+            let role = line.effectiveVocalRole
+            nextFixedByIndex[idx] = nextFixedByRole[role]
+            if refreshDisplayFallbackLines[line.id] == nil {
+                nextFixedByRole[role] = line.timestamp
+            }
+        }
+
+        var prevByRole: [VocalRole: Double] = [:]
+        return lines.enumerated().map { idx, line in
+            let role = line.effectiveVocalRole
+            if let fallback = refreshDisplayFallbackLines[line.id] {
+                let afterPrev = prevByRole[role].map { fallback.timestamp >= $0 } ?? true
+                let beforeNext = nextFixedByIndex[idx].map { fallback.timestamp <= $0 } ?? true
+                if afterPrev, beforeNext {
+                    prevByRole[role] = fallback.timestamp
+                    return fallback
+                }
+                refreshDisplayFallbackLines.removeValue(forKey: line.id)
+            }
+            prevByRole[role] = line.timestamp
+            return line
+        }
     }
 
     private struct LyricsAlignmentUpdate: Sendable {
@@ -3323,8 +3373,23 @@ final class AudioSyncManager {
             } else if progress.isFinished {
                 flushPendingAlignmentIfNeeded()
             }
-            if shouldApplyLines {
-                state.applyAudioSyncedLines(result.lines)
+            var retiredRefreshFallback = false
+            if !refreshDisplayFallbackLines.isEmpty {
+                let matchedIDs = Set(result.matchedLineIDs)
+                for id in matchedIDs.union(attemptedLineIDs) where refreshDisplayFallbackLines.removeValue(forKey: id) != nil {
+                    retiredRefreshFallback = true
+                }
+                if progress.isFinished, !refreshDisplayFallbackLines.isEmpty {
+                    refreshDisplayFallbackLines = [:]
+                    retiredRefreshFallback = true
+                }
+            }
+            if shouldApplyLines || retiredRefreshFallback {
+                if refreshDisplayFallbackLines.isEmpty {
+                    state.applyAudioSyncedLines(result.lines)
+                } else {
+                    state.applyAudioSyncedLines(mergeRefreshDisplayFallback(into: result.lines))
+                }
             }
             if progress.isFinished {
                 // Keep the playback boundary so the next repeat can retry a poorly aligned pass.
