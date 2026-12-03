@@ -8,8 +8,8 @@ final class TimingEditorInteractionTests: XCTestCase {
     }
 
     @MainActor
-    func testTimelineDragBlocksStampsUntilRelease() async throws {
-        let (_, model, _) = try await makeEditor()
+    func testTimelineDragBlocksStampsUntilRelease() async {
+        let (_, model, _) = await makeEditor()
         model.session.beginLinePass()
         model.beginTimelineDrag()
         XCTAssertFalse(model.canStampNow)
@@ -24,8 +24,8 @@ final class TimingEditorInteractionTests: XCTestCase {
     }
 
     @MainActor
-    func testCleanDragAppliesPendingAlignmentAfterRelease() async throws {
-        let (state, model, _) = try await makeEditor()
+    func testCleanDragAppliesPendingAlignmentAfterRelease() async {
+        let (state, model, _) = await makeEditor()
         let originalID = model.session.lines.first?.id
         model.beginTimelineDrag()
         state.audioSyncEngine = .lyricsAlignment
@@ -41,8 +41,8 @@ final class TimingEditorInteractionTests: XCTestCase {
     }
 
     @MainActor
-    func testDragRefreshWaitsForFieldEditingAndStampingToFinish() async throws {
-        let (state, model, _) = try await makeEditor(engine: .lyricsAlignment)
+    func testDragRefreshWaitsForFieldEditingAndStampingToFinish() async {
+        let (state, model, _) = await makeEditor(engine: .lyricsAlignment)
         model.beginTimelineDrag()
         state.applyAudioSyncedLines([LyricLine(id: 0, timestamp: 9, text: "Aligned")])
         await deliverEditorUpdates()
@@ -58,8 +58,8 @@ final class TimingEditorInteractionTests: XCTestCase {
     }
 
     @MainActor
-    func testEditedDragPreservesItsTimingAfterPendingRefresh() async throws {
-        let (state, model, _) = try await makeEditor(engine: .lyricsAlignment)
+    func testEditedDragPreservesItsTimingAfterPendingRefresh() async {
+        let (state, model, _) = await makeEditor(engine: .lyricsAlignment)
         let originalID = model.session.lines.first?.id
         model.beginTimelineDrag()
         state.applyAudioSyncedLines([LyricLine(id: 0, timestamp: 8, text: "Replacement")])
@@ -74,7 +74,7 @@ final class TimingEditorInteractionTests: XCTestCase {
 
     @MainActor
     func testDefaultLyricsRefreshAfterIdleRetainsRowsUntilNewLyricsArrive() async throws {
-        let (state, model, track) = try await makeEditor()
+        let (state, model, track) = await makeEditor()
         let originalID = try XCTUnwrap(model.session.lines.first?.id)
         state.setTrack(nil, lyrics: [])
         await deliverEditorUpdates()
@@ -91,8 +91,8 @@ final class TimingEditorInteractionTests: XCTestCase {
     }
 
     @MainActor
-    func testRulerScrubPreviewBlocksLiveStampingUntilEnded() async throws {
-        let (_, model, _) = try await makeEditor()
+    func testRulerScrubPreviewBlocksLiveStampingUntilEnded() async {
+        let (_, model, _) = await makeEditor()
         model.session.beginLinePass(from: 0)
         XCTAssertTrue(model.canStampNow)
 
@@ -154,10 +154,8 @@ final class TimingEditorInteractionTests: XCTestCase {
     }
 
     @MainActor
-    private func makeEditor(engine: AudioSyncEngine = .off) async throws -> (LyricsState, LyricTimingEditorModel, TrackInfo) {
-        let suite = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    private func makeEditor(engine: AudioSyncEngine = .off) async -> (LyricsState, LyricTimingEditorModel, TrackInfo) {
+        let defaults = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = engine
         let track = TrackInfo(id: "timeline", title: "Track", artist: "Artist", album: "", duration: 120, artworkURL: nil)

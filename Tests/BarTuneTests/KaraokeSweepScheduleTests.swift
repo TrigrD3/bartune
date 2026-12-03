@@ -316,10 +316,8 @@ final class KaraokeSweepScheduleTests: XCTestCase {
         XCTAssertEqual(schedule.wordPopEvents[0].peakStrength, 1.0, accuracy: 1e-6)
     }
 
-    func testScheduleKeyIgnoresDeadbandPollUpdatesAndDetectsRealChanges() throws {
-        let suiteName = "com.arya.bartune.tests.schedulekey.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testScheduleKeyIgnoresDeadbandPollUpdatesAndDetectsRealChanges() {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "sched:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)

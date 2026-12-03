@@ -412,12 +412,10 @@ final class AppUpdaterTests: XCTestCase {
     }
 
     @MainActor
-    func testUpdaterModelTransitionsForAvailableUpToDateDevBuildAndRetry() async throws {
+    func testUpdaterModelTransitionsForAvailableUpToDateDevBuildAndRetry() async {
         let tempRoot = makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
-        let suiteName = "com.bartune.tests.updatetransitions.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults()
 
         let payload = Data("bar-tune-0.4.0-dmg".utf8)
         let digest = sha256Hex(payload)
@@ -555,12 +553,10 @@ final class AppUpdaterTests: XCTestCase {
     }
 
     @MainActor
-    func testUnreadableChecksumFileDropsTheOfferInsteadOfRetrying() async throws {
+    func testUnreadableChecksumFileDropsTheOfferInsteadOfRetrying() async {
         let tempRoot = makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
-        let suiteName = "com.bartune.tests.badchecksum.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults()
 
         // No inline digest, so the .sha256 asset is the only checksum source, and it is malformed.
         let json = makeMainReleaseJSON(version: "0.4.15", sha256Digest: "")
@@ -605,12 +601,10 @@ final class AppUpdaterTests: XCTestCase {
     }
 
     @MainActor
-    func testMainChannelDropsAReplacedBuildInsteadOfRetryingIt() async throws {
+    func testMainChannelDropsAReplacedBuildInsteadOfRetryingIt() async {
         let tempRoot = makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
-        let suiteName = "com.bartune.tests.replacedbuild.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults()
 
         let mainJSON = makeMainReleaseJSON(version: "0.4.15", sha256Digest: String(repeating: "b", count: 64))
         let stableJSON = makeReleaseJSON(version: "v0.5.0", sha256Digest: String(repeating: "a", count: 64))
@@ -657,10 +651,8 @@ final class AppUpdaterTests: XCTestCase {
     }
 
     @MainActor
-    func testUpdateChannelsCompareTheRightVersionsAndPersist() async throws {
-        let suiteName = "com.bartune.tests.updatechannel.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    func testUpdateChannelsCompareTheRightVersionsAndPersist() async {
+        let defaults = InMemoryUserDefaults()
 
         let requestedURLs = LockedBox<[String]>([])
         let stableJSON = LockedBox(makeReleaseJSON(version: "v0.4.0", sha256Digest: String(repeating: "a", count: 64)))
@@ -746,9 +738,7 @@ final class AppUpdaterTests: XCTestCase {
     func testInstallsDownloadedUpdateAndRelaunchesInstalledApp() async throws {
         let tempRoot = makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
-        let suiteName = "com.bartune.tests.install.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults()
 
         let bundleID = "com.bartune.tests.app"
         let applications = tempRoot.appendingPathComponent("Applications", isDirectory: true)
@@ -795,9 +785,7 @@ final class AppUpdaterTests: XCTestCase {
     func testFailedInstallKeepsReleaseOfferedAndDoesNotRelaunch() async throws {
         let tempRoot = makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
-        let suiteName = "com.bartune.tests.installfail.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults()
 
         let caskroom = tempRoot.appendingPathComponent("Caskroom/bartune", isDirectory: true)
         try FileManager.default.createDirectory(at: caskroom, withIntermediateDirectories: true)

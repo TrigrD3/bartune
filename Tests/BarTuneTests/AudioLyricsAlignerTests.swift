@@ -428,10 +428,8 @@ final class AudioLyricsAlignerTests: XCTestCase {
     }
 
     @MainActor
-    func testLyricsStatePersistsAudioSyncSettings() throws {
-        let suiteName = "bartune.test.audiosync.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testLyricsStatePersistsAudioSyncSettings() {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         XCTAssertEqual(state.audioSyncEngine, .off)
@@ -443,10 +441,8 @@ final class AudioLyricsAlignerTests: XCTestCase {
     }
 
     @MainActor
-    func testCachedTrackSkipsLiveResyncAndAppliesCachedWordTimestamps() async throws {
-        let suiteName = "bartune.test.cachedskip.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testCachedTrackSkipsLiveResyncAndAppliesCachedWordTimestamps() async {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         state.audioSyncEngine = .lyricsAlignment
@@ -573,10 +569,8 @@ final class AudioLyricsAlignerTests: XCTestCase {
     }
 
     @MainActor
-    func testLyricsStatePersistsShowSyncBadgeSetting() throws {
-        let suiteName = "bartune.test.syncbadge.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testLyricsStatePersistsShowSyncBadgeSetting() {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         XCTAssertTrue(state.showSyncBadge)
@@ -987,7 +981,7 @@ final class AudioLyricsAlignerTests: XCTestCase {
     }
 
     @MainActor
-    func testAlignClampsBlankFallbackLinesMonotonically() throws {
+    func testAlignClampsBlankFallbackLinesMonotonically() {
         let lines = [
             LyricLine(id: 0, timestamp: 10.0, text: "alpha beta"),
             LyricLine(id: 1, timestamp: 11.0, text: ""),
@@ -1009,9 +1003,7 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertGreaterThan(result.lines[3].timestamp, result.lines[2].timestamp)
 
         // Binary search in LyricsState must select line 0 at 11.25s instead of the blank line.
-        let suiteName = "bartune.test.blankmonotonic.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(
@@ -1103,10 +1095,8 @@ final class AudioLyricsAlignerTests: XCTestCase {
     }
 
     @MainActor
-    func testOfflineRecoveryUsesCachedAudioSyncedLyricsWhenRawLyricsEvicted() async throws {
-        let suiteName = "bartune.test.offlinerecovery.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testOfflineRecoveryUsesCachedAudioSyncedLyricsWhenRawLyricsEvicted() async {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         state.audioSyncEngine = .lyricsAlignment

@@ -127,10 +127,8 @@ final class KaraokeGlyphProgressTests: XCTestCase {
         XCTAssertNil(LyricsState.wordBoundaryFractions(words: words(["hello ", "world"]), lineText: "bonjour monde", font: font))
     }
 
-    func testLiveProgressUsesTheOverlayFont() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testLiveProgressUsesTheOverlayFont() {
+        let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
         state.setTrack(track, lyrics: [LyricLine(id: 0, timestamp: 10, duration: 2, text: "iiii WWWW", words: words(["iiii ", "WWWW"]))])
         state.updatePlayback(isPlaying: true, position: 11.5)
@@ -157,9 +155,7 @@ final class KaraokeGlyphProgressTests: XCTestCase {
     }
 
     func testAudioSyncedJapaneseWordsShowWholeLineRomaji() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
         state.romanizeJapanese = true
         state.setTrack(track, lyrics: [LyricLine(id: 0, timestamp: 10, duration: 3, text: "固まっていく")])
@@ -182,10 +178,8 @@ final class KaraokeGlyphProgressTests: XCTestCase {
         XCTAssertEqual(endOfMergedWord, boundaries[1], accuracy: 0.001)
     }
 
-    func testApplyAudioSyncedLinesAndTranslationUseExtrapolatedPositionWhenAnchorIsRetained() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testApplyAudioSyncedLinesAndTranslationUseExtrapolatedPositionWhenAnchorIsRetained() {
+        let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
         let lines = [
             LyricLine(id: 0, timestamp: 10, duration: 5, text: "first line"),
@@ -214,10 +208,8 @@ final class KaraokeGlyphProgressTests: XCTestCase {
         XCTAssertEqual(state.currentText, "translated second")
     }
 
-    func testClockIgnoresSmallJitterButFollowsSeeksAndStateChanges() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testClockIgnoresSmallJitterButFollowsSeeksAndStateChanges() {
+        let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
         state.setTrack(track, lyrics: [LyricLine(id: 0, timestamp: 0, text: "line")])
 

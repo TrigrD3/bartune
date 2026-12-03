@@ -7,7 +7,6 @@ import XCTest
 
 final class ProcessTapAudioCaptureTests: XCTestCase {
     private var tempDir: URL!
-    private var suiteName: String!
     private var defaults: UserDefaults!
 
     override func setUpWithError() throws {
@@ -15,19 +14,14 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("bartune-processtap-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        suiteName = "com.bartune.tests.processtap.\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = InMemoryUserDefaults()
     }
 
     override func tearDown() {
-        if let suiteName {
-            defaults?.removePersistentDomain(forName: suiteName)
-        }
         if let tempDir {
             try? FileManager.default.removeItem(at: tempDir)
         }
         defaults = nil
-        suiteName = nil
         tempDir = nil
         super.tearDown()
     }

@@ -448,9 +448,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
 
     @MainActor
     func testEditorRetainsSessionWhenPlaybackPausesAndTrackClears() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
         let customStore = CustomLyricsStore(directory: tempDir.appendingPathComponent("custom-pause", isDirectory: true))
         let track = TrackInfo(id: "browser:ytm:pause", title: "Paused Song", artist: "Artist", album: "", duration: 180, artworkURL: nil)
@@ -500,10 +498,8 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
     }
 
     @MainActor
-    func testOutOfOrderCustomLinesStillSelectCorrectActiveLineDuringPlayback() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testOutOfOrderCustomLinesStillSelectCorrectActiveLineDuringPlayback() {
+        let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "spotify:track:unsorted", title: "Unsorted", artist: "Art", album: "", duration: 120, artworkURL: nil)
         let unsorted = [
@@ -519,10 +515,8 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
     }
 
     @MainActor
-    func testCurrentPlaybackPositionExcludesSyncOffset() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testCurrentPlaybackPositionExcludesSyncOffset() {
+        let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "spotify:track:pos", title: "Pos", artist: "Art", album: "", duration: 180, artworkURL: nil)
         state.setTrack(track, lyrics: [LyricLine(id: 0, timestamp: 10.0, text: "Line")])
@@ -535,9 +529,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
 
     @MainActor
     func testAppDelegateAppliesCustomSourceAndRespectsChoiceOnEngineChange() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         state.audioSyncEngine = .lyricsAlignment
@@ -616,9 +608,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
 
     @MainActor
     func testEditorModelCachesRomajiAndMirrorsPlaybackState() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("custom-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -764,10 +754,8 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
     }
 
     @MainActor
-    func testEditorReloadsWhenLyricsArriveAsynchronouslyForNewTrack() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testEditorReloadsWhenLyricsArriveAsynchronouslyForNewTrack() async {
+        let ud = InMemoryUserDefaults()
 
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("custom-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -820,9 +808,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let prevScript = try XCTUnwrap(BrowserMediaMonitor.commandScriptSource(for: .previousTrack, browser: chrome, tab: tab))
         XCTAssertTrue(prevScript.contains(".previous-button"))
 
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("custom-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -868,10 +854,8 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
     }
 
     @MainActor
-    func testSyncPlayingHighlightFollowsActiveLineAndWord() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testSyncPlayingHighlightFollowsActiveLineAndWord() async {
+        let ud = InMemoryUserDefaults()
 
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("custom-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -987,9 +971,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         )
 
         // Out-of-order lines pick greatest timestamp <= pos; line loop keeps selectedLineId pinned.
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("custom-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -1072,9 +1054,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let koSpans = LyricTimingSession.displayWordSpans(for: koSyllables, japanese: false, korean: true, chinese: false)
         XCTAssertEqual(koSpans.map(\.previewText).joined(), "sarang hae")
 
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("custom-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -1184,9 +1164,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertNil(finalWord.duration)
         manualFinal.stopStamping()
 
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("custom-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -1359,9 +1337,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
 
     @MainActor
     func testRound2FixesGuardRetainedDraftSkipsRateScaledLoopAudioSyncSourceRefreshAndFinalFallback() async throws {
-        let suiteName = "com.bartune.tests.r2.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("custom-r2-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -1757,9 +1733,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
             )
         )
 
-        let suiteName = "com.bartune.tests.coderabbit.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("custom-cr-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -1869,11 +1843,9 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
 
     @MainActor
     func testDeferredAudioSyncRefreshAppliesAfterUndoingDirtyDraft() async throws {
-        let suiteName = "com.bartune.tests.undo-refresh.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName)
+        let defaults = InMemoryUserDefaults()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("com.bartune.tests.undo-refresh.\(UUID().uuidString)")
         defer {
-            defaults.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(at: tempDir)
         }
         let state = LyricsState(userDefaults: defaults)

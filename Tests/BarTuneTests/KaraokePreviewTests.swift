@@ -4,10 +4,8 @@ import XCTest
 
 final class KaraokePreviewTests: XCTestCase {
     @MainActor
-    private func editor(for line: EditableLine) throws -> LyricTimingEditorModel {
-        let suite = "com.bartune.tests.karaoke.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+    private func editor(for line: EditableLine) -> LyricTimingEditorModel {
+        let defaults = InMemoryUserDefaults()
         let model = LyricTimingEditorModel(
             state: LyricsState(userDefaults: defaults),
             customLyricsStore: CustomLyricsStore(directory: FileManager.default.temporaryDirectory),
@@ -25,7 +23,7 @@ final class KaraokePreviewTests: XCTestCase {
     func testShortLineStaysVisibleAfterFinalWordFinishes() throws {
         let word = EditableWord(text: "Oh", timestamp: 10.0)
         let line = EditableLine(text: "Oh", timestamp: 10.0, endTimestamp: 10.1, words: [word])
-        let model = try editor(for: line)
+        let model = editor(for: line)
 
         model.syncPlayingHighlight(at: 10.05)
         XCTAssertEqual(model.playingHighlight.playingWordId, word.id)
@@ -43,7 +41,7 @@ final class KaraokePreviewTests: XCTestCase {
         let first = EditableWord(text: "WWW ", timestamp: 2)
         let second = EditableWord(text: "iii", timestamp: 0)
         let line = EditableLine(text: "WWW iii", timestamp: 0, endTimestamp: 4, words: [first, second])
-        let model = try editor(for: line)
+        let model = editor(for: line)
         for time in [0.0, 1.0, 2.0, 3.0, 4.0] {
             XCTAssertEqual(try XCTUnwrap(model.activeLineAndProgress(at: time)).progress, time / 4, accuracy: 0.001)
         }
@@ -78,13 +76,13 @@ final class KaraokePreviewTests: XCTestCase {
     }
 
     @MainActor
-    func testOutOfOrderWordHighlightMatchesTimelineWordLane() throws {
+    func testOutOfOrderWordHighlightMatchesTimelineWordLane() {
         // Line 10..16 s with text-order stamps A@12 (0.2 s) and B@10 (unbounded -> ends at 16 s).
         // At 13 s, A has finished while B is still active on the timeline and must be active in the inspector too.
         let wordA = EditableWord(text: "A ", timestamp: 12.0, preservedDuration: 0.2)
         let wordB = EditableWord(text: "B", timestamp: 10.0)
         let line = EditableLine(text: "A B", timestamp: 10.0, endTimestamp: 16.0, words: [wordA, wordB])
-        let model = try editor(for: line)
+        let model = editor(for: line)
 
         model.syncPlayingHighlight(at: 11.0)
         XCTAssertEqual(model.playingHighlight.playingWordId, wordB.id)
@@ -101,16 +99,14 @@ final class KaraokePreviewTests: XCTestCase {
         let wordA = EditableWord(text: "WWWW ", timestamp: 10.0, preservedDuration: 4.0)
         let wordB = EditableWord(text: "i", timestamp: 11.0, preservedDuration: 1.0)
         let line = EditableLine(text: "WWWW i", timestamp: 10.0, endTimestamp: 14.0, words: [wordA, wordB])
-        let model = try editor(for: line)
+        let model = editor(for: line)
 
         XCTAssertEqual(try XCTUnwrap(model.activeLineAndProgress(at: 11.5)).progress, 1.5 / 4.0, accuracy: 0.001)
     }
 
     @MainActor
-    func testPausedPositionSubTenthSecondMoveRefreshesWordHighlight() async throws {
-        let suite = "com.bartune.tests.karaoke.paused.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+    func testPausedPositionSubTenthSecondMoveRefreshesWordHighlight() async {
+        let defaults = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: defaults)
         let track = TrackInfo(id: "paused-word-boundary", title: "Track", artist: "Artist", album: "", duration: 60, artworkURL: nil)
         state.setTrack(track, lyrics: [

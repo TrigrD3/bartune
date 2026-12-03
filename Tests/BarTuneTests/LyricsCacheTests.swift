@@ -75,9 +75,7 @@ final class LyricsCacheTests: XCTestCase {
 
     @MainActor
     func testLowerCacheLimitWaitsForConfirmationBeforePersistingOrPruning() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults()
         defaults.set(LyricsCacheLimit.unlimited.rawValue, forKey: LyricsDiskCache.limitDefaultsKey)
         let state = LyricsState(userDefaults: defaults)
         let cache = LyricsDiskCache(directory: tempDir, maxEntries: 0)
@@ -115,9 +113,7 @@ final class LyricsCacheTests: XCTestCase {
 
     @MainActor
     func testConfirmedCacheLimitAsksAgainWhenASongWasSavedMeanwhile() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults()
         defaults.set(LyricsCacheLimit.unlimited.rawValue, forKey: LyricsDiskCache.limitDefaultsKey)
         let state = LyricsState(userDefaults: defaults)
         let cache = LyricsDiskCache(directory: tempDir, maxEntries: 0)
@@ -143,10 +139,8 @@ final class LyricsCacheTests: XCTestCase {
     }
 
     @MainActor
-    func testLatestCacheLimitSelectionWinsOverAnEarlierScan() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    func testLatestCacheLimitSelectionWinsOverAnEarlierScan() async {
+        let defaults = InMemoryUserDefaults()
         defaults.set(LyricsCacheLimit.unlimited.rawValue, forKey: LyricsDiskCache.limitDefaultsKey)
         let state = LyricsState(userDefaults: defaults)
         let cache = LyricsDiskCache(directory: tempDir, maxEntries: 0)
@@ -168,9 +162,7 @@ final class LyricsCacheTests: XCTestCase {
 
     @MainActor
     func testLaterCacheLimitSelectionWinsOverAPendingConfirmation() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults()
         defaults.set(LyricsCacheLimit.unlimited.rawValue, forKey: LyricsDiskCache.limitDefaultsKey)
         let state = LyricsState(userDefaults: defaults)
         let cache = LyricsDiskCache(directory: tempDir, maxEntries: 0)
@@ -214,10 +206,8 @@ final class LyricsCacheTests: XCTestCase {
     }
 
     @MainActor
-    func testPerTrackTimingOffsetsPersistAcrossTrackSwitches() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testPerTrackTimingOffsetsPersistAcrossTrackSwitches() {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let trackA = TrackInfo(id: "yt:a", title: "Song A", artist: "Artist A", album: "", duration: 200, artworkURL: nil)
@@ -342,7 +332,7 @@ final class LyricsCacheTests: XCTestCase {
     }
 
     @MainActor
-    func testPlaybackRetriesLyricsAfterTransientFailureButNotAfterConfirmedMiss() async throws {
+    func testPlaybackRetriesLyricsAfterTransientFailureButNotAfterConfirmedMiss() async {
         final class Network: @unchecked Sendable {
             private let lock = NSLock()
             private var attempts = 0
@@ -373,10 +363,8 @@ final class LyricsCacheTests: XCTestCase {
             }
         }
 
-        func play(_ network: Network, trackId: String) async throws -> [LyricLine] {
-            let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-            defer { defaults.removePersistentDomain(forName: suiteName) }
+        func play(_ network: Network, trackId: String) async -> [LyricLine] {
+            let defaults = InMemoryUserDefaults()
             let state = LyricsState(userDefaults: defaults)
             let fetcher = LyricsFetcher(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) {
                 try network.respond(to: $0)
@@ -394,21 +382,19 @@ final class LyricsCacheTests: XCTestCase {
         }
 
         let offline = Network(firstAttemptError: URLError(.notConnectedToInternet))
-        let recovered = try await play(offline, trackId: "spotify:track:offline-then-online")
+        let recovered = await play(offline, trackId: "spotify:track:offline-then-online")
         XCTAssertEqual(recovered.map(\.text), ["Back online"], "Lyrics must load once the network recovers mid-song")
         XCTAssertEqual(offline.attemptCount, 2)
 
         let missing = Network(firstAttemptError: nil)
-        let confirmedMiss = try await play(missing, trackId: "spotify:track:no-lyrics")
+        let confirmedMiss = await play(missing, trackId: "spotify:track:no-lyrics")
         XCTAssertTrue(confirmedMiss.isEmpty, "A confirmed miss must not be retried")
         XCTAssertEqual(missing.attemptCount, 1)
     }
 
     @MainActor
     func testTransientLyricsFailureStillShowsCachedAudioSyncRecord() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         let syncCache = AudioSyncedLyricsCache(directory: tempDir.appendingPathComponent("sync", isDirectory: true))
@@ -963,9 +949,7 @@ final class LyricsCacheTests: XCTestCase {
 
     @MainActor
     func testSaveDuringCustomLyricsReadIsNotOverwrittenByStaleRead() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: defaults)
         let track = TrackInfo(id: "spotify:track:gen-same", title: "Same", artist: "Artist", album: "", duration: 200, artworkURL: nil)
         let held = HeldCustomRead()
@@ -990,9 +974,7 @@ final class LyricsCacheTests: XCTestCase {
 
     @MainActor
     func testSavingAnotherTrackDoesNotInvalidateCurrentCustomLyricsRead() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: defaults)
         let track = TrackInfo(id: "spotify:track:gen-a", title: "A", artist: "Artist", album: "", duration: 200, artworkURL: nil)
         let otherTrack = TrackInfo(id: "spotify:track:gen-b", title: "B", artist: "Artist", album: "", duration: 200, artworkURL: nil)

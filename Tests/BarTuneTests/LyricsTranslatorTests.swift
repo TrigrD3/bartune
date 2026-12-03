@@ -32,10 +32,8 @@ final class LyricsTranslatorTests: XCTestCase {
     }
 
     @MainActor
-    func testTranslateLyricsToggleSwitchesDisplayedLine() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testTranslateLyricsToggleSwitchesDisplayedLine() {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         state.romanizeJapanese = false
@@ -231,10 +229,8 @@ final class LyricsTranslatorTests: XCTestCase {
     }
 
     @MainActor
-    func testFailedBatchLinesKeepWordTimingOnScreen() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    func testFailedBatchLinesKeepWordTimingOnScreen() async {
+        let defaults = InMemoryUserDefaults()
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BarTuneTranslatorWordTimingTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -282,10 +278,8 @@ final class LyricsTranslatorTests: XCTestCase {
     }
 
     @MainActor
-    func testFailedTranslationOfJapaneseSongShowsSourceLinesNotRomaji() async throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    func testFailedTranslationOfJapaneseSongShowsSourceLinesNotRomaji() async {
+        let defaults = InMemoryUserDefaults()
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BarTuneTranslatorJapaneseFallbackTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -376,10 +370,8 @@ final class LyricsTranslatorTests: XCTestCase {
     }
 
     @MainActor
-    func testActiveTranslationUsesAlignedBoundaries() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testActiveTranslationUsesAlignedBoundaries() {
+        let ud = InMemoryUserDefaults()
 
         let track = TrackInfo(id: "tr:sync", title: "Song", artist: "Artist", album: "", duration: 120, artworkURL: nil)
         let original = [
@@ -437,10 +429,8 @@ final class LyricsTranslatorTests: XCTestCase {
     }
 
     @MainActor
-    func testAudioSyncTranscriptionReplacementDropsStaleTranslation() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testAudioSyncTranscriptionReplacementDropsStaleTranslation() {
+        let ud = InMemoryUserDefaults()
 
         let track = TrackInfo(id: "tr:replace", title: "Song", artist: "Artist", album: "", duration: 120, artworkURL: nil)
         let original = [
@@ -482,10 +472,8 @@ final class LyricsTranslatorTests: XCTestCase {
     }
 
     @MainActor
-    func testSetTranslatedLinesRejectsStaleSourceTextButAcceptsTimingOnlyChanges() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testSetTranslatedLinesRejectsStaleSourceTextButAcceptsTimingOnlyChanges() {
+        let ud = InMemoryUserDefaults()
 
         let track = TrackInfo(id: "tr:stale", title: "Song", artist: "Artist", album: "", duration: 120, artworkURL: nil)
         let original = [

@@ -7,9 +7,7 @@ import XCTest
 @MainActor
 final class LyricsOverlayViewTests: XCTestCase {
     func testOverflowingLineScrollsFromStartWhenKaraokeHighlightIsDisabled() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         state.karaokeAnimationEnabled = false
@@ -176,9 +174,7 @@ final class LyricsOverlayViewTests: XCTestCase {
     }
 
     func testKaraokeLineViewAndNSViewHonorNonDefaultSweepFrameRate() throws {
-        let suiteName = "com.arya.bartune.tests.fps30view.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "fps30:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)
@@ -227,9 +223,7 @@ final class LyricsOverlayViewTests: XCTestCase {
     }
 
     func testKaraokeSweepNSViewReschedulesOnScreenChange() throws {
-        let suiteName = "com.arya.bartune.tests.screenchange.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "screen:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)
@@ -360,9 +354,7 @@ final class LyricsOverlayViewTests: XCTestCase {
             accuracy: 1e-9
         )
 
-        let suiteName = "com.arya.bartune.tests.lead.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "lead:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)
@@ -435,10 +427,8 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertLessThanOrEqual(fastBegin, after120 - fastLead + 1e-4)
     }
 
-    func testRefreshingClockKeepsNonDefaultSweepFrameRate() throws {
-        let suiteName = "com.arya.bartune.tests.refreshclock.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testRefreshingClockKeepsNonDefaultSweepFrameRate() {
+        let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
 
         let props = KaraokeSweepView(
@@ -469,20 +459,16 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertEqual(props.refreshingClock(from: state).sweepFrameRate, .fps30)
     }
 
-    func testSweepFrameRatePersistsAcrossLaunches() throws {
-        let suiteName = "com.arya.bartune.tests.framerate.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testSweepFrameRatePersistsAcrossLaunches() {
+        let ud = InMemoryUserDefaults()
 
         XCTAssertEqual(LyricsState(userDefaults: ud).sweepFrameRate, .fps60)
         LyricsState(userDefaults: ud).sweepFrameRate = .fps30
         XCTAssertEqual(LyricsState(userDefaults: ud).sweepFrameRate, .fps30)
     }
 
-    func testPlaybackClockRevisionIgnoresDeadbandPollsAndBumpsOnReanchor() throws {
-        let suiteName = "com.arya.bartune.tests.clockrev.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testPlaybackClockRevisionIgnoresDeadbandPollsAndBumpsOnReanchor() {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "rev:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)
@@ -519,9 +505,7 @@ final class LyricsOverlayViewTests: XCTestCase {
     }
 
     func testKaraokeSweepNSViewSchedulesAndFreezesAnimations() throws {
-        let suiteName = "com.arya.bartune.tests.sweepview.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "view:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)
@@ -593,9 +577,7 @@ final class LyricsOverlayViewTests: XCTestCase {
     }
 
     func testPauseNotificationFreezesRunningSweepWithoutRestart() throws {
-        let suiteName = "com.arya.bartune.tests.pauseorder.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "pause:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)
@@ -674,9 +656,7 @@ final class LyricsOverlayViewTests: XCTestCase {
     }
 
     func testWordPopCutoutMaskMatchesLayerBoundsAndCutsOutPoppedWord() throws {
-        let suiteName = "com.arya.bartune.tests.cutout.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "cutout:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)
@@ -754,9 +734,7 @@ final class LyricsOverlayViewTests: XCTestCase {
     }
 
     func testWordPopDiscreteMaskAnimationsUseIntervalBoundariesAndClearAfterLastPop() throws {
-        let suiteName = "com.arya.bartune.tests.popdiscrete.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "popdiscrete:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)
@@ -880,10 +858,8 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertTrue(cutoutPaths[3].contains(CGPoint(x: word1MidX, y: midY), using: .evenOdd))
     }
 
-    func testKaraokeSweepNSViewExposesSingleStaticTextAccessibilityElement() throws {
-        let suiteName = "com.arya.bartune.tests.a11y.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testKaraokeSweepNSViewExposesSingleStaticTextAccessibilityElement() {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "a11y:1", title: "T", artist: "A", album: "", duration: 100, artworkURL: nil)

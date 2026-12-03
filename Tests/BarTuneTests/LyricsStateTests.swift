@@ -5,15 +5,13 @@ import XCTest
 
 @MainActor
 final class LyricsStateTests: XCTestCase {
-    private func makeIsolatedState() throws -> (LyricsState, UserDefaults, String) {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        return (LyricsState(userDefaults: ud), ud, suiteName)
+    private func makeIsolatedState() -> (LyricsState, UserDefaults) {
+        let ud = InMemoryUserDefaults()
+        return (LyricsState(userDefaults: ud), ud)
     }
 
-    func testResyncAudioMenuItemFollowsResyncAvailabilityAndTriggersResync() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testResyncAudioMenuItemFollowsResyncAvailabilityAndTriggersResync() {
+        let (state, ud) = makeIsolatedState()
         let appDelegate = AppDelegate(state: state)
         let action = NSSelectorFromString("resyncAudio")
         let item = NSMenuItem(title: "Re-sync Audio", action: action, keyEquivalent: "")
@@ -120,9 +118,8 @@ final class LyricsStateTests: XCTestCase {
         )
     }
 
-    func testOutputLatencyDelaysDisplayWithoutChangingTrackPosition() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testOutputLatencyDelaysDisplayWithoutChangingTrackPosition() {
+        let (state, ud) = makeIsolatedState()
 
         XCTAssertTrue(state.compensateOutputLatency)
         XCTAssertEqual(state.outputLatencySeconds, 0)
@@ -157,9 +154,8 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(state.currentPlaybackPosition(at: duringWord), 2.5, accuracy: 1e-5)
     }
 
-    func testLyricReplacementUsesCompensatedDisplayPosition() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testLyricReplacementUsesCompensatedDisplayPosition() {
+        let (state, ud) = makeIsolatedState()
 
         let first = LyricLine(id: 0, timestamp: 1, text: "First")
         let second = LyricLine(id: 1, timestamp: 2, text: "Second")
@@ -182,8 +178,7 @@ final class LyricsStateTests: XCTestCase {
     }
 
     func testClockErrorIsTheOverlayClockMinusThePositionReportedAtTheSampleTime() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let (state, ud) = makeIsolatedState()
 
         state.updatePlayback(isPlaying: true, position: 42.0, playbackRate: 1.5)
         let anchor = state.playbackAnchorDate
@@ -196,8 +191,7 @@ final class LyricsStateTests: XCTestCase {
     }
 
     func testPlaybackClockAnchorsAtWhenThePlayerReportedThePosition() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let (state, ud) = makeIsolatedState()
 
         // Spotify reported 30.0 s at a poll's midpoint 0.06 s ago; the clock must already read ~30.06.
         let sampledAt = Date().addingTimeInterval(-0.06)
@@ -211,9 +205,8 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(state.playbackAnchorDate, sampledAt)
     }
 
-    func testCapturePlaybackClockNeverMixesFieldsOfAResume() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testCapturePlaybackClockNeverMixesFieldsOfAResume() {
+        let (state, ud) = makeIsolatedState()
         state.updatePlayback(isPlaying: false, position: 10.0, sampledAt: Date().addingTimeInterval(-60))
 
         // `$playbackRate` fires mid-update; a capture-thread read then must still see the whole paused clock.
@@ -231,9 +224,8 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(clock.rate, 2.0)
     }
 
-    func testDirectTrackSwitchToEmptyLyricsClearsPreviousLyric() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testDirectTrackSwitchToEmptyLyricsClearsPreviousLyric() {
+        let (state, ud) = makeIsolatedState()
 
         let trackA = TrackInfo(
             id: "track:a",
@@ -273,9 +265,8 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertFalse(state.shouldShowOverlay)
     }
 
-    func testDirectTrackSwitchWithMatchingLineIdDisplaysNewTrackLyric() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testDirectTrackSwitchWithMatchingLineIdDisplaysNewTrackLyric() {
+        let (state, ud) = makeIsolatedState()
 
         let trackA = TrackInfo(
             id: "track:a",
@@ -311,9 +302,8 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(state.currentLineId, 0)
     }
 
-    func testTrackSwitchThroughEmptyFetchThenMatchingLineIdDisplaysNewLyric() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testTrackSwitchThroughEmptyFetchThenMatchingLineIdDisplaysNewLyric() {
+        let (state, ud) = makeIsolatedState()
 
         let trackA = TrackInfo(
             id: "track:a",
@@ -353,9 +343,8 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(state.activeLine?.text, "Song B opening")
     }
 
-    func testPlayingEmptyLyricsDoesNotEmitRepeatedObjectWillChange() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testPlayingEmptyLyricsDoesNotEmitRepeatedObjectWillChange() {
+        let (state, ud) = makeIsolatedState()
 
         let track = TrackInfo(
             id: "track:inst",
@@ -381,9 +370,8 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(changeCount, 0, "Repeated ticks on an instrumental track must not trigger SwiftUI redraws")
     }
 
-    func testRemovedEnginesReadAsOff() throws {
-        let (_, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testRemovedEnginesReadAsOff() {
+        let (_, ud) = makeIsolatedState()
         ud.set("appleSpeech", forKey: "bartune.audioSyncEngine")
         XCTAssertEqual(LyricsState(userDefaults: ud).audioSyncEngine, .off)
 
@@ -392,7 +380,7 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(AudioSyncEngine.allCases, [.off, .lyricsAlignment])
     }
 
-    func testPersistedPreferencesWriteOnlyToInjectedUserDefaultsSuite() throws {
+    func testPersistedPreferencesWriteOnlyToInjectedUserDefaultsSuite() {
         let standard = UserDefaults.standard
         let trackedKeys = [
             "bartune.hoverMode",
@@ -444,8 +432,7 @@ final class LyricsStateTests: XCTestCase {
             }
         }
 
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+        let (state, ud) = makeIsolatedState()
 
         XCTAssertTrue(state.browserMusicEnabled)
         XCTAssertFalse(state.browserYouTubeVideosEnabled)
@@ -523,9 +510,8 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertFalse(reloaded.showElapsedTime)
     }
 
-    func testVocalIsolationModePersistsNonDefaultValuesAndMigratesLegacyBool() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testVocalIsolationModePersistsNonDefaultValuesAndMigratesLegacyBool() {
+        let (state, ud) = makeIsolatedState()
 
         XCTAssertEqual(state.vocalIsolationMode, .off)
 
@@ -535,25 +521,20 @@ final class LyricsStateTests: XCTestCase {
         state.vocalIsolationMode = .on
         XCTAssertEqual(LyricsState(userDefaults: ud).vocalIsolationMode, .on)
 
-        let legacyOnSuite = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let legacyOnDefaults = try XCTUnwrap(UserDefaults(suiteName: legacyOnSuite))
-        defer { legacyOnDefaults.removePersistentDomain(forName: legacyOnSuite) }
+        let legacyOnDefaults = InMemoryUserDefaults()
         legacyOnDefaults.set(true, forKey: "bartune.isolateVocals")
         XCTAssertEqual(LyricsState(userDefaults: legacyOnDefaults).vocalIsolationMode, .on)
 
         legacyOnDefaults.set("off", forKey: "bartune.vocalIsolationMode")
         XCTAssertEqual(LyricsState(userDefaults: legacyOnDefaults).vocalIsolationMode, .off)
 
-        let legacyOffSuite = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let legacyOffDefaults = try XCTUnwrap(UserDefaults(suiteName: legacyOffSuite))
-        defer { legacyOffDefaults.removePersistentDomain(forName: legacyOffSuite) }
+        let legacyOffDefaults = InMemoryUserDefaults()
         legacyOffDefaults.set(false, forKey: "bartune.isolateVocals")
         XCTAssertEqual(LyricsState(userDefaults: legacyOffDefaults).vocalIsolationMode, .off)
     }
 
-    func testLongIntroShowsOverlayBeforeFirstLyricLine() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testLongIntroShowsOverlayBeforeFirstLyricLine() {
+        let (state, ud) = makeIsolatedState()
 
         let track = TrackInfo(
             id: "track:long-intro",
@@ -585,9 +566,8 @@ final class LyricsStateTests: XCTestCase {
     // MARK: - Romanized lines timed by syllable
 
     /// The displayed text of `line`, shown after `before` (other lines of the same song).
-    private func romanizedText(of line: LyricLine, after before: [LyricLine] = [], set enable: (LyricsState) -> Void) throws -> String {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    private func romanizedText(of line: LyricLine, after before: [LyricLine] = [], set enable: (LyricsState) -> Void) -> String {
+        let (state, _) = makeIsolatedState()
         enable(state)
         state.applyAudioSyncedLines(before + [line])
         state.updatePlayback(isPlaying: true, position: line.timestamp + 0.1)
@@ -600,31 +580,29 @@ final class LyricsStateTests: XCTestCase {
         })
     }
 
-    func testRomajiKeepsALatinWordTimedBySyllableWhole() throws {
+    func testRomajiKeepsALatinWordTimedBySyllableWhole() {
         // A Japanese track (one line has kana) shows every line romanized, English lines included.
         let japanese = LyricLine(id: 0, timestamp: 2.0, text: "まだ消えない未来")
         var line = syllableLine("I'd sacrifice an angel", ["I'd ", "sa", "cri", "fice ", "an ", "an", "gel"])
         line = LyricLine(id: 1, timestamp: line.timestamp, text: line.text, words: line.words)
-        let text = try romanizedText(of: line, after: [japanese]) { $0.romanizeJapanese = true }
+        let text = romanizedText(of: line, after: [japanese]) { $0.romanizeJapanese = true }
         XCTAssertEqual(text, "I'd sacrifice an angel")
     }
 
-    func testKoreanRomanizationKeepsAWordTimedBySyllableWhole() throws {
+    func testKoreanRomanizationKeepsAWordTimedBySyllableWhole() {
         let line = syllableLine("사랑해 너를", ["사", "랑", "해 ", "너", "를"])
-        let text = try romanizedText(of: line) { $0.romanizeKorean = true }
+        let text = romanizedText(of: line) { $0.romanizeKorean = true }
         XCTAssertEqual(text.split(separator: " ").count, 2, text)
     }
 
-    func testPinyinKeepsASpaceAfterEachCharacterTimedOnItsOwn() throws {
+    func testPinyinKeepsASpaceAfterEachCharacterTimedOnItsOwn() {
         let line = syllableLine("我爱你", ["我", "爱", "你"])
-        let text = try romanizedText(of: line) { $0.romanizeChinese = true }
+        let text = romanizedText(of: line) { $0.romanizeChinese = true }
         XCTAssertEqual(text.split(separator: " ").count, 3, text)
     }
 
-    func testTrackOffsetsEvictionNeverRemovesJustSavedTrack() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testTrackOffsetsEvictionNeverRemovesJustSavedTrack() {
+        let ud = InMemoryUserDefaults()
 
         var initialOffsets: [String: Double] = [:]
         for i in 0..<500 {
@@ -644,9 +622,8 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(LyricsState.evictionVictim(in: ["track:newest", "track:older"], excluding: "track:newest"), "track:older")
     }
 
-    func testCursorLocalXDoesNotTriggerLyricsStateObjectWillChange() throws {
-        let (state, ud, suiteName) = try makeIsolatedState()
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testCursorLocalXDoesNotTriggerLyricsStateObjectWillChange() {
+        let (state, ud) = makeIsolatedState()
 
         var stateChangedCount = 0
         let cancellable = state.objectWillChange.sink { _ in
@@ -659,10 +636,8 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(stateChangedCount, 0)
     }
 
-    func testOverlayDisplayPreferenceAndHideInFullscreenPersist() throws {
-        let suiteName = "com.arya.bartune.tests.\(UUID().uuidString)"
-        let ud = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { ud.removePersistentDomain(forName: suiteName) }
+    func testOverlayDisplayPreferenceAndHideInFullscreenPersist() {
+        let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
         XCTAssertEqual(state.overlayDisplayPreference, .automatic)
