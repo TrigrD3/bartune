@@ -6393,6 +6393,36 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertEqual(manager.bufferedSampleCount, 500)
     }
 
+    func testRawMixOutlierLineIDsFlagsOnlyLinesOffTheNeighbourOffset() {
+        let lines = (0..<5).map { LyricLine(id: $0, timestamp: 20.0 + Double($0) * 5, text: "line \($0)") }
+        func word(_ id: Int, at start: Double) -> RecognizedAudioWord {
+            RecognizedAudioWord(text: "w", startTime: start, duration: 0.3, confidence: 0.9, sourceLineId: id)
+        }
+        func onsets(shift: Double) -> [Int: Double] {
+            [0: 20.0 + shift, 1: 25.0 + shift, 3: 35.0 + shift, 4: 40.0 + shift]
+        }
+
+        let stretched = AudioSyncManager.rawMixOutlierLineIDs(
+            [word(2, at: 27.5)], baseLines: lines, neighborOnsets: onsets(shift: 0.1)
+        )
+        XCTAssertEqual(stretched, [2])
+
+        let near = AudioSyncManager.rawMixOutlierLineIDs(
+            [word(2, at: 29.0)], baseLines: lines, neighborOnsets: onsets(shift: 0.1)
+        )
+        XCTAssertEqual(near, [])
+
+        let globalShift = AudioSyncManager.rawMixOutlierLineIDs(
+            [word(2, at: 32.0)], baseLines: lines, neighborOnsets: onsets(shift: 2.0)
+        )
+        XCTAssertEqual(globalShift, [])
+
+        let noNeighbours = AudioSyncManager.rawMixOutlierLineIDs(
+            [word(2, at: 32.0)], baseLines: lines, neighborOnsets: [:]
+        )
+        XCTAssertEqual(noNeighbours, [])
+    }
+
     @MainActor
     func testLoadingTrackWhilePausedDoesNotStartCaptureUntilPlaybackStarts() async {
         let state = LyricsState(userDefaults: defaults)
