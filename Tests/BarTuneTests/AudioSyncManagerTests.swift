@@ -6986,11 +6986,16 @@ final class AudioSyncManagerTests: XCTestCase {
             fakeCapture.emit(samples: batch, sampleRate: sampleRate)
         }
 
-        let synced = await waitUntil(timeout: 5) {
+        // Generous timeout: a loaded machine can slow the off-main chunk pipeline well past 5 s.
+        let synced = await waitUntil(timeout: 15) {
             cache.load(trackId: track.id)?.lockedLineIDs?.sorted() == [0, 1]
                 && manager.diagnostics.snapshot?.voicedFramePercent != nil
         }
         XCTAssertTrue(synced)
+        guard synced, state.rawLyricLines.count >= 2 else {
+            XCTFail("Chunk alignment did not lock lines 0 and 1; rawLyricLines.count = \(state.rawLyricLines.count)")
+            return
+        }
 
         let flags = offMainFlags.withLock { $0 }
         XCTAssertEqual(flags, [
