@@ -2297,3 +2297,78 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(result.lines[0].words[1].timestamp, 99.59, accuracy: 0.001)
     }
 }
+
+extension AudioLyricsAlignerTests {
+    private func guessLine(_ id: Int, at start: Double) -> LyricLine {
+        LyricLine(
+            id: id,
+            timestamp: start,
+            text: "Line \(id) words",
+            words: [
+                WordTimestamp(timestamp: start, duration: 0.3, text: "Line "),
+                WordTimestamp(timestamp: start + 0.4, duration: 0.3, text: "words")
+            ]
+        )
+    }
+
+    func testAnchoringUnlockedGuessesReturnsStrayGuessToCorroboratedStart() {
+        let sources = (0..<5).map { LyricLine(id: $0, timestamp: Double(10 + 2 * $0), text: "Line \($0) words", timingCorroborated: true) }
+        // Four locked lines set a +0.1 s track offset; unlocked line 2 is guessed 0.5 s early.
+        let guesses = [10.1, 12.1, 13.5, 16.1, 18.1].enumerated().map { guessLine($0.offset, at: $0.element) }
+
+        let anchored = LyricsAudioAligner.anchoringUnlockedGuesses(
+            in: guesses, sourceLines: sources, matchedLineIDs: Set(0..<5), lockedLineIDs: [0, 1, 3, 4]
+        )
+
+        XCTAssertEqual(anchored[2].words[0].timestamp, 14.1, accuracy: 0.001)
+        XCTAssertEqual(anchored[2].words[1].timestamp, 14.5, accuracy: 0.001)
+        XCTAssertEqual(Array(anchored[0..<2]), Array(guesses[0..<2]))
+        XCTAssertEqual(Array(anchored[3...]), Array(guesses[3...]))
+    }
+
+    func testAnchoringUnlockedGuessesTrimsPredecessorTailOverTheMovedStart() {
+        let sources = (0..<5).map { LyricLine(id: $0, timestamp: Double(10 + 2 * $0), text: "Line \($0) words", timingCorroborated: true) }
+        var guesses = [10.1, 12.1, 15.5, 16.1, 18.1].enumerated().map { guessLine($0.offset, at: $0.element) }
+        // Locked line 1 holds its last word to 15 s; unlocked line 2 returns to 14.1 s, inside that hold.
+        guesses[1] = LyricLine(id: 1, timestamp: 12.1, text: "Line 1 words", words: [
+            WordTimestamp(timestamp: 12.1, duration: 0.3, text: "Line "),
+            WordTimestamp(timestamp: 12.5, duration: 2.5, text: "words")
+        ])
+
+        let anchored = LyricsAudioAligner.anchoringUnlockedGuesses(
+            in: guesses, sourceLines: sources, matchedLineIDs: Set(0..<5), lockedLineIDs: [0, 1, 3, 4]
+        )
+
+        XCTAssertEqual(anchored[2].words[0].timestamp, 14.1, accuracy: 0.001)
+        XCTAssertEqual(anchored[1].words[0].timestamp, 12.1, accuracy: 0.001)
+        let predecessorEnd = anchored[1].words.last.map { $0.timestamp + ($0.duration ?? 0) } ?? 0
+        XCTAssertLessThanOrEqual(predecessorEnd, 14.1 + 0.001)
+    }
+
+    func testAnchoringUnlockedGuessesIgnoresAnOffsetOnlyUnlockedGuessesShare() {
+        let sources = (0..<5).map { LyricLine(id: $0, timestamp: Double(10 + 2 * $0), text: "Line \($0) words", timingCorroborated: true) }
+        // Most unlocked guesses share one 0.5 s early error: it is not a track offset.
+        let guesses = [9.5, 11.5, 13.5, 16.0, 18.0].enumerated().map { guessLine($0.offset, at: $0.element) }
+
+        let anchored = LyricsAudioAligner.anchoringUnlockedGuesses(
+            in: guesses, sourceLines: sources, matchedLineIDs: Set(0..<5), lockedLineIDs: []
+        )
+
+        XCTAssertEqual(anchored.map { $0.words[0].timestamp }, [10, 12, 14, 16, 18])
+    }
+
+    func testAnchoringUnlockedGuessesKeepsGuessWithoutCorroborationOrWhenLocked() {
+        let guesses = [10.1, 12.1, 13.5, 16.1, 18.1].enumerated().map { guessLine($0.offset, at: $0.element) }
+        let single = (0..<5).map { LyricLine(id: $0, timestamp: Double(10 + 2 * $0), text: "Line \($0) words") }
+        let corroborated = single.map {
+            LyricLine(id: $0.id, timestamp: $0.timestamp, text: $0.text, timingCorroborated: true)
+        }
+
+        XCTAssertEqual(LyricsAudioAligner.anchoringUnlockedGuesses(
+            in: guesses, sourceLines: single, matchedLineIDs: Set(0..<5), lockedLineIDs: []
+        ), guesses)
+        XCTAssertEqual(LyricsAudioAligner.anchoringUnlockedGuesses(
+            in: guesses, sourceLines: corroborated, matchedLineIDs: Set(0..<5), lockedLineIDs: [2]
+        ), guesses)
+    }
+}

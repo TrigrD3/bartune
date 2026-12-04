@@ -1914,6 +1914,47 @@ enum LyricsAudioAligner {
         return output
     }
 
+    /// An unlocked line whose guessed start strays further than the providers' own agreement
+    /// (`LyricsFetcher.corroborationTolerance`) from a provider start that a second provider corroborates,
+    /// shifted by the track offset its locked lines establish, returns to that start with its guessed word
+    /// spacing: two agreeing providers outweigh a guess the aligner could not lock. Unlocked guesses never
+    /// set the offset, since they can share one error.
+    static func anchoringUnlockedGuesses(
+        in lines: [LyricLine],
+        sourceLines: [LyricLine],
+        matchedLineIDs: Set<Int>,
+        lockedLineIDs: Set<Int>
+    ) -> [LyricLine] {
+        guard sourceLines.contains(where: \.timingCorroborated) else { return lines }
+        let sourceByID = Dictionary(sourceLines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func offset(_ line: LyricLine) -> Double? {
+            guard matchedLineIDs.contains(line.id), let source = sourceByID[line.id], source.words.isEmpty else { return nil }
+            return (line.words.first?.timestamp ?? line.timestamp) - source.timestamp
+        }
+        let lockedOffsets = lines.filter { lockedLineIDs.contains($0.id) }.compactMap(offset)
+        let trackOffset = lockedOffsets.count >= minLockedLinesForTrackOffset
+            ? LyricsForcedAligner.median(lockedOffsets) ?? 0 : 0
+        var output = lines
+        for idx in output.indices {
+            let line = output[idx]
+            guard !lockedLineIDs.contains(line.id), !line.words.isEmpty,
+                  let source = sourceByID[line.id], source.timingCorroborated,
+                  let lineOffset = offset(line),
+                  abs(lineOffset - trackOffset) > LyricsFetcher.corroborationTolerance
+            else { continue }
+            let target = max(0, source.timestamp + trackOffset)
+            let previousStart = idx > 0 ? output[idx - 1].timestamp : -Double.infinity
+            let nextStart = idx + 1 < output.count ? output[idx + 1].timestamp : Double.infinity
+            guard target > previousStart, target < nextStart else { continue }
+            let start = line.words.first?.timestamp ?? line.timestamp
+            output[idx] = shifted(line, to: line.timestamp + target - start)
+            reconcilePrecedingBoundary(
+                in: &output, before: idx, targetStart: target, ignoringStructuralTags: true, matchingRole: line.effectiveVocalRole
+            )
+        }
+        return output
+    }
+
     private static func shifted(_ line: LyricLine, to targetTimestamp: Double) -> LyricLine {
         let delta = targetTimestamp - line.timestamp
         guard abs(delta) >= 1e-6 else { return line }
