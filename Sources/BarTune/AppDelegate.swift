@@ -460,11 +460,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             audioSyncManager.updateSourceBundle(for: track)
         }
 
+        let displayDate = Date()
         state.updatePlayback(
             isPlaying: snapshot.isPlaying,
             position: snapshot.position,
             playbackRate: snapshot.playbackRate,
-            sampledAt: snapshot.sampledAt
+            sampledAt: snapshot.sampledAt,
+            syncAt: snapshot.sampledAt.map { max($0, displayDate) }
         )
         if let clockError, snapshot.isPlaying {
             let roundTrip = (snapshot.roundTrip ?? 0) * 1000

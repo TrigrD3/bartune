@@ -598,23 +598,11 @@ final class SpotifyMonitor {
                 validBrowserSnap.roundTrip = validBrowserSnap.roundTrip ?? browser.roundTrip
                 lastTrackWasBrowser = true
                 lastBrowserTrackId = validBrowserSnap.track?.id
-                lastSnapshot = validBrowserSnap
-                lastPollDate = resolvedSampledAt
-                if isStarted {
-                    updatePollTimer(isPlaying: validBrowserSnap.isPlaying)
-                    updateInterpolationTimer(isPlaying: validBrowserSnap.isPlaying)
-                }
-                onUpdate?(validBrowserSnap)
+                publishPollSnapshot(validBrowserSnap, sampledAt: resolvedSampledAt)
                 return
             }
             let snapshot = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
-            lastSnapshot = snapshot
-            lastPollDate = now
-            if isStarted {
-                updatePollTimer(isPlaying: false)
-                updateInterpolationTimer(isPlaying: false)
-            }
-            onUpdate?(snapshot)
+            publishPollSnapshot(snapshot, sampledAt: now)
             return
         }
 
@@ -656,13 +644,19 @@ final class SpotifyMonitor {
             sampledAt: now,
             roundTrip: native.roundTrip
         )
+        publishPollSnapshot(snapshot, sampledAt: now)
+    }
+
+    /// Publishes `snapshot` to observers before refreshing timers so `nextLineBoundaryInterval`
+    /// always schedules against the post-poll playback state and active line.
+    private func publishPollSnapshot(_ snapshot: PlaybackSnapshot, sampledAt: Date) {
         lastSnapshot = snapshot
-        lastPollDate = now
-        if isStarted {
-            updatePollTimer(isPlaying: isPlaying)
-            updateInterpolationTimer(isPlaying: isPlaying)
-        }
+        lastPollDate = sampledAt
         onUpdate?(snapshot)
+        if isStarted {
+            updatePollTimer(isPlaying: snapshot.isPlaying)
+            updateInterpolationTimer(isPlaying: snapshot.isPlaying)
+        }
     }
 
     private func emitInterpolated() {
