@@ -751,6 +751,75 @@ final class SpotifyMonitorTests: XCTestCase {
     }
 
     @MainActor
+    func testPollPublishesUpdateBeforeSchedulingBoundaryTimer() async throws {
+        let sep = "\u{1F}"
+        func payload(isPlaying: Bool, position: Double) -> String {
+            [
+                "SPOTIFY",
+                isPlaying ? "playing" : "paused",
+                "spotify:track:poll-order",
+                "Song",
+                "Artist",
+                "Album",
+                "180000",
+                String(format: "%.2f", position),
+                "",
+            ].joined(separator: sep)
+        }
+
+        let currentPayload = MonitorLockedBox(payload(isPlaying: false, position: 10.0))
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
+        state.lineTransitionStartsEarly = false
+        let lines = [
+            LyricLine(id: 0, timestamp: 10.0, text: "First"),
+            LyricLine(id: 1, timestamp: 11.0, text: "Second"),
+            LyricLine(id: 2, timestamp: 13.5, text: "Third"),
+        ]
+        let track = TrackInfo(id: "spotify:track:poll-order", title: "Song", artist: "Artist", album: "Album", duration: 180, artworkURL: nil)
+        state.setTrack(track, lyrics: lines)
+
+        let deps = SpotifyMonitor.Dependencies(
+            runningBundleIds: { ["com.spotify.client"] },
+            executeNativeScript: { currentPayload.withLock { $0 } },
+            pollBrowser: { _, _ in nil },
+            executeTransportScript: { _ in }
+        )
+        let monitor = SpotifyMonitor(dependencies: deps)
+        monitor.nextLineBoundaryInterval = { state.nextLineTransitionInterval() }
+        monitor.onUpdate = { snap in
+            state.updatePlayback(
+                isPlaying: snap.isPlaying,
+                position: snap.position,
+                playbackRate: snap.playbackRate,
+                sampledAt: snap.sampledAt
+            )
+        }
+        monitor.start()
+        defer { monitor.stop() }
+
+        let initialPaused = await monitorWaitUntil { monitor.interpolationTimer == nil && !monitor.isPolling }
+        XCTAssertTrue(initialPaused)
+
+        // 1. Paused -> playing poll must schedule interpolationTimer from the newly playing state (not nil from pre-poll paused state).
+        currentPayload.withLock { $0 = payload(isPlaying: true, position: 10.5) }
+        monitor.poll()
+        let resumed = await monitorWaitUntil { state.isPlaying && !monitor.isPolling }
+        XCTAssertTrue(resumed)
+        let resumeDelay = monitor.interpolationTimer?.fireDate.timeIntervalSinceNow ?? -1
+        XCTAssertGreaterThan(resumeDelay, 0.2, "Resuming playback must immediately arm the next boundary timer instead of reading pre-poll isPlaying=false")
+
+        // 2. Poll advancing activeLine across a boundary must schedule against the post-poll line (line 1 -> line 2 ≈ 2.4s, not stale line 0 -> line 1).
+        state.updatePlayback(isPlaying: true, position: 10.95)
+        XCTAssertEqual(state.currentLineId, 0)
+        currentPayload.withLock { $0 = payload(isPlaying: true, position: 11.10) }
+        monitor.poll()
+        let advanced = await monitorWaitUntil { state.currentLineId == 1 && !monitor.isPolling }
+        XCTAssertTrue(advanced)
+        let nextDelay = try XCTUnwrap(monitor.interpolationTimer?.fireDate.timeIntervalSinceNow)
+        XCTAssertGreaterThan(nextDelay, 1.5, "Boundary timer must be scheduled for line 2 (~2.4s), not left on stale line 1")
+    }
+
+    @MainActor
     private func monitorWaitUntil(timeout: TimeInterval = 2.0, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {

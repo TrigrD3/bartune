@@ -1767,7 +1767,15 @@ final class LyricsState: ObservableObject {
 
     /// `sampledAt` is when the player reported `position`, if earlier than now (a poll's midpoint):
     /// anchoring at the time the update arrives instead would leave the clock that far behind.
-    func updatePlayback(isPlaying: Bool, position: Double, playbackRate: Double = 1.0, sampledAt: Date? = nil) {
+    /// `syncAt`, when provided, picks the active lyric line at that instant instead of `sampledAt` so a
+    /// poll midpoint in the past cannot step the overlay line backwards across a just-crossed boundary.
+    func updatePlayback(
+        isPlaying: Bool,
+        position: Double,
+        playbackRate: Double = 1.0,
+        sampledAt: Date? = nil,
+        syncAt: Date? = nil
+    ) {
         let now = sampledAt ?? Date()
         let predicted = extrapolatedPlaybackPosition(at: now)
         let keepsClock = isPlaying && self.isPlaying
@@ -1800,7 +1808,7 @@ final class LyricsState: ObservableObject {
         }
         let lines = activeLines
         if isPlaying, !lines.isEmpty {
-            syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition(at: now)), in: lines)
+            syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition(at: syncAt ?? now)), in: lines)
         } else {
             clearActiveLineState()
         }
