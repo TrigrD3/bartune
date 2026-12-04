@@ -250,6 +250,37 @@ final class LyricsForcedAlignerTests: XCTestCase {
         }
     }
 
+    func testLatinReadingsAndSyllablesExpandSpelledInitialisms() {
+        let takeLine = ForcedAlignmentText.words(for: "T-A-K-E, take me", script: .latin)
+        XCTAssertEqual(takeLine.map(\.reading), ["tiakai", "take", "me"])
+        XCTAssertEqual(takeLine.map(\.display), ["T-A-K-E,", "take", "me"])
+        XCTAssertEqual(
+            ForcedAlignmentText.syllables(of: takeLine[0], script: .latin),
+            [
+                .init(display: "T-", letterCount: 2),
+                .init(display: "A-", letterCount: 1),
+                .init(display: "K-", letterCount: 2),
+                .init(display: "E,", letterCount: 1),
+            ]
+        )
+
+        let examples = [
+            ("Y-M-C-A", ["waiemsia"]),
+            ("B-T-S", ["bities"]),
+            ("S-O-S", ["esoes"]),
+            ("O-K", ["oka"]),
+            ("D-J", ["dije"]),
+            ("(O-K!)", ["oka"]),
+            // Non-initialisms keep normal pronunciation: compound words, stutters, and exclamations.
+            ("T-shirt x-ray C-C-COLD A-A-A O-O-H o-o-h", ["tshirt", "xray", "ccold", "aa", "ooh", "ooh"]),
+        ]
+        for (text, expected) in examples {
+            let words = ForcedAlignmentText.words(for: text, script: .latin)
+            XCTAssertEqual(words.map(\.reading), expected, text)
+            XCTAssertEqual(words.map(\.display).joined(separator: " "), text)
+        }
+    }
+
     func testOnlyLeadLyricsAreForcedWhenParenthesesContainBackingVocals() {
         let lead = ForcedAlignmentText.words(for: "(ooh) I'm on (yeah (oh) yeah) my way!", script: .latin)
         XCTAssertEqual(lead.map(\.display), ["I'm", "on", "my", "way!"])
@@ -3015,6 +3046,80 @@ final class LyricsForcedAlignerTests: XCTestCase {
         )
         let words = try await aligner.transcribe(fullChunk)
         XCTAssertEqual(words.map(\.text), ["ka", "fi", "mu", "ta", "la"])
+    }
+
+    func testSpelledInitialismStopsPrecedingRepeatedWordsFromStealingFollowingLineBeat() async throws {
+        let vocab = ForcedAlignmentText.vocabulary
+        let g = try XCTUnwrap(vocab["g"])
+        let o = try XCTUnwrap(vocab["o"])
+        let n = try XCTUnwrap(vocab["n"])
+        let a = try XCTUnwrap(vocab["a"])
+        let d = try XCTUnwrap(vocab["d"])
+        let t = try XCTUnwrap(vocab["t"])
+        let i = try XCTUnwrap(vocab["i"])
+        let k = try XCTUnwrap(vocab["k"])
+        let e = try XCTUnwrap(vocab["e"])
+        let m = try XCTUnwrap(vocab["m"])
+        let lines = [
+            LyricLine(id: -1, timestamp: 5.0, text: "la"),
+            LyricLine(id: 0, timestamp: 9.0, text: "go on, and on, and on"),
+            LyricLine(id: 1, timestamp: 10.2, text: "T-A-K-E, take me"),
+            LyricLine(id: 2, timestamp: 16.0, text: "ta"),
+        ]
+        let anchors: [Int: ClosedRange<Double>] = [-1: 5.0...5.1]
+
+        // Line 0 ("go on, and on, and on") sings moderately through 9.10..10.02 s, followed immediately by
+        // crisp spelled "T-A-K-E" at 10.30..10.70 s and "take me" at 10.80..10.94 s.
+        // Without spelled initialism expansion, "T-A-K-E," and "take" collide on [t, a, k, e], letting
+        // line 0's trailing "on, and on" latch onto 10.42..10.70 s and delay line 1 past "T-A-K-E".
+        let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
+        model.peaksForCall = [[
+            455: g, 456: o,
+            460: o, 464: n,
+            470: a, 471: n, 472: d,
+            477: o, 481: n,
+            487: a, 488: n, 489: d,
+            494: o, 500: n,
+            515: t, 517: i,
+            521: a,
+            526: k, 527: a,
+            535: i,
+            540: t, 541: a, 542: k, 543: e,
+            546: m, 547: e,
+            800: t, 801: a,
+        ]]
+        for f in [455, 456, 460, 464, 470, 471, 472, 477, 481, 487, 488, 489, 494, 500] {
+            model.logProbabilityByFrame[f] = -2.4
+        }
+        // Make "a" (521, 527) and "i" (535) strongly resonant while "take me" (540..547) is clear (-1.0)
+        for f in [515, 517, 521, 526, 527, 535] {
+            model.logProbabilityByFrame[f] = -0.3
+        }
+        // Extra "e" at 536 so literal "take" could also steal 535/536 while leaving "a","n","d" attractive to line 0
+        model.peaksForCall[0][522] = n
+        model.logProbabilityByFrame[522] = -0.4
+        model.peaksForCall[0][528] = n
+        model.logProbabilityByFrame[528] = -0.4
+        model.peaksForCall[0][536] = e
+        model.logProbabilityByFrame[536] = -0.4
+        for f in [540, 541, 542, 543, 546, 547] {
+            model.logProbabilityByFrame[f] = -1.0
+        }
+
+        let fullChunk = AudioSyncManager.AudioChunkRequest(
+            samples: (0..<(24 * 16000)).map { Float($0 % 7 + 1) / 8 },
+            sampleRate: 16000,
+            chunkStartTime: 0,
+            playbackRate: 1,
+            isFinal: true
+        )
+        let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: anchors, lineWindow: 1.5, holdBack: 2.0)
+        let words = try await aligner.transcribe(fullChunk)
+        let line0LastEnd = words.filter { $0.sourceLineId == 0 }.map { $0.startTime + $0.duration }.max() ?? 0
+        let line1First = words.first { $0.sourceLineId == 1 }
+        XCTAssertLessThanOrEqual(line0LastEnd, 10.10)
+        XCTAssertEqual(line1First?.startTime ?? 0, 10.30, accuracy: 0.04)
+        XCTAssertEqual(line1First?.syllables?.map(\.text), ["T-", "A-", "K-", "E,"])
     }
 
     private func chunk(start: Double, isFinal: Bool = false, startsNewSpan: Bool = false) -> AudioSyncManager.AudioChunkRequest {
