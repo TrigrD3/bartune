@@ -6243,6 +6243,157 @@ final class AudioSyncManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testLastingPauseFlushesBufferedPartialChunkAndFinishesRun() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10.0
+        state.playbackAnchorDate = Date()
+
+        let fakeCapture = FakeAudioCapture()
+        let engine = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
+        var deps = makeDependencies(capture: fakeCapture, launchAligner: { _, _ in engine }, chunkDurationSeconds: 1.0)
+        deps.pausedTailFlushDelay = .milliseconds(50)
+        let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        let started = await waitUntil { manager.isLiveSyncActive && manager.isCaptureRunning }
+        XCTAssertTrue(started)
+
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 500), sampleRate: 1000)
+        let buffered = await waitUntil { manager.bufferedSampleCount == 500 }
+        XCTAssertTrue(buffered)
+
+        state.updatePlayback(isPlaying: false, position: 10.5)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 10.5)
+
+        let flushed = await waitUntil { engine.callLog == ["chunk", "finishRunBeforeGap"] && !manager.isChunkProcessing }
+        XCTAssertTrue(flushed, "log: \(engine.callLog)")
+        XCTAssertEqual(manager.bufferedSampleCount, 0)
+    }
+
+    @MainActor
+    func testLastingPauseFinishesAudioTheAlignerHoldsWhenNothingIsBuffered() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10.0
+        state.playbackAnchorDate = Date()
+
+        let fakeCapture = FakeAudioCapture()
+        let engine = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
+        var deps = makeDependencies(capture: fakeCapture, launchAligner: { _, _ in engine }, chunkDurationSeconds: 1.0)
+        deps.pausedTailFlushDelay = .milliseconds(50)
+        let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        let started = await waitUntil { manager.isLiveSyncActive && manager.isCaptureRunning }
+        XCTAssertTrue(started)
+
+        // One full chunk leaves nothing buffered, but the aligner still holds its newest frames.
+        // Captured at 48 kHz, so the empty flush goes through real resampling to the aligner's rate.
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 48000), sampleRate: 48000)
+        let aligned = await waitUntil { engine.callLog == ["chunk"] && !manager.isChunkProcessing }
+        XCTAssertTrue(aligned, "log: \(engine.callLog)")
+        XCTAssertEqual(manager.bufferedSampleCount, 0)
+        XCTAssertTrue(engine.hasHeldAudio)
+
+        state.updatePlayback(isPlaying: false, position: 11.0)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 11.0)
+
+        let finished = await waitUntil { engine.callLog == ["chunk", "finishRunBeforeGap"] && !manager.isChunkProcessing }
+        XCTAssertTrue(finished, "log: \(engine.callLog)")
+        XCTAssertTrue(manager.isLiveSyncActive)
+    }
+
+    @MainActor
+    func testPausedTailFlushOfEndedSessionDoesNotCutShortNextSessionsPause() async throws {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10.0
+        state.playbackAnchorDate = Date()
+
+        let fakeCapture = FakeAudioCapture()
+        let first = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
+        let second = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in
+            Thread.sleep(forTimeInterval: 0.1)
+            return []
+        })
+        let launches = LockedBox(0)
+        var deps = makeDependencies(capture: fakeCapture, launchAligner: { _, _ in
+            launches.withLock { $0 += 1; return $0 } == 1 ? first : second
+        }, chunkDurationSeconds: 1.0)
+        deps.pausedTailFlushDelay = .milliseconds(1000)
+        let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
+        defer { manager.stop() }
+
+        // Session A pauses long enough for its paused tail to flush.
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        let startedA = await waitUntil { manager.isLiveSyncActive && manager.isCaptureRunning }
+        XCTAssertTrue(startedA)
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 500), sampleRate: 1000)
+        let bufferedA = await waitUntil { manager.bufferedSampleCount == 500 }
+        XCTAssertTrue(bufferedA)
+        state.updatePlayback(isPlaying: false, position: 10.5)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 10.5)
+        let flushedA = await waitUntil(timeout: 3) { first.callLog.contains("finishRunBeforeGap") }
+        XCTAssertTrue(flushedA, "log: \(first.callLog)")
+
+        // Session B starts playing on a new track, then pauses while a chunk is in flight.
+        manager.handleTrackChanged()
+        state.updatePlayback(isPlaying: true, position: 0)
+        let otherTrack = TrackInfo(id: "spotify:track:other", title: "Other", artist: "Artist", album: "Album", duration: 200, artworkURL: nil)
+        manager.handleTrackLoaded(track: otherTrack, rawLines: sampleLines())
+        let startedB = await waitUntil { manager.isLiveSyncActive && manager.isCaptureRunning }
+        XCTAssertTrue(startedB)
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 1500), sampleRate: 1000)
+        let processingB = await waitUntil { manager.isChunkProcessing }
+        XCTAssertTrue(processingB)
+        state.updatePlayback(isPlaying: false, position: 1.5)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 1.5)
+
+        // The in-flight chunk completes well before session B's own pause delay has passed.
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(second.callLog, ["chunk"])
+    }
+
+    @MainActor
+    func testResumeBeforePausedTailFlushDelayKeepsBufferedAudio() async throws {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10.0
+        state.playbackAnchorDate = Date()
+
+        let fakeCapture = FakeAudioCapture()
+        let engine = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
+        var deps = makeDependencies(capture: fakeCapture, launchAligner: { _, _ in engine }, chunkDurationSeconds: 1.0)
+        deps.pausedTailFlushDelay = .milliseconds(300)
+        let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        let started = await waitUntil { manager.isLiveSyncActive && manager.isCaptureRunning }
+        XCTAssertTrue(started)
+
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 500), sampleRate: 1000)
+        let buffered = await waitUntil { manager.bufferedSampleCount == 500 }
+        XCTAssertTrue(buffered)
+
+        state.updatePlayback(isPlaying: false, position: 10.5)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 10.5)
+        state.updatePlayback(isPlaying: true, position: 10.5)
+        manager.handlePlaybackStateChanged(isPlaying: true, position: 10.5)
+
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(engine.callLog, [])
+        XCTAssertEqual(manager.bufferedSampleCount, 500)
+    }
+
+    @MainActor
     func testLoadingTrackWhilePausedDoesNotStartCaptureUntilPlaybackStarts() async {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
