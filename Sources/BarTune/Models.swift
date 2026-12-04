@@ -440,14 +440,21 @@ enum VocalRoleClassifier {
 
             if wordsCoverText {
                 var backingWords: [WordTimestamp] = []
+                var hasCollapsedSourceWord = false
+                var rawLastEnd: Double?
                 for (wIdx, entry) in wordCharRanges.enumerated() {
                     let overlapStart = max(innerStartOffset, entry.startOffset)
                     let overlapEnd = min(innerEndOffset, entry.endOffset)
                     guard overlapStart < overlapEnd else { continue }
 
+                    if let explicitDur = entry.word.duration, explicitDur <= 0.001 {
+                        hasCollapsedSourceWord = true
+                    }
+
                     let wStart = entry.word.timestamp
                     let wFallbackEnd = (wIdx + 1 < wordCharRanges.count) ? wordCharRanges[wIdx + 1].word.timestamp : lineEnd
-                    let wEnd = entry.word.duration.map { wStart + $0 } ?? max(wStart + 0.03, wFallbackEnd)
+                    let rawWordEnd = entry.word.duration.map { wStart + $0 } ?? max(wStart + 0.03, wFallbackEnd)
+                    let wEnd = max(wStart + 0.03, rawWordEnd)
                     let wDur = max(0.03, wEnd - wStart)
                     let wLen = max(1, entry.endOffset - entry.startOffset)
 
@@ -459,12 +466,14 @@ enum VocalRoleClassifier {
                                 text: entry.word.text,
                                 vocalRole: .backing
                             ))
+                            rawLastEnd = max(rawLastEnd ?? rawWordEnd, rawWordEnd)
                         }
                     } else {
                         let startFrac = Double(overlapStart - entry.startOffset) / Double(wLen)
                         let endFrac = Double(overlapEnd - entry.startOffset) / Double(wLen)
                         let subStart = wStart + wDur * startFrac
                         let subDur = max(0.03, wDur * (endFrac - startFrac))
+                        let rawSubEnd = wStart + max(0.0, rawWordEnd - wStart) * endFrac
                         let sIdx = entry.word.text.index(entry.word.text.startIndex, offsetBy: overlapStart - entry.startOffset)
                         let eIdx = entry.word.text.index(entry.word.text.startIndex, offsetBy: overlapEnd - entry.startOffset)
                         let subText = String(entry.word.text[sIdx..<eIdx])
@@ -475,23 +484,39 @@ enum VocalRoleClassifier {
                                 text: subText,
                                 vocalRole: .backing
                             ))
+                            rawLastEnd = max(rawLastEnd ?? rawSubEnd, rawSubEnd)
                         }
                     }
                 }
 
-                if let firstWord = backingWords.first, let lastWord = backingWords.last {
-                    let lastWordEnd = lastWord.duration.map { lastWord.timestamp + $0 } ?? (lastWord.timestamp + 0.2)
-                    let bDur = max(0.2, lastWordEnd - firstWord.timestamp)
-                    backingLines.append(LyricLine(
-                        id: backingId,
-                        timestamp: firstWord.timestamp,
-                        duration: bDur,
-                        text: span.inner,
-                        words: backingWords,
-                        vocalRole: .backing,
-                        parentLineId: line.id
-                    ))
-                    continue
+                // Skip word-level backing timestamps when audio alignment crushed them into a
+                // zero-duration or heavily compressed sliver at the end of the line; fall back to
+                // proportional timing so the backing vocal neither starts late nor bleeds into the next line.
+                let fracStart = Double(spanStartOffset) / Double(totalChars)
+                let fracEnd = Double(spanEndOffset) / Double(totalChars)
+                let proportionalDur = max(0.2, lineDuration * (fracEnd - fracStart))
+                if !hasCollapsedSourceWord,
+                   let firstWord = backingWords.first,
+                   let lastWord = backingWords.last {
+                    let rawSpan = (rawLastEnd ?? lastWord.timestamp) - firstWord.timestamp
+                    let minAcceptableSpan = backingWords.count > 1
+                        ? max(0.08, proportionalDur * 0.4)
+                        : 0.08
+                    if rawSpan >= minAcceptableSpan || lineDuration < 0.4 {
+                        let lastWordEnd = lastWord.duration.map { lastWord.timestamp + $0 } ?? (lastWord.timestamp + 0.2)
+                        let clampedEnd = min(lineEnd, max(firstWord.timestamp + 0.05, lastWordEnd))
+                        let bDur = min(max(0.2, lastWordEnd - firstWord.timestamp), max(0.05, clampedEnd - firstWord.timestamp))
+                        backingLines.append(LyricLine(
+                            id: backingId,
+                            timestamp: firstWord.timestamp,
+                            duration: bDur,
+                            text: span.inner,
+                            words: backingWords,
+                            vocalRole: .backing,
+                            parentLineId: line.id
+                        ))
+                        continue
+                    }
                 }
             }
 

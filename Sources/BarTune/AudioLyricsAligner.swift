@@ -407,6 +407,11 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
 
     private func isReliable(expectedSourceLineCount: Int?, minimumAlignedLineCount: Int) -> Bool {
         guard !hasLowYieldLocks else { return false }
+        if engine == .lyricsAlignment,
+           let locked = lockedLineIDs, locked.isEmpty,
+           Set(attemptedLineIDs ?? []).count >= 10 {
+            return false
+        }
         let nonEmpty = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !nonEmpty.isEmpty else { return false }
         let offsetLimit = engine == .lyricsAlignment && Set(lockedLineIDs ?? []).count >= 2
@@ -887,6 +892,12 @@ enum LyricsAudioAligner {
                 return DisplayToken(display: token.display, normalized: isSung ? normal : "")
             }
         }
+        let leadTokenMask: [[Bool]] = regroupsCJKWords ? [] : displayTokens.map { tokens in
+            let lead = ForcedAlignmentText.leadDisplays(in: tokens.map(\.display))
+            return zip(tokens, lead).map { token, spoken in
+                ForcedAlignmentText.containsLead(token.display, withBackingVocalsRemoved: spoken)
+            }
+        }
 
         var nextNonEmptyTimestamp: [Double?] = Array(repeating: nil, count: lines.count)
         var upcomingByRole: [VocalRole: Double] = [:]
@@ -1047,12 +1058,20 @@ enum LyricsAudioAligner {
                     let matches = matchLineTokens(matchTokens, in: source, window: windowStart...windowEnd, expectedStart: expectedStart)
                     guard matches.count >= minMatches else { continue }
                     let matchMap = Dictionary(uniqueKeysWithValues: matches.map { ($0.tokenIndex, $0.word) })
+                    let backingTokenIndices: Set<Int> = isLineOwnedMatch
+                        ? Set(lineTokens.indices.filter { idx in
+                            !leadTokenMask[lineIdx][idx]
+                                && (!lineTokens[idx].normalized.isEmpty
+                                    || !ForcedAlignmentText.displaySymbols(in: lineTokens[idx].display).isEmpty)
+                        })
+                        : []
                     let builtWords = interpolateWordTimestamps(
                         tokens: lineTokens,
                         matches: matchMap,
                         fallbackSpan: max(shiftedStart, floor)...max(shiftedEnd, floor + 0.4),
                         minStart: floor,
-                        splitsSyllables: splitsSyllables
+                        splitsSyllables: splitsSyllables,
+                        backingTokenIndices: backingTokenIndices
                     )
                     let newLineStart = builtWords.first?.timestamp ?? shiftedStart
                     let rawEnd = builtWords.last.map { $0.timestamp + ($0.duration ?? 0.2) } ?? shiftedEnd
@@ -1451,7 +1470,8 @@ enum LyricsAudioAligner {
         matches: [Int: RecognizedAudioWord],
         fallbackSpan: ClosedRange<Double>,
         minStart: Double = 0.0,
-        splitsSyllables: Bool
+        splitsSyllables: Bool,
+        backingTokenIndices: Set<Int> = []
     ) -> [WordTimestamp] {
         guard !tokens.isEmpty else { return [] }
         let anchorIndices = matches.keys.sorted()
@@ -1506,10 +1526,48 @@ enum LyricsAudioAligner {
             let anchorEnd = ends[lastAnchor]
             let trailingCount = tokens.count - 1 - lastAnchor
             let step = max(0.08, min(0.35, avgWordDur))
-            for offset in 1...trailingCount {
-                let idx = lastAnchor + offset
-                starts[idx] = anchorEnd + Double(offset - 1) * step
-                ends[idx] = anchorEnd + Double(offset) * step
+            let trailingRange = (lastAnchor + 1)..<tokens.count
+            let isTrailingBacking = trailingRange.contains { backingTokenIndices.contains($0) }
+            if isTrailingBacking {
+                // Inline backing vocals were stripped from CTC alignment, so the last lead word often
+                // absorbs their tail energy. Place them proportionally inside the line span instead of
+                // appending after `anchorEnd` where the next line's boundary crushes them to 0s.
+                let lineStart = starts[0]
+                let leadCharCount = tokens[0...lastAnchor].reduce(0) { $0 + $1.display.count }
+                let totalCharCount = max(1, tokens.reduce(0) { $0 + $1.display.count })
+                let fracStart = Double(leadCharCount) / Double(totalCharCount)
+                let lastSylStart = matches[lastAnchor]?.syllables?.last?.startTime
+                let lastAnchorMinEnd = max(
+                    starts[lastAnchor] + min(0.25, avgWordDur),
+                    lastSylStart.map { $0 + 0.12 } ?? 0
+                )
+                let minBackingRoom = Double(trailingCount) * 0.12
+                let proportionalInAnchor = lineStart + max(0.2, anchorEnd - lineStart) * fracStart
+                let backingEnd: Double = if anchorEnd - max(proportionalInAnchor, lastAnchorMinEnd) >= minBackingRoom {
+                    anchorEnd
+                } else {
+                    max(anchorEnd, min(fallbackSpan.upperBound, anchorEnd + Double(trailingCount) * step))
+                }
+                let proportionalStart = lineStart + max(0.2, backingEnd - lineStart) * fracStart
+                let availableAfterLastAnchor = max(0.0, backingEnd - starts[lastAnchor])
+                let minStartForLead = min(lastAnchorMinEnd, starts[lastAnchor] + availableAfterLastAnchor * 0.5)
+                let backingStart = min(
+                    max(starts[lastAnchor] + min(0.05, availableAfterLastAnchor * 0.5), backingEnd - 0.05),
+                    max(proportionalStart, minStartForLead)
+                )
+                let span = max(0.05 * Double(trailingCount), backingEnd - backingStart)
+                let backingStep = span / Double(trailingCount)
+                for offset in 1...trailingCount {
+                    let idx = lastAnchor + offset
+                    starts[idx] = backingStart + Double(offset - 1) * backingStep
+                    ends[idx] = backingStart + Double(offset) * backingStep
+                }
+            } else {
+                for offset in 1...trailingCount {
+                    let idx = lastAnchor + offset
+                    starts[idx] = anchorEnd + Double(offset - 1) * step
+                    ends[idx] = anchorEnd + Double(offset) * step
+                }
             }
         }
 
