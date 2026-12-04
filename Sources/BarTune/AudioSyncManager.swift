@@ -90,6 +90,113 @@ enum AudioLevel {
         // The vocal separator also needs a representable inverse to restore the capture level.
         return gain.isFinite && gain > 0 && (1 / gain).isFinite ? gain : 1
     }
+
+    /// Scales consecutive chunks in one contiguous capture span with a consistent gain so adjacent
+    /// chunks inside a 24-second alignment window do not introduce step-gain jumps.
+    /// Locks gain on the first active chunk (peak > 0.0001) and only lowers it if a later burst
+    /// would exceed `maxScaledPeak`.
+    static func applySpanGain(
+        _ samples: [Float],
+        currentGain: inout Float?,
+        maxGain: Float = 100,
+        maxScaledPeak: Float = 10
+    ) -> [Float] {
+        guard !samples.isEmpty else { return samples }
+        var peak: Float = 0
+        vDSP_maxmgv(samples, 1, &peak, vDSP_Length(samples.count))
+        guard peak.isFinite, peak > 0.0001 else { return samples }
+        if currentGain == nil {
+            currentGain = normalizationGain(peak: peak, maxGain: maxGain)
+        }
+        guard var gain = currentGain, gain.isFinite, gain > 0 else { return samples }
+        if peak * gain > maxScaledPeak {
+            gain = maxScaledPeak / peak
+            currentGain = gain
+        }
+        guard gain != 1 else { return samples }
+        var scaled = [Float](repeating: 0, count: samples.count)
+        vDSP_vsmul(samples, 1, &gain, &scaled, 1, vDSP_Length(samples.count))
+        return scaled
+    }
+}
+
+/// Bounded rolling buffer of 16 kHz raw mono mix kept while Vocal Isolation is active, so missed
+/// lines (e.g., wide-stereo choruses attenuated by separation) can be retried on raw mix.
+struct RawMixBuffer: Sendable {
+    struct Segment: Sendable {
+        var startTime: Double
+        let rate: Double
+        var samples: [Float]
+
+        var endTime: Double {
+            startTime + Double(samples.count) / Double(LyricsForcedAligner.sampleRate) * rate
+        }
+    }
+
+    private static let maxSamples = 60 * LyricsForcedAligner.sampleRate
+    private(set) var segments: [Segment] = []
+
+    var latestEndTime: Double? { segments.last?.endTime }
+
+    mutating func append(samples: [Float], startTime: Double, rate: Double) {
+        guard !samples.isEmpty, rate > 0 else { return }
+        if var last = segments.last,
+           abs(startTime - last.endTime) <= 0.5,
+           abs(rate - last.rate) <= 0.001 {
+            last.samples.append(contentsOf: samples)
+            segments[segments.count - 1] = last
+        } else {
+            segments.append(Segment(startTime: startTime, rate: rate, samples: samples))
+        }
+        trimToBudget()
+    }
+
+    mutating func merge(_ other: RawMixBuffer) {
+        for segment in other.segments {
+            append(samples: segment.samples, startTime: segment.startTime, rate: segment.rate)
+        }
+    }
+
+    func slice(
+        from startTime: Double,
+        to endTime: Double,
+        requiringStart: Double? = nil,
+        requiringEnd: Double? = nil
+    ) -> (startTime: Double, rate: Double, samples: [Float])? {
+        guard endTime > startTime else { return nil }
+        let reqStart = requiringStart ?? startTime
+        let reqEnd = requiringEnd ?? endTime
+        let sr = Double(LyricsForcedAligner.sampleRate)
+        for segment in segments.reversed() {
+            guard segment.startTime <= reqStart + 0.5, segment.endTime >= reqEnd - 0.5 else { continue }
+            let clampedStart = max(segment.startTime, startTime)
+            let clampedEnd = min(segment.endTime, endTime)
+            guard clampedEnd > clampedStart else { continue }
+            let startIdx = max(0, Int(((clampedStart - segment.startTime) / segment.rate * sr).rounded(.down)))
+            let endIdx = min(segment.samples.count, Int(((clampedEnd - segment.startTime) / segment.rate * sr).rounded(.up)))
+            guard endIdx > startIdx else { continue }
+            let actualStart = segment.startTime + Double(startIdx) / sr * segment.rate
+            return (actualStart, segment.rate, Array(segment.samples[startIdx..<endIdx]))
+        }
+        return nil
+    }
+
+    private mutating func trimToBudget() {
+        var total = segments.reduce(0) { $0 + $1.samples.count }
+        while total > Self.maxSamples, !segments.isEmpty {
+            let excess = total - Self.maxSamples
+            if segments[0].samples.count <= excess {
+                total -= segments[0].samples.count
+                segments.removeFirst()
+            } else {
+                let drop = excess
+                let sr = Double(LyricsForcedAligner.sampleRate)
+                segments[0].startTime += Double(drop) / sr * segments[0].rate
+                segments[0].samples.removeFirst(drop)
+                total -= drop
+            }
+        }
+    }
 }
 
 enum AudioSampleExtractor {
@@ -965,6 +1072,9 @@ final class AudioSyncManager {
         let pitch: VocalPitchContour.Segment?
         let chroma: AudioChromaProfile
         let usedVocalIsolation: Bool
+        let rawMix: RawMixBuffer
+        let rawMixRetriedLineIDs: Set<Int>
+        let spanGain: Float?
     }
 
     private var cacheLoadTask: Task<Void, Never>?
@@ -984,6 +1094,9 @@ final class AudioSyncManager {
     private var cachedPrecomputedLineTokens: [[LyricsAudioAligner.DisplayToken]] = []
     private var cachedPrecomputedChromaTokens: [[String]] = []
     private var chromaProfile = AudioChromaProfile()
+    private var recognitionSpanGain: Float?
+    private var rawMixBuffer = RawMixBuffer()
+    private var rawMixRetriedLineIDs: Set<Int> = []
     private var silencePermissionFlagged = false
     private var chunkDurationSeconds: Double { dependencies.chunkDurationSeconds }
 
@@ -1178,6 +1291,9 @@ final class AudioSyncManager {
         baseLines = rawLines
         clearSessionAlignment()
         chromaProfile = AudioChromaProfile()
+        recognitionSpanGain = nil
+        rawMixBuffer = RawMixBuffer()
+        rawMixRetriedLineIDs = []
         cachedChromaTemplates = []
         anchoredLines = [:]
         priorUnlockedLines = [:]
@@ -2031,6 +2147,10 @@ final class AudioSyncManager {
         let precomputedChromaTokens = cachedPrecomputedChromaTokens
         let snapshotObservedVocalIsolation = observedVocalIsolationInSession
         let snapshotCachedVocalIsolation = cachedRecordUsedVocalIsolation
+        let snapshotSpanGain = startsNewSpan ? nil : recognitionSpanGain
+        let snapshotRawMix = rawMixBuffer
+        let snapshotRawMixRetried = rawMixRetriedLineIDs
+        let launchFallbackAligner = dependencies.launchLyricsAligner
 
         // Run vocal isolation, pitch analysis, chroma extraction, normalization, Core ML inference,
         // CTC Viterbi, waveform refinement, alignment, and cache record prep at `.background` QoS so
@@ -2056,6 +2176,13 @@ final class AudioSyncManager {
                 )
                 return nil
             }
+            var updatedRawMix = snapshotRawMix
+            var chunkRawMix = RawMixBuffer()
+            if audio.vocalSeparationSeconds != nil,
+               let raw16 = Self.rawMid16k(mid: rawChunk, sampleRate: sampleRate, resample: resample) {
+                chunkRawMix.append(samples: raw16, startTime: chunkStart, rate: requestPlaybackRate)
+                updatedRawMix.append(samples: raw16, startTime: chunkStart, rate: requestPlaybackRate)
+            }
             let usedVocalIsolation = (audio.vocalSeparationSeconds != nil)
                 || snapshotObservedVocalIsolation
                 || snapshotCachedVocalIsolation
@@ -2079,8 +2206,10 @@ final class AudioSyncManager {
                 start: chunkStart,
                 rate: requestPlaybackRate
             )
+            var updatedSpanGain = snapshotSpanGain
+            let scaledSamples = AudioLevel.applySpanGain(audio.samples, currentGain: &updatedSpanGain)
             let request = AudioChunkRequest(
-                samples: AudioLevel.normalizedForRecognition(audio.samples),
+                samples: scaledSamples,
                 sampleRate: audio.sampleRate,
                 chunkStartTime: chunkStart,
                 playbackRate: requestPlaybackRate,
@@ -2106,12 +2235,14 @@ final class AudioSyncManager {
             var updatedChroma = chromaProfile
             updatedChroma.merge(chunkChroma)
             let voicedFramePercent = updatedPitch.voicedFraction.map { $0 * 100 }
-            let updatedRecognizedWords = recognizedWords + words
+            var chunkWords = words
+            var updatedRecognizedWords = recognizedWords + words
 
             var updatedAttemptedLineIDs = attemptedLineIDs
             var updatedAttemptedThisPlay = attemptedThisPlay
             var updatedConfidentLineIDs = confidentLineIDs
             var updatedNearlyConfidentLineIDs = nearlyConfidentLineIDs
+            var updatedRawMixRetried = snapshotRawMixRetried
             var newAttempts: Set<Int> = []
             let reporter = engine as? LineAttemptReporting
             if let reporter {
@@ -2123,36 +2254,70 @@ final class AudioSyncManager {
                 updatedNearlyConfidentLineIDs.formUnion(reporter.nearlyConfidentLineIDs)
             }
 
-            let alignmentUpdate: LyricsAlignmentUpdate?
+            var alignmentUpdate: LyricsAlignmentUpdate?
             if !baseLines.isEmpty,
                !Task.isCancelled,
                batchState.isCurrentGeneration(generation, trackId: trackId) {
                 let envelopeSnapshot = batchState.vocalEnvelopeSnapshot()
-                alignmentUpdate = Self.computeLyricsAlignmentUpdate(AlignmentInput(
-                    trackId: trackId,
-                    baseLines: baseLines,
-                    anchoredLines: anchoredLines,
-                    priorUnlockedLines: priorUnlockedLines,
-                    priorHeardWords: priorHeardWords,
-                    lockedThisPlay: lockedThisPlay,
-                    acceptedSessionLines: acceptedSessionLines,
-                    attemptedLineIDs: updatedAttemptedLineIDs,
-                    attemptedThisPlay: updatedAttemptedThisPlay,
-                    confidentLineIDs: updatedConfidentLineIDs,
-                    nearlyConfidentLineIDs: updatedNearlyConfidentLineIDs,
-                    newAttempts: newAttempts,
-                    recognizedWords: updatedRecognizedWords,
-                    vocalEnvelope: envelopeSnapshot,
-                    vocalPitchContour: updatedPitch,
-                    chromaProfile: updatedChroma,
-                    cachedChromaTemplates: cachedChromaTemplates,
-                    cachedAlignedLineCount: cachedAlignedLineCount,
-                    splitsSyllables: splitsSyllables,
-                    reporter: reporter,
-                    precomputedLineTokens: precomputedLineTokens,
-                    precomputedChromaTokens: precomputedChromaTokens,
-                    usedVocalIsolation: usedVocalIsolation
-                ))
+                let makeInput: ([RecognizedAudioWord], Set<Int>, Set<Int>) -> AlignmentInput = { heard, confident, nearly in
+                    AlignmentInput(
+                        trackId: trackId,
+                        baseLines: baseLines,
+                        anchoredLines: anchoredLines,
+                        priorUnlockedLines: priorUnlockedLines,
+                        priorHeardWords: priorHeardWords,
+                        lockedThisPlay: lockedThisPlay,
+                        acceptedSessionLines: acceptedSessionLines,
+                        attemptedLineIDs: updatedAttemptedLineIDs,
+                        attemptedThisPlay: updatedAttemptedThisPlay,
+                        confidentLineIDs: confident,
+                        nearlyConfidentLineIDs: nearly,
+                        newAttempts: newAttempts,
+                        recognizedWords: heard,
+                        vocalEnvelope: envelopeSnapshot,
+                        vocalPitchContour: updatedPitch,
+                        chromaProfile: updatedChroma,
+                        cachedChromaTemplates: cachedChromaTemplates,
+                        cachedAlignedLineCount: cachedAlignedLineCount,
+                        splitsSyllables: splitsSyllables,
+                        reporter: reporter,
+                        precomputedLineTokens: precomputedLineTokens,
+                        precomputedChromaTokens: precomputedChromaTokens,
+                        usedVocalIsolation: usedVocalIsolation
+                    )
+                }
+                alignmentUpdate = Self.computeLyricsAlignmentUpdate(
+                    makeInput(updatedRecognizedWords, updatedConfidentLineIDs, updatedNearlyConfidentLineIDs)
+                )
+                if usedVocalIsolation,
+                   !Task.isCancelled,
+                   batchState.isCurrentGeneration(generation, trackId: trackId),
+                   let currentUpdate = alignmentUpdate,
+                   case let .updated(result, _, _, _, _, _, _) = currentUpdate.outcome {
+                    let lockedNow = anchoredLines.merging(currentUpdate.lockedThisPlay) { old, _ in old }
+                    let lockedAnchors = lockedNow.compactMapValues(Self.sungSpan)
+                    let fallback = await Self.recoverMissedLinesOnRawMix(RawMixFallbackInput(
+                        baseLines: baseLines,
+                        matchedLineIDs: Set(result.matchedLineIDs),
+                        attemptedLineIDs: updatedAttemptedLineIDs,
+                        lockedAnchors: lockedAnchors,
+                        rawMixBuffer: updatedRawMix,
+                        alreadyRetriedLineIDs: updatedRawMixRetried,
+                        isFinal: isFinal,
+                        launchAligner: launchFallbackAligner
+                    ))
+                    updatedRawMixRetried.formUnion(fallback.retriedLineIDs)
+                    if !fallback.words.isEmpty, !Task.isCancelled, batchState.isCurrentGeneration(generation, trackId: trackId) {
+                        chunkWords.append(contentsOf: fallback.words)
+                        updatedRecognizedWords.append(contentsOf: fallback.words)
+                        updatedRecognizedWords.sort { $0.startTime < $1.startTime }
+                        updatedConfidentLineIDs.formUnion(fallback.confidentLineIDs)
+                        updatedNearlyConfidentLineIDs.formUnion(fallback.nearlyConfidentLineIDs)
+                        alignmentUpdate = Self.computeLyricsAlignmentUpdate(
+                            makeInput(updatedRecognizedWords, updatedConfidentLineIDs, updatedNearlyConfidentLineIDs)
+                        )
+                    }
+                }
             } else {
                 alignmentUpdate = nil
             }
@@ -2163,6 +2328,12 @@ final class AudioSyncManager {
             let finalAttemptedThisPlay = updatedAttemptedThisPlay
             let finalConfident = updatedConfidentLineIDs
             let finalNearlyConfident = updatedNearlyConfidentLineIDs
+            let finalRecognizedWords = updatedRecognizedWords
+            let finalChunkWords = chunkWords
+            let finalAlignmentUpdate = alignmentUpdate
+            let finalSpanGain = updatedSpanGain
+            let finalRawMix = updatedRawMix
+            let finalRawMixRetried = updatedRawMixRetried
             let appliedOnMain = await MainActor.run { [weak self] () -> Bool in
                 guard let self, self.syncGeneration == generation else { return false }
                 self.chunkProcessingTask = nil
@@ -2173,21 +2344,24 @@ final class AudioSyncManager {
                 else { return true }
                 self.vocalPitchContour = finalPitch
                 self.chromaProfile = finalChroma
+                self.recognitionSpanGain = finalSpanGain
+                self.rawMixBuffer = finalRawMix
+                self.rawMixRetriedLineIDs = finalRawMixRetried
                 self.diagnostics.update {
                     $0.voicedFramePercent = voicedFramePercent
                     $0.vocalSeparationSeconds = audio.vocalSeparationSeconds
-                    $0.record(words: words, replacing: false)
+                    $0.record(words: finalChunkWords, replacing: false)
                 }
                 if audio.vocalSeparationSeconds != nil {
                     self.observedVocalIsolationInSession = true
                 }
-                self.recognizedWords = updatedRecognizedWords
+                self.recognizedWords = finalRecognizedWords
                 self.attemptedLineIDs = finalAttempted
                 self.attemptedThisPlay = finalAttemptedThisPlay
                 self.confidentLineIDs = finalConfident
                 self.nearlyConfidentLineIDs = finalNearlyConfident
-                if !self.silencePermissionFlagged, !self.baseLines.isEmpty, let alignmentUpdate {
-                    self.applyLyricsAlignmentUpdate(alignmentUpdate, trackId: trackId)
+                if !self.silencePermissionFlagged, !self.baseLines.isEmpty, let finalAlignmentUpdate {
+                    self.applyLyricsAlignmentUpdate(finalAlignmentUpdate, trackId: trackId)
                 }
                 self.dispatchChunkIfReady(trackId: trackId, generation: generation)
                 return true
@@ -2195,10 +2369,13 @@ final class AudioSyncManager {
             return appliedOnMain
                 ? nil
                 : ChunkOutcome(
-                    words: words,
+                    words: finalChunkWords,
                     pitch: pitch,
                     chroma: chunkChroma,
-                    usedVocalIsolation: audio.vocalSeparationSeconds != nil
+                    usedVocalIsolation: audio.vocalSeparationSeconds != nil,
+                    rawMix: chunkRawMix,
+                    rawMixRetriedLineIDs: finalRawMixRetried,
+                    spanGain: finalSpanGain
                 )
         }
     }
@@ -2294,6 +2471,152 @@ final class AudioSyncManager {
         guard let samples = resample(mid, sampleRate, target), !samples.isEmpty else { return nil }
         let sideSamples = (side.count == mid.count && !side.isEmpty) ? (resample(side, sampleRate, target) ?? []) : []
         return RecognitionAudioResult(samples: samples, side: sideSamples, sampleRate: Int(target), vocalSeparationSeconds: nil)
+    }
+
+    private nonisolated static func rawMid16k(
+        mid: [Float],
+        sampleRate: Double,
+        resample: ([Float], Double, Double) -> [Float]?
+    ) -> [Float]? {
+        let target = Double(LyricsForcedAligner.sampleRate)
+        guard !mid.isEmpty else { return nil }
+        if abs(sampleRate - target) <= 0.5 { return mid }
+        return resample(mid, sampleRate, target)
+    }
+
+    private struct RawMixFallbackInput: Sendable {
+        let baseLines: [LyricLine]
+        let matchedLineIDs: Set<Int>
+        let attemptedLineIDs: Set<Int>
+        let lockedAnchors: [Int: ClosedRange<Double>]
+        let rawMixBuffer: RawMixBuffer
+        let alreadyRetriedLineIDs: Set<Int>
+        let isFinal: Bool
+        let launchAligner: @Sendable ([LyricLine], [Int: ClosedRange<Double>]) async -> AudioChunkTranscribing?
+    }
+
+    private struct RawMixFallbackResult: Sendable {
+        let words: [RecognizedAudioWord]
+        let retriedLineIDs: Set<Int>
+        let confidentLineIDs: Set<Int>
+        let nearlyConfidentLineIDs: Set<Int>
+    }
+
+    /// Retries attempted lines that Vocal Isolation dropped using the retained raw 16 kHz mono mix.
+    /// Only words belonging to those missed lines are returned so isolated alignments stay untouched.
+    private nonisolated static func recoverMissedLinesOnRawMix(
+        _ input: RawMixFallbackInput
+    ) async -> RawMixFallbackResult {
+        let baseLines = input.baseLines
+        let matchedLineIDs = input.matchedLineIDs
+        let attemptedLineIDs = input.attemptedLineIDs
+        let lockedAnchors = input.lockedAnchors
+        let rawMixBuffer = input.rawMixBuffer
+        let alreadyRetriedLineIDs = input.alreadyRetriedLineIDs
+        let isFinal = input.isFinal
+        let launchAligner = input.launchAligner
+        guard !rawMixBuffer.segments.isEmpty else {
+            return RawMixFallbackResult(words: [], retriedLineIDs: [], confidentLineIDs: [], nearlyConfidentLineIDs: [])
+        }
+        let maxMatchedID = matchedLineIDs.max()
+        let latestRawEnd = rawMixBuffer.latestEndTime ?? -Double.infinity
+        var eligibleIndices: [Int] = []
+        for index in baseLines.indices {
+            let line = baseLines[index]
+            guard attemptedLineIDs.contains(line.id),
+                  !matchedLineIDs.contains(line.id),
+                  !alreadyRetriedLineIDs.contains(line.id),
+                  lockedAnchors[line.id] == nil
+            else { continue }
+            let nextStart = index + 1 < baseLines.count ? baseLines[index + 1].timestamp : line.timestamp + 4.0
+            let estimatedEnd = line.duration.map { $0 > 0 ? line.timestamp + $0 : nextStart } ?? nextStart
+            let hasRightContext = isFinal
+                || (maxMatchedID.map { $0 > line.id } ?? false)
+                || latestRawEnd >= estimatedEnd + 2.0
+            if hasRightContext {
+                eligibleIndices.append(index)
+            }
+        }
+        guard !eligibleIndices.isEmpty else {
+            return RawMixFallbackResult(words: [], retriedLineIDs: [], confidentLineIDs: [], nearlyConfidentLineIDs: [])
+        }
+
+        // Group nearby missed lines so multi-line chorus stretches align jointly on raw mix.
+        var runs: [[Int]] = []
+        for idx in eligibleIndices {
+            if var lastRun = runs.last, let prev = lastRun.last,
+               idx - prev <= 2 || baseLines[idx].timestamp - baseLines[prev].timestamp <= 4.0 {
+                lastRun.append(idx)
+                runs[runs.count - 1] = lastRun
+            } else {
+                runs.append([idx])
+            }
+        }
+
+        var recoveredWords: [RecognizedAudioWord] = []
+        var retriedIDs: Set<Int> = []
+        var confidentIDs: Set<Int> = []
+        var nearlyConfidentIDs: Set<Int> = []
+        let chunkStep = 12 * LyricsForcedAligner.sampleRate
+
+        for run in runs {
+            guard !Task.isCancelled, let firstIdx = run.first, let lastIdx = run.last else { break }
+            let firstID = baseLines[firstIdx].id
+            let lastID = baseLines[lastIdx].id
+            let prevAnchor = lockedAnchors.keys.filter { $0 < firstID }.max().flatMap { lockedAnchors[$0] }
+            let nextAnchor = lockedAnchors.keys.filter { $0 > lastID }.min().flatMap { lockedAnchors[$0] }
+            let winStart = max(0, (prevAnchor?.lowerBound ?? (baseLines[firstIdx].timestamp - 2.0)) - 1.0)
+            let nextLineStart = lastIdx + 1 < baseLines.count ? baseLines[lastIdx + 1].timestamp : baseLines[lastIdx].timestamp + 5.0
+            let runEnd = baseLines[lastIdx].duration.map { $0 > 0 ? baseLines[lastIdx].timestamp + $0 : nextLineStart } ?? nextLineStart
+            let winEnd = (nextAnchor?.upperBound ?? max(nextLineStart, baseLines[lastIdx].timestamp + 5.0)) + 1.0
+            guard let slice = rawMixBuffer.slice(
+                from: winStart,
+                to: winEnd,
+                requiringStart: baseLines[firstIdx].timestamp,
+                requiringEnd: runEnd
+            ) else { continue }
+
+            let runIDs = Set(run.map { baseLines[$0].id })
+            retriedIDs.formUnion(runIDs)
+            guard let fallbackEngine = await launchAligner(baseLines, lockedAnchors) else { continue }
+            defer { fallbackEngine.shutdown() }
+
+            var fbGain: Float?
+            var fbWords: [RecognizedAudioWord] = []
+            var offset = 0
+            let sr = Double(LyricsForcedAligner.sampleRate)
+            while offset < slice.samples.count {
+                guard !Task.isCancelled else { break }
+                let end = min(slice.samples.count, offset + chunkStep)
+                let piece = AudioLevel.applySpanGain(Array(slice.samples[offset..<end]), currentGain: &fbGain)
+                let request = AudioChunkRequest(
+                    samples: piece,
+                    sampleRate: LyricsForcedAligner.sampleRate,
+                    chunkStartTime: slice.startTime + Double(offset) / sr * slice.rate,
+                    playbackRate: slice.rate,
+                    isFinal: end >= slice.samples.count,
+                    startsNewSpan: offset == 0
+                )
+                if let words = try? await fallbackEngine.transcribe(request) {
+                    fbWords.append(contentsOf: words)
+                }
+                offset = end
+            }
+            if !Task.isCancelled, let tailWords = try? fallbackEngine.finishRun(continuesAfterGap: false) {
+                fbWords.append(contentsOf: tailWords)
+            }
+            recoveredWords.append(contentsOf: fbWords.filter { $0.sourceLineId.map(runIDs.contains) ?? false })
+            if let reporter = fallbackEngine as? LineAttemptReporting {
+                confidentIDs.formUnion(reporter.confidentLineIDs.intersection(runIDs))
+                nearlyConfidentIDs.formUnion(reporter.nearlyConfidentLineIDs.intersection(runIDs))
+            }
+        }
+        return RawMixFallbackResult(
+            words: recoveredWords,
+            retriedLineIDs: retriedIDs,
+            confidentLineIDs: confidentIDs,
+            nearlyConfidentLineIDs: nearlyConfidentIDs
+        )
     }
 
     private nonisolated static func analyzePitch(
@@ -3009,6 +3332,9 @@ final class AudioSyncManager {
         cachedAlignedLineCount = 0
         observedVocalIsolationInSession = false
         cachedRecordUsedVocalIsolation = false
+        recognitionSpanGain = nil
+        rawMixBuffer = RawMixBuffer()
+        rawMixRetriedLineIDs = []
         cachedPrecomputedLineTokens = []
         cachedPrecomputedChromaTokens = []
         pendingAlignmentSave = nil
@@ -3686,6 +4012,10 @@ final class AudioSyncManager {
         let vocalEnvelope = tailSnapshot.vocalEnvelope
         var vocalPitchContour = vocalPitchContour
         var chromaProfile = chromaProfile
+        var tailRawMix = rawMixBuffer
+        var tailRawMixRetried = rawMixRetriedLineIDs
+        var tailSpanGain = recognitionSpanGain
+        let launchFallbackAligner = dependencies.launchLyricsAligner
         let cachedChromaTemplates = cachedChromaTemplates
         let cachedAlignedLineCount = cachedAlignedLineCount
         let splitsSyllables = state.syllableTiming
@@ -3707,6 +4037,9 @@ final class AudioSyncManager {
                     vocalPitchContour.merge(pitch)
                 }
                 chromaProfile.merge(outcome.chroma)
+                tailRawMix.merge(outcome.rawMix)
+                tailRawMixRetried.formUnion(outcome.rawMixRetriedLineIDs)
+                tailSpanGain = outcome.spanGain
                 recognizedWords.append(contentsOf: outcome.words)
                 if outcome.usedVocalIsolation {
                     tailObservedVocalIsolation = true
@@ -3724,8 +4057,11 @@ final class AudioSyncManager {
             for piece in requests {
                 guard !Task.isCancelled else { return }
                 // A drop starts a new run, which would discard the audio the previous run held back.
-                if piece.startsNewSpan, let words = try? engine.finishRun(continuesAfterGap: true) {
-                    recognizedWords.append(contentsOf: words)
+                if piece.startsNewSpan {
+                    tailSpanGain = nil
+                    if let words = try? engine.finishRun(continuesAfterGap: true) {
+                        recognizedWords.append(contentsOf: words)
+                    }
                 }
                 let segMid = Array(remainingMid[piece.range])
                 let segSide = remainingSide.count == remainingMid.count ? Array(remainingSide[piece.range]) : []
@@ -3733,6 +4069,11 @@ final class AudioSyncManager {
                     mid: segMid, side: segSide, sampleRate: sampleRate, separator: separator, resample: resample
                 ) else { break }
                 guard !Task.isCancelled else { return }
+
+                if audio.vocalSeparationSeconds != nil,
+                   let raw16 = Self.rawMid16k(mid: segMid, sampleRate: sampleRate, resample: resample) {
+                    tailRawMix.append(samples: raw16, startTime: piece.startTime, rate: playbackRate)
+                }
 
                 let pitch = Self.analyzePitch(
                     raw: (segMid, segSide, sampleRate),
@@ -3749,8 +4090,9 @@ final class AudioSyncManager {
                     )
                 }
 
+                let scaledTailSamples = AudioLevel.applySpanGain(audio.samples, currentGain: &tailSpanGain)
                 let request = AudioChunkRequest(
-                    samples: AudioLevel.normalizedForRecognition(audio.samples),
+                    samples: scaledTailSamples,
                     sampleRate: audio.sampleRate,
                     chunkStartTime: piece.startTime,
                     playbackRate: playbackRate,
@@ -3781,31 +4123,58 @@ final class AudioSyncManager {
                 nearlyConfidentLineIDs.formUnion(reporter.nearlyConfidentLineIDs)
             }
 
-            let update = Self.computeLyricsAlignmentUpdate(AlignmentInput(
-                trackId: trackId,
-                baseLines: baseLines,
-                anchoredLines: anchoredLines,
-                priorUnlockedLines: priorUnlockedLines,
-                priorHeardWords: priorHeardWords,
-                lockedThisPlay: lockedThisPlay,
-                acceptedSessionLines: acceptedSessionLines,
-                attemptedLineIDs: attemptedLineIDs,
-                attemptedThisPlay: attemptedThisPlay,
-                confidentLineIDs: confidentLineIDs,
-                nearlyConfidentLineIDs: nearlyConfidentLineIDs,
-                newAttempts: newAttempts,
-                recognizedWords: recognizedWords,
-                vocalEnvelope: vocalEnvelope,
-                vocalPitchContour: vocalPitchContour,
-                chromaProfile: chromaProfile,
-                cachedChromaTemplates: cachedChromaTemplates,
-                cachedAlignedLineCount: cachedAlignedLineCount,
-                splitsSyllables: splitsSyllables,
-                reporter: reporter,
-                precomputedLineTokens: [],
-                precomputedChromaTokens: [],
-                usedVocalIsolation: tailObservedVocalIsolation
-            ))
+            let makeTailInput: ([RecognizedAudioWord], Set<Int>, Set<Int>) -> AlignmentInput = { heard, confident, nearly in
+                AlignmentInput(
+                    trackId: trackId,
+                    baseLines: baseLines,
+                    anchoredLines: anchoredLines,
+                    priorUnlockedLines: priorUnlockedLines,
+                    priorHeardWords: priorHeardWords,
+                    lockedThisPlay: lockedThisPlay,
+                    acceptedSessionLines: acceptedSessionLines,
+                    attemptedLineIDs: attemptedLineIDs,
+                    attemptedThisPlay: attemptedThisPlay,
+                    confidentLineIDs: confident,
+                    nearlyConfidentLineIDs: nearly,
+                    newAttempts: newAttempts,
+                    recognizedWords: heard,
+                    vocalEnvelope: vocalEnvelope,
+                    vocalPitchContour: vocalPitchContour,
+                    chromaProfile: chromaProfile,
+                    cachedChromaTemplates: cachedChromaTemplates,
+                    cachedAlignedLineCount: cachedAlignedLineCount,
+                    splitsSyllables: splitsSyllables,
+                    reporter: reporter,
+                    precomputedLineTokens: [],
+                    precomputedChromaTokens: [],
+                    usedVocalIsolation: tailObservedVocalIsolation
+                )
+            }
+            var update = Self.computeLyricsAlignmentUpdate(makeTailInput(recognizedWords, confidentLineIDs, nearlyConfidentLineIDs))
+            if tailObservedVocalIsolation,
+               !Task.isCancelled,
+               case let .updated(result, _, _, _, _, _, _) = update.outcome {
+                let lockedNow = anchoredLines.merging(update.lockedThisPlay) { old, _ in old }
+                let lockedAnchors = lockedNow.compactMapValues(Self.sungSpan)
+                let fallback = await Self.recoverMissedLinesOnRawMix(RawMixFallbackInput(
+                    baseLines: baseLines,
+                    matchedLineIDs: Set(result.matchedLineIDs),
+                    attemptedLineIDs: attemptedLineIDs,
+                    lockedAnchors: lockedAnchors,
+                    rawMixBuffer: tailRawMix,
+                    alreadyRetriedLineIDs: tailRawMixRetried,
+                    isFinal: true,
+                    launchAligner: launchFallbackAligner
+                ))
+                tailRawMixRetried.formUnion(fallback.retriedLineIDs)
+                if !fallback.words.isEmpty, !Task.isCancelled {
+                    recognizedWords.append(contentsOf: fallback.words)
+                    recognizedWords.sort { $0.startTime < $1.startTime }
+                    confidentLineIDs.formUnion(fallback.confidentLineIDs)
+                    nearlyConfidentLineIDs.formUnion(fallback.nearlyConfidentLineIDs)
+                    update = Self.computeLyricsAlignmentUpdate(makeTailInput(recognizedWords, confidentLineIDs, nearlyConfidentLineIDs))
+                }
+            }
             switch update.outcome {
             case .staleOffsetDiscarded:
                 await Self.enqueueUnlessCancelled(on: cacheQueue) { cache.remove(trackId: trackId) }
