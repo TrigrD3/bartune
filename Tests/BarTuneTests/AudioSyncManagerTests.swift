@@ -4866,6 +4866,49 @@ final class AudioSyncManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testAudioSyncManagerReturnsUnlockedGuessToCorroboratedProviderStart() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10
+        state.playbackAnchorDate = Date()
+        let capture = FakeAudioCapture()
+        let source = [
+            LyricLine(id: 0, timestamp: 10.0, text: "Alpha beta", timingCorroborated: true),
+            LyricLine(id: 1, timestamp: 15.0, text: "Gamma delta", timingCorroborated: true),
+            LyricLine(id: 2, timestamp: 20.0, text: "Epsilon zeta", timingCorroborated: true),
+        ]
+        var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1)
+        deps.launchLyricsAligner = { _, _ in
+            // Line 1 is attempted but not locked, and its guess lands 0.6 s before both providers.
+            FakeChunkEngine(attempted: [0, 1, 2], confident: [0, 2]) { _ in
+                [
+                    RecognizedAudioWord(text: "Alpha", startTime: 10.0, duration: 0.35, confidence: 0.9, sourceLineId: 0),
+                    RecognizedAudioWord(text: "beta", startTime: 10.4, duration: 0.45, confidence: 0.9, sourceLineId: 0),
+                    RecognizedAudioWord(text: "Gamma", startTime: 14.4, duration: 0.35, confidence: 0.2, sourceLineId: 1),
+                    RecognizedAudioWord(text: "delta", startTime: 14.8, duration: 0.45, confidence: 0.2, sourceLineId: 1),
+                    RecognizedAudioWord(text: "Epsilon", startTime: 20.0, duration: 0.35, confidence: 0.9, sourceLineId: 2),
+                    RecognizedAudioWord(text: "zeta", startTime: 20.4, duration: 0.45, confidence: 0.9, sourceLineId: 2),
+                ]
+            }
+        }
+        let track = sampleTrack()
+        state.setTrack(track, lyrics: source)
+        let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: track, rawLines: source)
+        let started = await waitUntil { capture.startCount == 1 }
+        XCTAssertTrue(started)
+
+        capture.emit(samples: [Float](repeating: 0.1, count: 100), sampleRate: 100)
+        let applied = await waitUntil { state.rawLyricLines.count == 3 && !state.rawLyricLines[1].words.isEmpty }
+        XCTAssertTrue(applied)
+        XCTAssertEqual(state.rawLyricLines[1].words.first?.timestamp ?? 0, 15.0, accuracy: 0.001)
+        XCTAssertEqual(state.rawLyricLines[1].words.last?.timestamp ?? 0, 15.4, accuracy: 0.001)
+    }
+
+    @MainActor
     func testLateCancelledAlignerStartupSchedulesAnotherIdleModelRelease() async {
         await checkLateCancelledStartup(startReplacement: false)
     }

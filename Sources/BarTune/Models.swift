@@ -57,6 +57,8 @@ struct LyricLine: Identifiable, Equatable, Codable {
     let words: [WordTimestamp]
     let vocalRole: VocalRole?
     let parentLineId: Int?
+    /// A second provider timed this line within `LyricsFetcher.corroborationTolerance`.
+    let timingCorroborated: Bool
 
     var effectiveVocalRole: VocalRole { vocalRole ?? .lead }
     var isBackingVocal: Bool { vocalRole == .backing }
@@ -68,7 +70,8 @@ struct LyricLine: Identifiable, Equatable, Codable {
         text: String,
         words: [WordTimestamp] = [],
         vocalRole: VocalRole? = nil,
-        parentLineId: Int? = nil
+        parentLineId: Int? = nil,
+        timingCorroborated: Bool = false
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -77,6 +80,22 @@ struct LyricLine: Identifiable, Equatable, Codable {
         self.words = words
         self.vocalRole = vocalRole
         self.parentLineId = parentLineId
+        self.timingCorroborated = timingCorroborated
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            id: container.decode(Int.self, forKey: .id),
+            timestamp: container.decode(Double.self, forKey: .timestamp),
+            duration: container.decodeIfPresent(Double.self, forKey: .duration),
+            text: container.decode(String.self, forKey: .text),
+            words: container.decode([WordTimestamp].self, forKey: .words),
+            vocalRole: container.decodeIfPresent(VocalRole.self, forKey: .vocalRole),
+            parentLineId: container.decodeIfPresent(Int.self, forKey: .parentLineId),
+            // Lyrics cached before corroboration existed carry no flag.
+            timingCorroborated: container.decodeIfPresent(Bool.self, forKey: .timingCorroborated) ?? false
+        )
     }
 }
 
