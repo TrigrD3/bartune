@@ -618,4 +618,265 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         XCTAssertEqual(span?.lowerBound ?? 0, 99.79, accuracy: 0.001)
         XCTAssertEqual(span?.upperBound ?? 0, 100.87, accuracy: 0.001)
     }
+
+    func testSpanGainMaintainsConsistentScaleAcrossChunksAndCapsExtremeBursts() {
+        var gain: Float?
+        let nearSilence: [Float] = [0.00005, -0.00003]
+        XCTAssertEqual(AudioLevel.applySpanGain(nearSilence, currentGain: &gain), nearSilence)
+        XCTAssertNil(gain)
+
+        let chunk1: [Float] = [0.25, -0.125]
+        let scaled1 = AudioLevel.applySpanGain(chunk1, currentGain: &gain)
+        XCTAssertEqual(scaled1[0], 0.95, accuracy: 0.001)
+        XCTAssertNotNil(gain)
+
+        // Second chunk in the same span keeps the same gain so adjacent chunks do not step-jump.
+        let chunk2: [Float] = [0.50, -0.25]
+        let scaled2 = AudioLevel.applySpanGain(chunk2, currentGain: &gain)
+        XCTAssertEqual(scaled2[0], 1.90, accuracy: 0.001)
+
+        // Extreme burst after a very quiet opening chunk caps gain safely.
+        var quietGain: Float?
+        _ = AudioLevel.applySpanGain([0.002], currentGain: &quietGain)
+        let burst = AudioLevel.applySpanGain([0.8], currentGain: &quietGain)
+        XCTAssertEqual(burst[0], 10.0, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testVocalIsolationFallsBackToRawMixForMissedInteriorLines() async throws {
+        final class AttenuatingSeparator: VocalIsolating, @unchecked Sendable {
+            func vocals(left: [Float], right: [Float]) -> (left: [Float], right: [Float]) {
+                // Crush vocal energy to simulate wide-stereo cancellation on separated stems.
+                (left.map { $0 * 0.01 }, right.map { $0 * 0.01 })
+            }
+        }
+
+        final class FallbackAwareTranscriber: AudioChunkTranscribing, LineAttemptReporting, @unchecked Sendable {
+            private let lock = NSLock()
+            private var attempted: Set<Int> = []
+            private var confident: Set<Int> = []
+            let isFallback: Bool
+            var seenPeaks: [Float] = []
+
+            init(isFallback: Bool) {
+                self.isFallback = isFallback
+            }
+
+            var attemptedLineIDs: Set<Int> { lock.withLock { attempted } }
+            var confidentLineIDs: Set<Int> { lock.withLock { confident } }
+            var nearlyConfidentLineIDs: Set<Int> { [] }
+            func discardStaleOffset(lockedLineIDs: Set<Int>) -> Bool {
+                false
+            }
+
+            func transcribe(_ request: AudioSyncManager.AudioChunkRequest) -> [RecognizedAudioWord] {
+                let peak = request.samples.map { abs($0) }.max() ?? 0
+                lock.withLock { seenPeaks.append(peak) }
+                let end = request.chunkStartTime + Double(request.samples.count) / Double(request.sampleRate)
+                if !isFallback {
+                    var out: [RecognizedAudioWord] = []
+                    if request.chunkStartTime <= 4.0, end >= 4.0 {
+                        lock.withLock {
+                            attempted.insert(0)
+                            confident.insert(0)
+                        }
+                        out.append(RecognizedAudioWord(text: "First", startTime: 2.0, duration: 0.8, confidence: 0.4, sourceLineId: 0))
+                        out.append(RecognizedAudioWord(text: "line", startTime: 2.9, duration: 0.8, confidence: 0.4, sourceLineId: 0))
+                    }
+                    if end >= 12.0 {
+                        // Line 1 was attempted on separated vocals and dropped; line 2 matched.
+                        lock.withLock {
+                            attempted.formUnion([1, 2])
+                            confident.insert(2)
+                        }
+                        out.append(RecognizedAudioWord(text: "Third", startTime: 10.0, duration: 0.8, confidence: 0.4, sourceLineId: 2))
+                        out.append(RecognizedAudioWord(text: "line", startTime: 10.9, duration: 0.8, confidence: 0.4, sourceLineId: 2))
+                    }
+                    return out
+                }
+                // Fallback transcriber receives the unseparated raw mix and recovers missed line 1.
+                lock.withLock {
+                    attempted.insert(1)
+                    confident.insert(1)
+                }
+                return [
+                    RecognizedAudioWord(text: "Second", startTime: 6.1, duration: 0.7, confidence: 0.35, sourceLineId: 1),
+                    RecognizedAudioWord(text: "line", startTime: 6.9, duration: 0.7, confidence: 0.35, sourceLineId: 1),
+                ]
+            }
+
+            func finishRun(continuesAfterGap: Bool) -> [RecognizedAudioWord] {
+                []
+            }
+            func shutdown() {}
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BarTuneRawFallback-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
+        state.audioSyncEngine = .lyricsAlignment
+        state.vocalIsolationMode = .on
+        state.isPlaying = true
+
+        let lines = [
+            LyricLine(id: 0, timestamp: 2.0, duration: 2.0, text: "First line"),
+            LyricLine(id: 1, timestamp: 6.0, duration: 2.0, text: "Second line"),
+            LyricLine(id: 2, timestamp: 10.0, duration: 2.0, text: "Third line"),
+        ]
+        let track = TrackInfo(id: "spotify:track:raw-fallback", title: "Chorus", artist: "Band", album: "Album", duration: 30, artworkURL: nil)
+        let cache = AudioSyncedLyricsCache(directory: tempDir, maxEntries: 10)
+        let capture = MockCapture()
+        let captureStarted = expectation(description: "capture started")
+        capture.onStart = { captureStarted.fulfill() }
+
+        let launchCounter = NSLock()
+        var launchCount = 0
+
+        let deps = AudioSyncManager.Dependencies(
+            capture: capture,
+            cacheQueue: DispatchQueue(label: "test.rawfallback.queue"),
+            hasScreenCaptureAccess: { true },
+            requestScreenCaptureAccess: {},
+            chunkDurationSeconds: 6.0,
+            usesProcessTap: false,
+            launchLyricsAligner: { _, _ in
+                let idx = launchCounter.withLock {
+                    launchCount += 1
+                    return launchCount
+                }
+                return FallbackAwareTranscriber(isFallback: idx > 1)
+            },
+            isVocalSeparatorInstalled: { true },
+            launchVocalSeparator: { AttenuatingSeparator() }
+        )
+
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        state.setTrack(track, lyrics: lines)
+        let loadDone = expectation(description: "loaded")
+        manager.handleTrackLoaded(track: track, rawLines: lines) { loadDone.fulfill() }
+        await fulfillment(of: [loadDone, captureStarted], timeout: 5.0)
+        capture.onStart = nil
+
+        let onAudioSamples = try XCTUnwrap(capture.onAudioSamples)
+        let toneCount = 44100 * 7
+        let chunkA = (0..<toneCount).map { Float(0.4 * sin(2 * Double.pi * 440 * Double($0) / 44100)) }
+        let sideA = (0..<toneCount).map { Float(0.1 * sin(2 * Double.pi * 440 * Double($0) / 44100)) }
+        state.updatePlayback(isPlaying: true, position: 7.0)
+        onAudioSamples(CapturedAudio(
+            samples: chunkA, side: sideA, sampleRate: 44100, capturedAt: ProcessInfo.processInfo.systemUptime - 7.0
+        ))
+        // Wait for chunk 1 to finish before sending chunk 2 so chunk 1 establishes the span cleanly.
+        for _ in 0..<40 {
+            if state.rawLyricLines.count == 3, !state.rawLyricLines[0].words.isEmpty { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        state.updatePlayback(isPlaying: true, position: 14.0)
+        onAudioSamples(CapturedAudio(
+            samples: chunkA, side: sideA, sampleRate: 44100, capturedAt: ProcessInfo.processInfo.systemUptime - 7.0
+        ))
+
+        var recoveredLine1 = false
+        for _ in 0..<60 {
+            if state.rawLyricLines.count == 3, !state.rawLyricLines[1].words.isEmpty {
+                recoveredLine1 = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(recoveredLine1, "Expected missed line #1 to be recovered via raw-mix fallback")
+        XCTAssertEqual(launchCounter.withLock { launchCount }, 2, "Expected primary aligner plus one raw-mix fallback pass")
+        XCTAssertEqual(state.rawLyricLines.count, 3)
+        if state.rawLyricLines.count == 3 {
+            XCTAssertFalse(state.rawLyricLines[0].words.isEmpty, "Primary isolated line #0 must remain aligned")
+            XCTAssertFalse(state.rawLyricLines[2].words.isEmpty, "Primary isolated line #2 must remain aligned")
+        }
+        manager.stop()
+    }
+
+    @MainActor
+    func testRawMixFallbackDoesNotTriggerWithoutVocalIsolation() async throws {
+        final class MissingLineTranscriber: AudioChunkTranscribing, LineAttemptReporting, @unchecked Sendable {
+            private let lock = NSLock()
+            private var attempted: Set<Int> = []
+            var attemptedLineIDs: Set<Int> { lock.withLock { attempted } }
+            var confidentLineIDs: Set<Int> { [0, 2] }
+            var nearlyConfidentLineIDs: Set<Int> { [] }
+            func discardStaleOffset(lockedLineIDs: Set<Int>) -> Bool {
+                false
+            }
+
+            func transcribe(_ request: AudioSyncManager.AudioChunkRequest) -> [RecognizedAudioWord] {
+                lock.withLock { attempted.formUnion([0, 1, 2]) }
+                return [
+                    RecognizedAudioWord(text: "First", startTime: 2.0, duration: 0.8, confidence: 0.4, sourceLineId: 0),
+                    RecognizedAudioWord(text: "line", startTime: 2.9, duration: 0.8, confidence: 0.4, sourceLineId: 0),
+                    RecognizedAudioWord(text: "Third", startTime: 10.0, duration: 0.8, confidence: 0.4, sourceLineId: 2),
+                    RecognizedAudioWord(text: "line", startTime: 10.9, duration: 0.8, confidence: 0.4, sourceLineId: 2),
+                ]
+            }
+
+            func finishRun(continuesAfterGap: Bool) -> [RecognizedAudioWord] {
+                []
+            }
+            func shutdown() {}
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BarTuneNoFallback-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
+        state.audioSyncEngine = .lyricsAlignment
+        state.vocalIsolationMode = .off
+        state.isPlaying = true
+
+        let lines = [
+            LyricLine(id: 0, timestamp: 2.0, duration: 2.0, text: "First line"),
+            LyricLine(id: 1, timestamp: 6.0, duration: 2.0, text: "Second line"),
+            LyricLine(id: 2, timestamp: 10.0, duration: 2.0, text: "Third line"),
+        ]
+        let track = TrackInfo(id: "spotify:track:no-fallback", title: "Dry", artist: "Band", album: "Album", duration: 30, artworkURL: nil)
+        let cache = AudioSyncedLyricsCache(directory: tempDir, maxEntries: 10)
+        let capture = MockCapture()
+        let captureStarted = expectation(description: "capture started")
+        capture.onStart = { captureStarted.fulfill() }
+
+        let launchCounter = NSLock()
+        var launchCount = 0
+
+        let deps = AudioSyncManager.Dependencies(
+            capture: capture,
+            cacheQueue: DispatchQueue(label: "test.nofallback.queue"),
+            hasScreenCaptureAccess: { true },
+            requestScreenCaptureAccess: {},
+            chunkDurationSeconds: 6.0,
+            usesProcessTap: false,
+            launchLyricsAligner: { _, _ in
+                launchCounter.withLock { launchCount += 1 }
+                return MissingLineTranscriber()
+            },
+            isVocalSeparatorInstalled: { false }
+        )
+
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        let loadDone = expectation(description: "loaded")
+        manager.handleTrackLoaded(track: track, rawLines: lines) { loadDone.fulfill() }
+        await fulfillment(of: [loadDone, captureStarted], timeout: 5.0)
+        capture.onStart = nil
+
+        let onAudioSamples = try XCTUnwrap(capture.onAudioSamples)
+        let chunk = [Float](repeating: 0.4, count: 16000 * 14)
+        state.updatePlayback(isPlaying: true, position: 0.0)
+        onAudioSamples(CapturedAudio(samples: chunk, side: [], sampleRate: 16000, capturedAt: 0.0))
+
+        for _ in 0..<25 {
+            if state.rawLyricLines.count == 3, !state.rawLyricLines[2].words.isEmpty { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(launchCounter.withLock { launchCount }, 1, "Raw-mix fallback must not run when vocal isolation is off")
+        manager.stop()
+    }
 }
