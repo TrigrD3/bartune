@@ -3661,12 +3661,17 @@ final class AudioSyncManager {
         // and temporarily lowered `matchedLineCount`, while still refusing to downgrade legacy caches
         // whose lines weren't tracked in `acceptedSessionLines`.
         let matchedIDs = Set(result.matchedLineIDs)
-        let displayLines = LyricsAudioAligner.preservingTrustworthyProviderTimings(
-            in: result.lines,
+        let displayLines = LyricsAudioAligner.anchoringUnlockedGuesses(
+            in: LyricsAudioAligner.preservingTrustworthyProviderTimings(
+                in: result.lines,
+                sourceLines: baseLines,
+                matchedLineIDs: matchedIDs,
+                lockedLineIDs: lockedIDs,
+                medianOffset: result.medianOffset
+            ),
             sourceLines: baseLines,
             matchedLineIDs: matchedIDs,
-            lockedLineIDs: lockedIDs,
-            medianOffset: result.medianOffset
+            lockedLineIDs: lockedIDs
         )
         if displayLines != result.lines {
             result = AudioAlignmentResult(
