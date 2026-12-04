@@ -650,4 +650,90 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(reloaded.overlayDisplayPreference, .primary)
         XCTAssertFalse(reloaded.hideInFullscreen)
     }
+
+    func testHandlePlaybackUpdateDoesNotRewindActiveLineAcrossBoundaryUsingPastPollMidpoint() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BarTuneBoundarySnapTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (state, _) = makeIsolatedState()
+        state.audioSyncEngine = .off
+        state.lineTransitionStyle = .subtle
+        state.lineTransitionDuration = 0.15
+        state.lineTransitionStartsEarly = true
+
+        let track = TrackInfo(id: "spotify:track:boundary-snap", title: "Track", artist: "Artist", album: "Album", duration: 180, artworkURL: nil)
+        let lines = [
+            LyricLine(id: 42, timestamp: 106.81, duration: 3.11, text: "Previous line"),
+            LyricLine(id: 43, timestamp: 111.35, duration: 1.70, text: "Next line"),
+        ]
+        let lyricsCache = LyricsDiskCache(directory: tempDir.appendingPathComponent("lyrics", isDirectory: true), maxEntries: 10)
+        lyricsCache.save(trackId: track.id, lines: lines, title: track.title, artist: track.artist)
+        let fetcher = LyricsFetcher(diskCache: lyricsCache) { _ in throw URLError(.badURL) }
+        let app = AppDelegate(
+            state: state,
+            lyricsFetcher: fetcher,
+            lyricsRetryDelays: [.seconds(60)],
+            audioSyncCache: AudioSyncedLyricsCache(directory: tempDir.appendingPathComponent("sync", isDirectory: true))
+        )
+        defer { app.stopPlaybackMonitoring() }
+
+        // Anchor clock so live position right now is ~111.24s (selectionPos ~111.39s -> line 43).
+        let initialAnchor = Date().addingTimeInterval(-0.24)
+        app.handlePlaybackUpdate(PlaybackSnapshot(
+            isRunning: true,
+            isPlaying: true,
+            track: track,
+            position: 111.00,
+            playbackRate: 1.0,
+            sampledAt: initialAnchor
+        ))
+        await app.fetchTask?.value
+        XCTAssertEqual(state.currentLineId, 43)
+
+        // 1. Poll within deadband (`keepsClock == true`) sampled 85 ms ago before the 111.20 s transition
+        // must preserve the running anchor and keep line 43 at current wall clock (~111.24 s).
+        let pollMidpoint1 = Date().addingTimeInterval(-0.085)
+        app.handlePlaybackUpdate(PlaybackSnapshot(
+            isRunning: true,
+            isPlaying: true,
+            track: track,
+            position: 111.15,
+            playbackRate: 1.0,
+            sampledAt: pollMidpoint1,
+            roundTrip: 0.17
+        ))
+
+        XCTAssertEqual(state.playbackAnchorDate, initialAnchor)
+        XCTAssertEqual(
+            state.currentLineId,
+            43,
+            "A poll sampled before a boundary must not snap the already-transitioned display line backwards"
+        )
+
+        // 2. Poll beyond deadband (`!keepsClock`) whose past midpoint (111.15 s at -70 ms) sits just before 111.20 s
+        // while live wall clock is already ~111.22 s must re-anchor at `pollMidpoint2` and keep line 43.
+        app.handlePlaybackUpdate(PlaybackSnapshot(
+            isRunning: true,
+            isPlaying: true,
+            track: track,
+            position: 111.25,
+            playbackRate: 1.0,
+            sampledAt: Date().addingTimeInterval(-0.08)
+        ))
+        let pollMidpoint2 = Date().addingTimeInterval(-0.07)
+        app.handlePlaybackUpdate(PlaybackSnapshot(
+            isRunning: true,
+            isPlaying: true,
+            track: track,
+            position: 111.15,
+            playbackRate: 1.0,
+            sampledAt: pollMidpoint2,
+            roundTrip: 0.14
+        ))
+
+        XCTAssertEqual(state.playbackAnchorDate, pollMidpoint2)
+        XCTAssertEqual(state.currentLineId, 43)
+    }
 }
