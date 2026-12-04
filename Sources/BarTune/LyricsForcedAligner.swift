@@ -619,8 +619,52 @@ enum ForcedAlignmentText {
         "twelve": "twelfth"
     ]
 
+    private static let initialismLetterReadings: [Character: String] = [
+        "A": "a", "B": "bi", "C": "si", "D": "di", "E": "i",
+        "F": "ef", "G": "ji", "H": "ech", "I": "ai", "J": "je",
+        "K": "ka", "L": "el", "M": "em", "N": "en", "O": "o",
+        "P": "pi", "Q": "kiu", "R": "ar", "S": "es", "T": "ti",
+        "U": "iu", "V": "vi", "W": "dabliu", "X": "eks", "Y": "wai",
+        "Z": "zi",
+    ]
+
+    /// Splits a hyphenated uppercase initialism (e.g. `T-A-K-E,`) into per-letter display chunks and
+    /// spoken letter readings, ignoring compounds (`T-shirt`), stutters (`C-C-COLD`), and exclamations (`O-O-H`).
+    private static func spelledInitialismPieces(in text: String) -> [(display: String, reading: String)]? {
+        guard text.contains("-") else { return nil }
+        let chars = Array(text)
+        guard let firstLetter = chars.firstIndex(where: \.isLetter),
+              let lastLetter = chars.lastIndex(where: \.isLetter),
+              firstLetter < lastLetter
+        else { return nil }
+
+        let segments = chars[firstLetter...lastLetter].split(separator: "-", omittingEmptySubsequences: false)
+        guard segments.count >= 2,
+              segments.allSatisfy({ $0.count == 1 && $0.first?.isASCII == true && ($0.first?.isUppercase ?? false) })
+        else { return nil }
+
+        let letters = segments.compactMap(\.first)
+        let distinct = Set(letters)
+        guard distinct.count >= 2, !(letters.last == "H" && distinct.count == 2) else { return nil }
+
+        let prefix = String(chars[..<firstLetter])
+        let suffix = String(chars[chars.index(after: lastLetter)...])
+        var pieces: [(display: String, reading: String)] = []
+        pieces.reserveCapacity(letters.count)
+        for (idx, ch) in letters.enumerated() {
+            guard let reading = initialismLetterReadings[ch] else { return nil }
+            let lead = idx == 0 ? prefix : ""
+            let trail = idx + 1 < letters.count ? "-" : suffix
+            pieces.append((lead + String(ch) + trail, reading))
+        }
+        return pieces
+    }
+
     private static func latinReading(_ text: String) -> String {
         guard !text.allSatisfy(\.isLetter) else { return text }
+        if let initialism = spelledInitialismPieces(in: text) {
+            return initialism.map(\.reading).joined()
+        }
         let straight = text.lowercased().replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
         var reading = straight
         if let apostrophe = straight.firstIndex(where: { $0.isLetter || $0 == "'" }), straight[apostrophe] == "'" {
@@ -734,6 +778,12 @@ enum ForcedAlignmentText {
     /// Empty for a one-syllable word, for Japanese kanji (a kanji's reading spans several morae),
     /// or when the pieces don't spell the reading.
     static func syllables(of word: Word, script: Script, latinRules: LatinSyllabifier.Rules = .standard) -> [Syllable] {
+        if let initialism = spelledInitialismPieces(in: word.display) {
+            let expanded = initialism.map { Syllable(display: $0.display, letterCount: $0.reading.count) }
+            if expanded.count > 1, expanded.reduce(0, { $0 + $1.letterCount }) == word.reading.count {
+                return expanded
+            }
+        }
         let composedDisplay = word.display.precomposedStringWithCanonicalMapping
         let characters = Array(composedDisplay)
         let spans: [(display: String, reading: String)]
