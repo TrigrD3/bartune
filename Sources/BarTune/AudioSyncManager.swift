@@ -2333,6 +2333,7 @@ final class AudioSyncManager {
                         matchedLineIDs: Set(result.matchedLineIDs),
                         attemptedLineIDs: updatedAttemptedLineIDs,
                         lockedAnchors: lockedAnchors,
+                        matchedOnsets: Self.matchedOnsets(in: result),
                         rawMixBuffer: updatedRawMix,
                         alreadyRetriedLineIDs: updatedRawMixRetried,
                         isFinal: isFinal,
@@ -2532,6 +2533,8 @@ final class AudioSyncManager {
         let matchedLineIDs: Set<Int>
         let attemptedLineIDs: Set<Int>
         let lockedAnchors: [Int: ClosedRange<Double>]
+        /// Aligned start of each line the isolated pass matched, by line ID.
+        let matchedOnsets: [Int: Double]
         let rawMixBuffer: RawMixBuffer
         let alreadyRetriedLineIDs: Set<Int>
         let isFinal: Bool
@@ -2543,6 +2546,46 @@ final class AudioSyncManager {
         let retriedLineIDs: Set<Int>
         let confidentLineIDs: Set<Int>
         let nearlyConfidentLineIDs: Set<Int>
+    }
+
+    private nonisolated static func matchedOnsets(in result: AudioAlignmentResult) -> [Int: Double] {
+        let matched = Set(result.matchedLineIDs)
+        return Dictionary(
+            result.lines.filter { matched.contains($0.id) }.map { ($0.id, $0.words.first?.timestamp ?? $0.timestamp) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    /// How far a recovered line's onset may stray from the offset its matched neighbours share.
+    private nonisolated static let rawMixMaxOffsetDeviation = 1.25
+
+    /// Recovered lines whose onset disagrees with the provider timing shifted by the neighbours' offset.
+    /// A fresh aligner starting mid-song has no earlier line to stop it stretching back over that singing.
+    nonisolated static func rawMixOutlierLineIDs(
+        _ words: [RecognizedAudioWord],
+        baseLines: [LyricLine],
+        neighborOnsets: [Int: Double]
+    ) -> Set<Int> {
+        var neighborOffsets: [Int: Double] = [:]
+        var firstStart: [Int: Double] = [:]
+        for word in words {
+            guard let id = word.sourceLineId else { continue }
+            firstStart[id] = min(firstStart[id] ?? word.startTime, word.startTime)
+        }
+        for (index, line) in baseLines.enumerated() where firstStart[line.id] == nil {
+            if let onset = neighborOnsets[line.id] { neighborOffsets[index] = onset - line.timestamp }
+        }
+        // With no neighbour to set an offset, a track-wide shift would look like an outlier.
+        guard !neighborOffsets.isEmpty else { return [] }
+        var outliers: Set<Int> = []
+        for (index, line) in baseLines.enumerated() {
+            guard let start = firstStart[line.id] else { continue }
+            let expected = LyricsForcedAligner.localOffsetEstimate(
+                around: index, in: baseLines.indices, using: neighborOffsets
+            ).offset
+            if abs(start - line.timestamp - expected) > rawMixMaxOffsetDeviation { outliers.insert(line.id) }
+        }
+        return outliers
     }
 
     /// Retries attempted lines that Vocal Isolation dropped using the retained raw 16 kHz mono mix.
@@ -2648,10 +2691,15 @@ final class AudioSyncManager {
             if !Task.isCancelled, let tailWords = try? fallbackEngine.finishRun(continuesAfterGap: false) {
                 fbWords.append(contentsOf: tailWords)
             }
-            recoveredWords.append(contentsOf: fbWords.filter { $0.sourceLineId.map(runIDs.contains) ?? false })
+            let runWords = fbWords.filter { $0.sourceLineId.map(runIDs.contains) ?? false }
+            let neighborOnsets = input.matchedOnsets.merging(lockedAnchors.mapValues(\.lowerBound)) { _, locked in locked }
+            let keptIDs = runIDs.subtracting(
+                rawMixOutlierLineIDs(runWords, baseLines: baseLines, neighborOnsets: neighborOnsets)
+            )
+            recoveredWords.append(contentsOf: runWords.filter { $0.sourceLineId.map(keptIDs.contains) ?? false })
             if let reporter = fallbackEngine as? LineAttemptReporting {
-                confidentIDs.formUnion(reporter.confidentLineIDs.intersection(runIDs))
-                nearlyConfidentIDs.formUnion(reporter.nearlyConfidentLineIDs.intersection(runIDs))
+                confidentIDs.formUnion(reporter.confidentLineIDs.intersection(keptIDs))
+                nearlyConfidentIDs.formUnion(reporter.nearlyConfidentLineIDs.intersection(keptIDs))
             }
         }
         return RawMixFallbackResult(
@@ -4216,6 +4264,7 @@ final class AudioSyncManager {
                     matchedLineIDs: Set(result.matchedLineIDs),
                     attemptedLineIDs: attemptedLineIDs,
                     lockedAnchors: lockedAnchors,
+                    matchedOnsets: Self.matchedOnsets(in: result),
                     rawMixBuffer: tailRawMix,
                     alreadyRetriedLineIDs: tailRawMixRetried,
                     isFinal: true,
