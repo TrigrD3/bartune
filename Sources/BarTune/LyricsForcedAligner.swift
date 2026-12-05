@@ -1040,6 +1040,9 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     static let maxIntroStart = 10.0
     private static let maxWeakBlankGap = 0.6
     private static let maxUnconfidentBlankGap = 0.75
+    private static let maxStrayTrimOffsetDeviation = 0.6
+    /// Below this the rest of the line is near chance, and its words land no closer than an even sweep.
+    private static let minStrayTrimConfidence = 0.035
 
     static func maxLineSpan(wordCount: Int) -> Double {
         max(6, Double(wordCount) * 1.7)
@@ -2195,6 +2198,7 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             let leadEnd: Double
             let emittedWords: [RecognizedAudioWord]
             let trimmedPrefix: Bool
+            let isWeakAfterTrim: Bool
             let meanConfidence: Double
             let offset: Double
             let supportsLock: Bool
@@ -2279,6 +2283,7 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                 leadEnd: end,
                 emittedWords: emittedWords,
                 trimmedPrefix: trimmedPrefix,
+                isWeakAfterTrim: trimmedPrefix && meanConfidence < Self.onsetLockConfidence,
                 meanConfidence: meanConfidence,
                 offset: offset,
                 supportsLock: supportsLock,
@@ -2293,7 +2298,16 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         )
         var accepted = Alignment()
         for candidate in candidates {
-            if candidate.isConfident {
+            if candidate.isWeakAfterTrim {
+                // Only anchors around the line can vouch for a weak line that lost its first word.
+                guard offsets.count >= 4,
+                      let local = Self.coherentNeighborOffset(
+                          around: candidate.line, in: lines.indices, using: offsets, deviation: maxOffsetDeviation
+                      )
+                else { continue }
+                // The rest of the line starts after the line itself, by about the missing word.
+                guard (0...Self.maxStrayTrimOffsetDeviation).contains(candidate.offset - local) else { continue }
+            } else if candidate.isConfident {
                 accepted.confidentOffsets[candidate.line] = candidate.offset
             } else if offsets.count >= 2 {
                 if offsets.count >= 4 || !candidate.supportsLock {
@@ -2319,7 +2333,8 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                 accepted.nearlyConfident.insert(candidate.line)
             }
             accepted.words.append(contentsOf: candidate.emittedWords)
-            accepted.confidenceSum += candidate.meanConfidence
+            // A stray-trimmed line must not tip which candidate alignment wins.
+            if !candidate.isWeakAfterTrim { accepted.confidenceSum += candidate.meanConfidence }
             accepted.lineConfidences[candidate.line] = candidate.meanConfidence
             accepted.leadEnds[candidate.line] = candidate.leadEnd
         }
@@ -2340,7 +2355,11 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         let suffix = Array(words[(cut + 1)...])
         guard !suffix.isEmpty else { return nil }
         let suffixMean = suffix.reduce(0) { $0 + $1.confidence } / Double(suffix.count)
-        guard suffixMean >= onsetLockConfidence else { return nil }
+        // Line matching would take a later copy of the stray word as the line's start.
+        let stray = LyricsAudioAligner.normalizeToken(words[0].text)
+        let strayRepeats = suffix.contains { LyricsAudioAligner.tokensMatch(LyricsAudioAligner.normalizeToken($0.text), stray) }
+        guard suffixMean >= onsetLockConfidence || (cut == 0 && !strayRepeats && suffixMean >= minStrayTrimConfidence)
+        else { return nil }
         return (suffix, true)
     }
 

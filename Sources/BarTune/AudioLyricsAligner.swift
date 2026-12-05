@@ -1575,7 +1575,7 @@ enum LyricsAudioAligner {
         }
     }
 
-    private static func tokensMatch(_ lhs: String, _ rhs: String) -> Bool {
+    static func tokensMatch(_ lhs: String, _ rhs: String) -> Bool {
         if lhs == rhs { return true }
         if lhs.count >= 4 && rhs.count >= 4 {
             if lhs.hasPrefix(rhs) || rhs.hasPrefix(lhs) {
