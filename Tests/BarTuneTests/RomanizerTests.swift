@@ -89,6 +89,23 @@ final class JapaneseWordRomanizerTests: XCTestCase {
         XCTAssertEqual(JapaneseRomanizer.romanizeWords(["hello ", "world"]), ["hello ", "world"])
     }
 
+    func testLatinWordsInAMixedLineKeepTheirOwnReadings() {
+        let words = ["I", "don't", "have", "no", "friends,", "そう", "誰", "も"]
+        let romanized = JapaneseRomanizer.romanizeWords(words, forAlignment: true)
+
+        XCTAssertEqual(Array(romanized.prefix(5)).map { $0.lowercased() }, ["i", "don't", "have", "no", "friends,"])
+        XCTAssertEqual(
+            ForcedAlignmentText.words(for: "I don't have no friends, そう誰も", script: .japanese).prefix(5).map(\.reading),
+            ["i", "don't", "have", "no", "friends"]
+        )
+        XCTAssertEqual(
+            JapaneseRomanizer.romanizeWordSpans(words).prefix(5).map { $0.text.lowercased() },
+            ["i", "don't", "have", "no", "friends,"]
+        )
+        // Japanese punctuation is not a Latin word boundary.
+        XCTAssertFalse(JapaneseRomanizer.romanizeWords(["空", "、", "海"]).joined().contains(" "))
+    }
+
     func testAlignmentRomanizationMapsParticlesWoAndHeWithoutChangingDisplay() {
         XCTAssertEqual(JapaneseRomanizer.romanizeWords(["空", "へ"], forAlignment: true), ["sora", "e"])
         XCTAssertEqual(

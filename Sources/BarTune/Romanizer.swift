@@ -87,16 +87,20 @@ enum JapaneseRomanizer {
 
     private static func buildWordSpans(_ words: [String], forAlignment: Bool) -> [RomanizedWordSpan] {
         guard !words.isEmpty else { return [] }
-        let text = words.joined()
-        guard containsJapaneseOrCJK(text) else {
+        guard containsJapaneseOrCJK(words.joined()) else {
             return words.enumerated().map { RomanizedWordSpan(text: $0.element, sourceRange: $0.offset...$0.offset) }
         }
+        var text = ""
         var wordStarts: [Int] = []
         wordStarts.reserveCapacity(words.count)
-        var location = 0
-        for word in words {
-            wordStarts.append(location)
-            location += (word as NSString).length
+        for (index, word) in words.enumerated() {
+            // Unspaced, adjacent Latin words merge in the tokenizer and all but the first lose their reading.
+            if index > 0, let previous = words[index - 1].last, let next = word.first,
+               previous.isASCII, !previous.isWhitespace, next.isASCII, next.isLetter || next.isNumber {
+                text += " "
+            }
+            wordStarts.append((text as NSString).length)
+            text += word
         }
         var grouped = Array(repeating: [String](), count: words.count)
         var endIndices = Array(0..<words.count)
