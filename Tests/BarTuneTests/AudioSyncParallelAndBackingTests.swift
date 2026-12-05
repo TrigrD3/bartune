@@ -586,6 +586,38 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         XCTAssertEqual(merged.lines[1].timestamp, 11.0, accuracy: 0.01)
     }
 
+    func testRejectedReattemptKeepsEarlierTimingOnlyWhereLockedNeighborsAgree() throws {
+        let baseLines = (0..<5).map { LyricLine(id: $0, timestamp: Double($0 * 4 + 10), duration: 3.0, text: "Line \($0) words") }
+        func shifted(_ line: LyricLine, by offset: Double) -> LyricLine {
+            LyricLine(
+                id: line.id, timestamp: line.timestamp + offset, duration: line.duration, text: line.text,
+                words: [WordTimestamp(timestamp: line.timestamp + offset, duration: 0.4, text: "Line ")]
+            )
+        }
+        let anchors = Dictionary(uniqueKeysWithValues: [0, 1, 3, 4].map { ($0, shifted(baseLines[$0], by: 0.3)) })
+        let fresh = AudioAlignmentResult(lines: baseLines, matchedLineCount: 0, matchedWordCount: 0, medianOffset: 0.3, matchedLineIDs: [])
+        func merge(earlierOffset: Double, anchoredLines: [Int: LyricLine] = anchors) -> AudioAlignmentResult {
+            AudioSyncManager.keepingLockedAndAccepted(
+                fresh,
+                baseLines: baseLines,
+                anchoredLines: anchoredLines,
+                lockedThisPlay: [:],
+                acceptedSessionLines: [2: shifted(baseLines[2], by: earlierOffset)],
+                replacingAttempts: [2]
+            )
+        }
+
+        let kept = merge(earlierOffset: 0.4)
+        XCTAssertEqual(kept.lines[2].timestamp, 18.4, accuracy: 0.01)
+        XCTAssertEqual(kept.lines[2].words.count, 1)
+        XCTAssertTrue(kept.matchedLineIDs.contains(2))
+
+        // The rejection stands where the earlier timing strays from its neighbors or none vouch for it.
+        XCTAssertTrue(merge(earlierOffset: 1.5).lines[2].words.isEmpty)
+        XCTAssertFalse(merge(earlierOffset: 1.5).matchedLineIDs.contains(2))
+        XCTAssertTrue(try merge(earlierOffset: 0.4, anchoredLines: [0: XCTUnwrap(anchors[0])]).lines[2].words.isEmpty)
+    }
+
     func testZeroLockRecordWithTenOrMoreAttemptsIsNotReliable() {
         let lines = (0..<12).map { idx in
             LyricLine(

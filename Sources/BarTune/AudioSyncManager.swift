@@ -2872,6 +2872,9 @@ final class AudioSyncManager {
         )
     }
 
+    /// How far an earlier unlocked line may sit from its locked neighbors' offset to outlast a rejected re-attempt.
+    nonisolated static let maxKeptOffsetDeviation = 0.5
+
     nonisolated static func keepingLockedAndAccepted(
         _ result: AudioAlignmentResult,
         baseLines: [LyricLine],
@@ -2890,6 +2893,22 @@ final class AudioSyncManager {
         let resultMatched = Set(result.matchedLineIDs)
         let baseByID = Dictionary(uniqueKeysWithValues: baseLines.map { ($0.id, $0) })
         let hasWordTimedTrack = baseLines.contains { $0.words.count > 1 }
+        var lockedOffsets: [Int: Double] = [:]
+        for (index, line) in baseLines.enumerated() {
+            if let locked = anchoredLines[line.id] ?? lockedThisPlay[line.id] {
+                lockedOffsets[index] = locked.timestamp - line.timestamp
+            }
+        }
+        let baseIndexByID = Dictionary(baseLines.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // A rejected re-attempt is often just a weaker pass, so locks around the line decide whether the earlier timing stands.
+        func lockedNeighborsAgree(with kept: LyricLine) -> Bool {
+            guard let index = baseIndexByID[kept.id],
+                  let local = LyricsForcedAligner.coherentNeighborOffset(
+                      around: index, in: baseLines.indices, using: lockedOffsets, deviation: maxKeptOffsetDeviation * 2
+                  )
+            else { return false }
+            return abs(kept.timestamp - baseLines[index].timestamp - local) <= maxKeptOffsetDeviation
+        }
 
         var lines: [LyricLine] = []
         lines.reserveCapacity(result.lines.count)
@@ -2904,7 +2923,7 @@ final class AudioSyncManager {
                 lines.append(line)
                 matched.insert(line.id)
                 freshUnlockedIndices.append(idx)
-            } else if let kept = preserved[line.id], !replacingAttempts.contains(line.id) {
+            } else if let kept = preserved[line.id], !replacingAttempts.contains(line.id) || lockedNeighborsAgree(with: kept) {
                 lines.append(kept)
                 matched.insert(line.id)
                 restoredUnlockedIndices.append(idx)
