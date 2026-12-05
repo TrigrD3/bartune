@@ -2271,7 +2271,13 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             let supportsLock = !trimmedPrefix
                 && meanConfidence >= Self.onsetLockConfidence
                 && Self.hasAcousticSupport(in: trimmedWords.map(\.confidence))
-            let isConfident = supportsLock && meanConfidence >= Self.lockConfidence
+            // In a short line one strong word can lift the mean over a weak guess; neighbours must vouch for it.
+            let isCarriedByOneWord = trimmedWords.count < 4
+                && trimmedWords.contains { $0.confidence < Self.onsetLockConfidence }
+            let neighborsVouch = !isCarriedByOneWord
+                || (!offsets.isEmpty
+                    && abs(offset - offsetEstimate(around: line, using: offsets).offset) <= maxOffsetDeviation)
+            let isConfident = supportsLock && meanConfidence >= Self.lockConfidence && neighborsVouch
             if isConfident {
                 offsets[line] = offset
             }

@@ -2680,6 +2680,40 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(words.first?.startTime ?? 0, 10.0, accuracy: 0.03)
     }
 
+    func testShortLineCarriedByOneStrongWordStaysNearItsLockedNeighbors() async throws {
+        let vocab = ForcedAlignmentText.vocabulary
+        let letters = try ["k", "a", "t", "f", "i", "m", "u"].map { try XCTUnwrap(vocab[$0]) }
+        let (k, a, t, f, i, m, u) = (letters[0], letters[1], letters[2], letters[3], letters[4], letters[5], letters[6])
+        let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
+        // Four lines are heard on time; the last line's strong "mu" and weak "fi" sit 2.7 s past its LRC time,
+        // where a backing echo of the same words would be.
+        model.peaksForCall = [[
+            100: k, 101: a, 200: t, 201: a, 300: k, 301: i, 400: t, 401: i,
+            635: m, 636: u, 645: f, 646: i,
+        ]]
+        model.weakFrames = [645, 646]
+        model.weakLogProbability = -3.5
+        let aligner = LyricsForcedAligner(
+            lines: [
+                LyricLine(id: 0, timestamp: 2.0, text: "ka"),
+                LyricLine(id: 1, timestamp: 4.0, text: "ta"),
+                LyricLine(id: 2, timestamp: 6.0, text: "ki"),
+                LyricLine(id: 3, timestamp: 8.0, text: "ti"),
+                LyricLine(id: 4, timestamp: 10.0, text: "mu fi"),
+            ],
+            model: model
+        )
+        let words = try await aligner.transcribe(AudioSyncManager.AudioChunkRequest(
+            samples: (0..<(24 * 16000)).map { Float($0 % 7 + 1) / 8 },
+            sampleRate: 16000,
+            chunkStartTime: 0,
+            playbackRate: 1,
+            isFinal: true
+        ))
+
+        XCTAssertEqual(Set(words.compactMap(\.sourceLineId)), [0, 1, 2, 3], "one strong word cannot vouch for a 2.7 s jump")
+    }
+
     func testUltraLowConfidenceOutlierFarFromExpectedOffsetIsDroppedBeforeFourLocks() async throws {
         let vocab = ForcedAlignmentText.vocabulary
         let k = try XCTUnwrap(vocab["k"])
