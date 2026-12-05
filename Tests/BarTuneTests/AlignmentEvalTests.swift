@@ -245,12 +245,16 @@ final class AlignmentEvalTests: XCTestCase {
             }
             bestMatchedCount = matched.count
             let allLocked = Set(frozen.keys).union(lockedNow.keys)
-            let displayed = LyricsAudioAligner.preservingTrustworthyProviderTimings(
-                in: shown,
-                sourceLines: lrcLines,
+            let displayed = LyricsAudioAligner.pacingUnalignedLines(
+                LyricsAudioAligner.preservingTrustworthyProviderTimings(
+                    in: shown,
+                    sourceLines: lrcLines,
+                    matchedLineIDs: matched,
+                    lockedLineIDs: allLocked,
+                    medianOffset: result.medianOffset
+                ),
                 matchedLineIDs: matched,
-                lockedLineIDs: allLocked,
-                medianOffset: result.medianOffset
+                envelope: envelope
             )
             snapshots.append(Snapshot(availableAt: Double(min(start, song.mid.count)) / Double(sampleRate), lines: displayed))
         }
