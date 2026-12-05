@@ -2342,16 +2342,30 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     }
 
     private static func trimWeakLeadingGap(in words: [RecognizedAudioWord]) -> ([RecognizedAudioWord], Bool)? {
-        var lastWeakBreak: Int?
+        var weakBreaks: [Int] = []
         for idx in 0..<max(0, words.count - 1) {
             let gap = words[idx + 1].startTime - words[idx].endTime
             if gap > maxWeakBlankGap,
                min(words[idx].confidence, words[idx + 1].confidence) < onsetLockConfidence {
-                lastWeakBreak = idx
+                weakBreaks.append(idx)
             }
         }
-        guard let cut = lastWeakBreak else { return (words, false) }
-        guard words[...cut].allSatisfy({ $0.confidence < onsetLockConfidence }) else { return nil }
+        guard let cut = weakBreaks.last else { return (words, false) }
+        let isHeldBack = words[...cut].allSatisfy { $0.confidence < onsetLockConfidence }
+        // A weak last word that drifted past a gap is held from the word before it, at most one gap longer.
+        if weakBreaks == [words.count - 2], words.count >= 3, !isHeldBack,
+           let last = words.last, last.confidence < onsetLockConfidence {
+            let start = words[cut].endTime
+            let held = RecognizedAudioWord(
+                text: last.text,
+                startTime: start,
+                duration: min(last.startTime + last.duration - start, last.duration + maxWeakBlankGap),
+                confidence: last.confidence,
+                sourceLineId: last.sourceLineId
+            )
+            return (Array(words.dropLast()) + [held], false)
+        }
+        guard isHeldBack else { return nil }
         let suffix = Array(words[(cut + 1)...])
         guard !suffix.isEmpty else { return nil }
         let suffixMean = suffix.reduce(0) { $0 + $1.confidence } / Double(suffix.count)
