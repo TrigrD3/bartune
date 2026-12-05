@@ -2714,6 +2714,78 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(Set(words.compactMap(\.sourceLineId)), [0, 1, 2, 3], "one strong word cannot vouch for a 2.7 s jump")
     }
 
+    func testOnsetShiftMovesWordStartsButNotWordEnds() async throws {
+        let vocab = ForcedAlignmentText.vocabulary
+        let k = try XCTUnwrap(vocab["k"])
+        let a = try XCTUnwrap(vocab["a"])
+        func align(shift: Double) async throws -> RecognizedAudioWord {
+            let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
+            model.onsetShift = shift
+            model.peaksForCall = [[500: k, 501: a, 502: a, 503: a]]
+            let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 10.0, text: "ka")], model: model)
+            let words = try await aligner.transcribe(AudioSyncManager.AudioChunkRequest(
+                samples: (0..<(24 * 16000)).map { Float($0 % 7 + 1) / 8 },
+                sampleRate: 16000,
+                chunkStartTime: 0,
+                playbackRate: 1,
+                isFinal: true
+            ))
+            return try XCTUnwrap(words.first)
+        }
+        let plain = try await align(shift: 0)
+        let shifted = try await align(shift: -0.06)
+
+        XCTAssertEqual(shifted.startTime, plain.startTime - 0.06, accuracy: 0.001)
+        XCTAssertEqual(shifted.startTime + shifted.duration, plain.startTime + plain.duration, accuracy: 0.001)
+    }
+
+    func testSpikeAllowanceHoldsAWordTowardTheNextWordWithoutPassingIt() async throws {
+        let vocab = ForcedAlignmentText.vocabulary
+        let letters = try ["k", "a", "t"].map { try XCTUnwrap(vocab[$0]) }
+        let (k, a, t) = (letters[0], letters[1], letters[2])
+        let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
+        model.spikeAllowance = 0.5
+        // "ka" spikes at 10.00 s, "ta" 0.3 s later, and "ta" is the last word.
+        model.peaksForCall = [[500: k, 501: a, 515: t, 516: a]]
+        let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 10.0, text: "ka ta")], model: model)
+        let words = try await aligner.transcribe(AudioSyncManager.AudioChunkRequest(
+            samples: (0..<(24 * 16000)).map { Float($0 % 7 + 1) / 8 },
+            sampleRate: 16000,
+            chunkStartTime: 0,
+            playbackRate: 1,
+            isFinal: true
+        ))
+
+        XCTAssertEqual(words.map(\.text), ["ka", "ta"])
+        let ka = try XCTUnwrap(words.first), ta = try XCTUnwrap(words.last)
+        XCTAssertEqual(ka.startTime + ka.duration, ta.startTime, accuracy: 0.001, "held up to the next word's onset")
+        XCTAssertEqual(ta.duration, 0.04 + 0.5, accuracy: 0.001, "the last word is held for the full allowance")
+    }
+
+    func testModelVocabularyMapsOntoAlignerLettersWithTheSeparatorAsBlank() throws {
+        let mapping = try XCTUnwrap(CoreMLAcousticModel.tokenMapping(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "a": 2, "k": 3, "1": 4}"#, separator: "|"
+        ))
+        let a = try XCTUnwrap(ForcedAlignmentText.vocabulary["a"])
+        let k = try XCTUnwrap(ForcedAlignmentText.vocabulary["k"])
+        XCTAssertEqual(mapping.map.count, ForcedAlignmentText.vocabularySize)
+        XCTAssertEqual(mapping.map[CTCForcedAlignment.blank], 0)
+        XCTAssertEqual(mapping.map[a], 2)
+        XCTAssertEqual(mapping.map[k], 3)
+        XCTAssertEqual(mapping.separator, 1)
+        XCTAssertNil(try mapping.map[XCTUnwrap(ForcedAlignmentText.vocabulary["t"])], "a letter the model lacks stays unmapped")
+        XCTAssertNil(CoreMLAcousticModel.tokenMapping(vocabularyJSON: nil, separator: "|"))
+
+        // One frame: blank and separator each at log(0.25), "a" at log(0.5).
+        let values: [Float] = [log(0.25), log(0.25), log(0.5), -9, -9]
+        let mapped = CoreMLAcousticModel.mappedToAlignerTokens(
+            values, frameCount: 1, sourceWidth: 5, tokenMap: mapping.map, separator: mapping.separator
+        )
+        XCTAssertEqual(mapped[CTCForcedAlignment.blank], log(0.5), accuracy: 1e-5, "separator probability joins blank")
+        XCTAssertEqual(mapped[a], log(0.5), accuracy: 1e-5)
+        XCTAssertEqual(try mapped[XCTUnwrap(ForcedAlignmentText.vocabulary["t"])], -50)
+    }
+
     func testUltraLowConfidenceOutlierFarFromExpectedOffsetIsDroppedBeforeFourLocks() async throws {
         let vocab = ForcedAlignmentText.vocabulary
         let k = try XCTUnwrap(vocab["k"])
@@ -3321,6 +3393,8 @@ private final class FakeAcousticModel: CTCAcousticModel, @unchecked Sendable {
     let windowSampleCount: Int
     let frameCount: Int
     let vocabSize = 31
+    var spikeAllowance = 0.0
+    var onsetShift = 0.0
     /// Peak frames (frame -> token) per call, in call order; later calls get all-blank output.
     var peaksForCall: [[Int: Int]] = []
     /// Optional non-primary token log-probabilities (frame -> (token, logProb)) per call.

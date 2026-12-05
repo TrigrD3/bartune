@@ -19,7 +19,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   CustomLyricsStore.swift  # Application Support persistence for user-timed Custom lyrics & per-song source resolution
   LyricTimingSession.swift # Pure tap-stamping, word-splitting, nudging & duration-derivation model for the timing editor
   LyricTimingEditorView.swift # Manual Lyric Timing Editor window (tap-to-time lines/words, fine-tune, per-song source picker)
-  LyricsForcedAligner.swift # Lyrics Alignment engine: CTC Viterbi of romanized lyrics over a Core ML acoustic model (Neural Engine); syllable splits (Hangul, hanzi, Latin vowel groups) for Syllable Timing
+  LyricsForcedAligner.swift # Lyrics Alignment engine: CTC Viterbi of romanized lyrics over a Core ML acoustic model (Neural Engine by default; a model's `bartune.*` metadata can map its own vocabulary onto the aligner's letters and set an onset shift and spike allowance); syllable splits (Hangul, hanzi, Latin vowel groups) for Syllable Timing
   AudioChroma.swift        # Bounded 12-bin chroma profiles for Lyrics Alignment audio chunks; recovers timing for repeated passages against same-lyric locked lines
   AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`)
   AudioOutputLatency.swift  # CoreAudio default-output latency monitoring for the overlay clock
