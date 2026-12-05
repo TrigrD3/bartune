@@ -2568,6 +2568,71 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertTrue(aligner.confidentLineIDs.isEmpty, "a line missing its weak leading word must not lock a biased offset")
     }
 
+    func testWeakLineAfterOneStrayLeadingWordKeepsItsRemainingWordsOnlyWhereAnchorsAgree() async throws {
+        let vocab = ForcedAlignmentText.vocabulary
+        let letters = try ["k", "a", "m", "u", "t", "f", "i"].map { try XCTUnwrap(vocab[$0]) }
+        let (k, a, m, u, t, f, i) = (letters[0], letters[1], letters[2], letters[3], letters[4], letters[5], letters[6])
+        let fullChunk = AudioSyncManager.AudioChunkRequest(
+            samples: (0..<(24 * 16000)).map { Float($0 % 7 + 1) / 8 },
+            sampleRate: 16000,
+            chunkStartTime: 0,
+            playbackRate: 1,
+            isFinal: true
+        )
+        let anchoredLines = (0..<4).map { LyricLine(id: $0, timestamp: 1.0 + Double($0) * 1.5, text: "lo") }
+        func anchors(offset: Double) -> [Int: ClosedRange<Double>] {
+            Dictionary(uniqueKeysWithValues: anchoredLines.map { ($0.id, ($0.timestamp + offset)...($0.timestamp + offset + 0.3)) })
+        }
+        // Weak "ka" latches 0.95 s early; the rest of the line is weak too (conf ≈ 0.05) and starts at 10.20 s.
+        func align(
+            _ text: String, peaks: [Int: Int], anchors: [Int: ClosedRange<Double>], logProbability: Float = -3.0
+        ) async throws -> [RecognizedAudioWord] {
+            let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
+            model.peaksForCall = [peaks]
+            model.weakFrames = Set(peaks.keys)
+            model.weakLogProbability = logProbability
+            let lines = anchoredLines + [LyricLine(id: 4, timestamp: 10.0, text: text)]
+            let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: anchors)
+            let words = try await aligner.transcribe(fullChunk)
+            XCTAssertFalse(aligner.confidentLineIDs.contains(4))
+            return words.filter { $0.sourceLineId == 4 }
+        }
+        let strayFirstWord = [460: k, 461: a, 510: t, 511: a, 512: f, 513: i]
+
+        let kept = try await align("ka ta fi", peaks: strayFirstWord, anchors: anchors(offset: 0.2))
+        XCTAssertEqual(kept.map(\.text), ["ta", "fi"])
+        XCTAssertEqual(kept.first?.startTime ?? 0, 10.20, accuracy: 0.02)
+
+        let noAnchors = try await align("ka ta fi", peaks: strayFirstWord, anchors: [:])
+        XCTAssertTrue(noAnchors.isEmpty, "without anchors nothing vouches for a weak line: \(noAnchors.map(\.text))")
+
+        let disagreeing = try await align("ka ta fi", peaks: strayFirstWord, anchors: anchors(offset: 1.2))
+        XCTAssertTrue(disagreeing.isEmpty, "anchors 1 s away from the line's offset: \(disagreeing.map(\.text))")
+
+        let nearChance = try await align("ka ta fi", peaks: strayFirstWord, anchors: anchors(offset: 0.2), logProbability: -3.5)
+        XCTAssertTrue(nearChance.isEmpty, "a near-chance line (conf ≈ 0.03) keeps the even sweep: \(nearChance.map(\.text))")
+
+        // Matching would take the later "ka" as the start of the line.
+        let repeated = try await align(
+            "ka ta ka,", peaks: [460: k, 461: a, 510: t, 511: a, 512: k, 513: a], anchors: anchors(offset: 0.2)
+        )
+        XCTAssertTrue(repeated.isEmpty, "\(repeated.map(\.text))")
+
+        // Matching also takes a longer word that starts with the stray one ("kafi" … "kafita").
+        let prefixRepeat = try await align(
+            "kafi ta kafita",
+            peaks: [457: k, 458: a, 459: f, 460: i, 510: t, 511: a, 513: k, 514: a, 515: f, 516: i, 517: t, 518: a],
+            anchors: anchors(offset: 0.2)
+        )
+        XCTAssertTrue(prefixRepeat.isEmpty, "\(prefixRepeat.map(\.text))")
+
+        // Cutting more than the first word leaves too little of a weak line to place it.
+        let cutTwo = try await align(
+            "ka mu ta fi", peaks: [458: k, 459: a, 460: m, 461: u, 510: t, 511: a, 512: f, 513: i], anchors: anchors(offset: 0.2)
+        )
+        XCTAssertTrue(cutTwo.isEmpty, "\(cutTwo.map(\.text))")
+    }
+
     func testUltraLowConfidenceOutlierFarFromExpectedOffsetIsDroppedBeforeFourLocks() async throws {
         let vocab = ForcedAlignmentText.vocabulary
         let k = try XCTUnwrap(vocab["k"])
