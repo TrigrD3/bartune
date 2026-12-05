@@ -325,6 +325,8 @@ enum ForcedAlignmentText {
     /// The MMS forced-aligner's letters (`<blank>` is 0; `<pad>`, `</s>`, `<unk>` are unused).
     static let vocabulary: [Character: Int] = Dictionary(uniqueKeysWithValues: Array("aienoutsrmkldghybpwcvjzf'qx")
         .enumerated().map { ($1, $0 + 4) })
+    /// The blank, the three unused specials and the letters.
+    static let vocabularySize = 4 + vocabulary.count
 
     private static let structuralTag = try! NSRegularExpression(
         pattern: #"^(?:\[\s*(?:(?:pre|post)[ -]?)?(?:chorus|verse|intro|bridge|outro|instrumental|interlude|refrain|hook|break|(?:guitar\s+)?solo)(?:\s+\d+)?(?:\s+x\d+)?(?:\s*:[^\[\]]*)?\s*\]|\(\s*(?:x\s*\d+|\d+\s*x)\s*\))$"#,
@@ -930,6 +932,16 @@ protocol CTCAcousticModel: AnyObject, Sendable {
     var vocabSize: Int { get }
     /// Row-major `[frame][vocab]` log-probabilities for a zero-mean, unit-variance window.
     func logProbabilities(window: [Float]) throws -> [Float]
+    /// Seconds of blank between letters that are still part of singing, for models that emit each letter
+    /// as a short spike instead of holding it through the vowel.
+    var spikeAllowance: Double { get }
+    /// Seconds to add to every frame time, for a model whose letters peak a steady amount after they are sung.
+    var onsetShift: Double { get }
+}
+
+extension CTCAcousticModel {
+    var spikeAllowance: Double { 0 }
+    var onsetShift: Double { 0 }
 }
 
 /// Aligns the known lyrics to captured audio instead of transcribing it. Each chunk is scored in a window
@@ -1299,17 +1311,17 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
 
     private func trackTime(ofRunFrame frame: Int) -> Double {
         if isWav2Vec2Stride {
-            return runStartTime + ((Double(frame) * 320.0 + 200.0) / Double(Self.sampleRate)) * runRate
+            return runStartTime + ((Double(frame) * 320.0 + 200.0) / Double(Self.sampleRate) + model.onsetShift) * runRate
         }
-        return runStartTime + Double(frame) * secondsPerFrame * runRate
+        return runStartTime + (Double(frame) * secondsPerFrame + model.onsetShift) * runRate
     }
 
     private func runFrame(atTrackTime time: Double) -> Int {
         if isWav2Vec2Stride {
-            let centerOffset = 200.0 / Double(Self.sampleRate)
+            let centerOffset = 200.0 / Double(Self.sampleRate) + model.onsetShift
             return Int((((time - runStartTime) / runRate - centerOffset) / secondsPerFrame).rounded())
         }
-        return Int(((time - runStartTime) / runRate / secondsPerFrame).rounded())
+        return Int((((time - runStartTime) / runRate - model.onsetShift) / secondsPerFrame).rounded())
     }
 
     private func startNewRunIfNeeded(for request: AudioSyncManager.AudioChunkRequest) {
@@ -1694,12 +1706,18 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             let wordSpans = spans[cursor...end]
             let frameCount = wordSpans.reduce(0) { $0 + $1.lastFrame - $1.firstFrame + 1 }
             let logProbability = wordSpans.reduce(Float(0)) { $0 + $1.logProbability }
+            let allowance = model.spikeAllowance
             let maxInternalGap = (cursor..<end).reduce(0.0) { best, idx in
                 let gapFrames = spans[idx + 1].firstFrame - spans[idx].lastFrame - 1
-                return gapFrames > 0 ? max(best, Double(gapFrames) * frameSeconds) : best
+                return gapFrames > 0 ? max(best, Double(gapFrames) * frameSeconds - allowance) : best
             }
             let start = trackTime(ofRunFrame: lowFrame + spans[cursor].firstFrame)
-            let finish = trackTime(ofRunFrame: lowFrame + spans[end].lastFrame + 1)
+            // The shift corrects late letter peaks; where the singing stops is not late.
+            var finish = trackTime(ofRunFrame: lowFrame + spans[end].lastFrame + 1) - model.onsetShift * runRate
+            if allowance > 0 {
+                let nextOnset = end + 1 < spans.count ? trackTime(ofRunFrame: lowFrame + spans[end + 1].firstFrame) : .infinity
+                finish = min(finish + allowance, max(finish, nextOnset))
+            }
             let word = RecognizedAudioWord(
                 text: lines[owner.line].words[owner.word].display,
                 startTime: start,
@@ -2426,12 +2444,18 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
     let windowSampleCount: Int
     let frameCount: Int
     let vocabSize: Int
+    private let sourceVocabSize: Int
+    let spikeAllowance: Double
+    let onsetShift: Double
+    /// For a model with its own vocabulary: the model token behind each aligner token, nil where none.
+    private let tokenMap: [Int?]?
+    private let separatorToken: Int?
 
     /// `url` is a compiled `.mlmodelc`. Returns nil when the model can't load or has an unexpected shape.
-    init?(compiledModelURL url: URL) {
+    /// The CPU path returns NaN for the MMS model; the Neural Engine path matches PyTorch.
+    init?(compiledModelURL url: URL, computeUnits: MLComputeUnits = .cpuAndNeuralEngine) {
         let config = MLModelConfiguration()
-        // The CPU path returns NaN for this model; the Neural Engine path matches PyTorch.
-        config.computeUnits = .cpuAndNeuralEngine
+        config.computeUnits = computeUnits
         guard let model = try? MLModel(contentsOf: url, configuration: config),
               let input = model.modelDescription.inputDescriptionsByName["audio"]?.multiArrayConstraint?.shape,
               let output = model.modelDescription.outputDescriptionsByName["logprobs"]?.multiArrayConstraint?.shape,
@@ -2446,10 +2470,68 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         inputProvider = reusableProvider
         windowSampleCount = sampleCount
         frameCount = output[1].intValue
-        vocabSize = output[2].intValue
+        sourceVocabSize = output[2].intValue
+        // `MLModel.compileModel` writes no metadata.json, so the settings come from the loaded model.
+        let metadata = model.modelDescription.metadata[.creatorDefinedKey] as? [String: String] ?? [:]
+        if let mapping = Self.tokenMapping(vocabularyJSON: metadata["bartune.vocab"], separator: metadata["bartune.separator"]) {
+            tokenMap = mapping.map
+            separatorToken = mapping.separator
+            vocabSize = mapping.map.count
+        } else {
+            tokenMap = nil
+            separatorToken = nil
+            vocabSize = sourceVocabSize
+        }
+        spikeAllowance = metadata["bartune.spikeAllowance"].flatMap(Double.init) ?? 0
+        onsetShift = metadata["bartune.onsetShift"].flatMap(Double.init) ?? 0
+    }
+
+    /// For a model with its own vocabulary (a JSON token → index object): the model token behind each aligner
+    /// token, nil where the model has none, and the model's word separator.
+    static func tokenMapping(vocabularyJSON: String?, separator: String?) -> (map: [Int?], separator: Int?)? {
+        guard let json = vocabularyJSON?.data(using: .utf8),
+              let vocab = try? JSONDecoder().decode([String: Int].self, from: json),
+              let blank = vocab["<blank>"]
+        else { return nil }
+        var map = [Int?](repeating: nil, count: ForcedAlignmentText.vocabularySize)
+        map[CTCForcedAlignment.blank] = blank
+        for (letter, index) in ForcedAlignmentText.vocabulary {
+            map[index] = vocab[String(letter)]
+        }
+        return (map, separator.flatMap { vocab[$0] })
+    }
+
+    /// Re-expresses each frame in the aligner's letters; the word separator counts as blank.
+    static func mappedToAlignerTokens(
+        _ values: [Float], frameCount: Int, sourceWidth: Int, tokenMap: [Int?], separator: Int?
+    ) -> [Float] {
+        let width = tokenMap.count
+        var mapped = [Float](repeating: -50, count: frameCount * width)
+        for frame in 0..<frameCount {
+            let row = frame * sourceWidth
+            for (index, source) in tokenMap.enumerated() {
+                if let source { mapped[frame * width + index] = values[row + source] }
+            }
+            if let separator {
+                let blank = frame * width + CTCForcedAlignment.blank
+                let separatorValue = values[row + separator]
+                let high = max(mapped[blank], separatorValue)
+                mapped[blank] = high + log(exp(mapped[blank] - high) + exp(separatorValue - high))
+            }
+        }
+        return mapped
     }
 
     func logProbabilities(window: [Float]) throws -> [Float] {
+        let values = try sourceLogProbabilities(window: window)
+        guard let tokenMap else { return values }
+        return Self.mappedToAlignerTokens(
+            values, frameCount: frameCount, sourceWidth: sourceVocabSize, tokenMap: tokenMap, separator: separatorToken
+        )
+    }
+
+    private func sourceLogProbabilities(window: [Float]) throws -> [Float] {
+        let vocabSize = sourceVocabSize
         try Task.checkCancellation()
         lock.lock()
         defer { lock.unlock() }
