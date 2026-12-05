@@ -1238,7 +1238,7 @@ final class AudioSyncManager {
         }
     }
 
-    /// Ends the live session when the player moves to another track, finishing the outgoing tail in the background.
+    /// Ends the live session when the player moves to another track or stops, finishing the outgoing tail in the background.
     func handleTrackChanged() {
         finalizeOutgoingTrackTailIfNeeded()
         stopActiveSession()

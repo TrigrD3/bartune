@@ -5810,6 +5810,49 @@ final class AudioSyncManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testPlaybackStoppingAtTheEndOfATrackFinishesItsHeldRun() async {
+        let track = sampleTrack()
+        let source = threeLines()
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        cache.save(twoLockedRecord(trackId: track.id, source: source))
+
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        let engine = FakeChunkEngine(confident: [2], finishRun: { Self.words(for: source[2], at: 20.7) }, transcribe: { _ in [] })
+        let capture = FakeAudioCapture()
+        var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1.0)
+        deps.launchLyricsAligner = { _, _ in engine }
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        defer { manager.stop() }
+        let fetcher = LyricsFetcher(diskCache: LyricsDiskCache(directory: tempDir.appendingPathComponent("lyrics"), maxEntries: 10)) { request in
+            let url = try XCTUnwrap(request.url)
+            let found = url.host == "lrclib.net" && url.path == "/api/get"
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: found ? 200 : 404, httpVersion: nil, headerFields: nil))
+            let json = #"{"syncedLyrics":"[00:10.00]Alpha beta\n[00:15.00]Gamma delta\n[00:20.00]Epsilon zeta"}"#
+            return (found ? Data(json.utf8) : Data(), response)
+        }
+        let app = AppDelegate(state: state, lyricsFetcher: fetcher, audioSyncManager: manager, audioSyncCache: cache)
+        app.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 19))
+        await app.fetchTask?.value
+        let started = await waitUntil { manager.isLiveSyncActive && capture.startCount == 1 }
+        XCTAssertTrue(started, "lines \(state.rawLyricLines.map(\.text))")
+
+        capture.emit(samples: [Float](repeating: 0.1, count: 100), sampleRate: 100)
+        let chunked = await waitUntil { engine.callLog == ["chunk"] && !manager.isChunkProcessing && manager.bufferedSampleCount == 0 }
+        XCTAssertTrue(chunked, "calls \(engine.callLog)")
+
+        // The player stops with nothing queued after the track: the audio held back for the last line still counts.
+        app.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: false, track: nil, position: 0))
+        let finished = await waitUntil(timeout: 5) { engine.callLog == ["chunk", "finishRun"] }
+        XCTAssertTrue(finished, "calls \(engine.callLog)")
+        await manager.flushCacheOperations()
+
+        let persisted = cache.load(trackId: track.id)
+        XCTAssertEqual(persisted?.lockedLineIDs, [0, 1, 2])
+        XCTAssertEqual(persisted?.lines[2].timestamp ?? 0, 20.7, accuracy: 0.01)
+    }
+
+    @MainActor
     func testTrackSwitchFinishesHeldRunBeforeTailAfterADrop() async {
         let trackA = sampleTrack()
         let trackB = TrackInfo(id: "spotify:track:next-drop", title: "Next", artist: "Artist", album: "", duration: 180, artworkURL: nil)
