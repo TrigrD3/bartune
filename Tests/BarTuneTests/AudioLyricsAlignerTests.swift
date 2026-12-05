@@ -2338,6 +2338,61 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(noEcho.matchedLineIDs, Array(0..<9))
         XCTAssertEqual(noEcho.lines[7].timestamp, 39.2, accuracy: 0.001)
     }
+
+    func testUnalignedLinesSweepAtTheSongsOwnPaceInsteadOfAcrossAGap() {
+        func aligned(_ id: Int, at start: Double, text: String, span: Double) -> LyricLine {
+            LyricLine(id: id, timestamp: start, text: text, words: [
+                WordTimestamp(timestamp: start, duration: span / 2, text: "a "),
+                WordTimestamp(timestamp: start + span / 2, duration: span / 2, text: "b"),
+            ])
+        }
+        // Each aligned line sings ten characters in two seconds.
+        let lines = [
+            aligned(0, at: 10, text: "ten chars.", span: 2),
+            aligned(1, at: 14, text: "ten chars.", span: 2),
+            aligned(2, at: 18, text: "ten chars.", span: 2),
+            LyricLine(id: 3, timestamp: 22, text: "twenty characters ok"),
+            LyricLine(id: 4, timestamp: 40, text: "long line that would not fit"),
+            LyricLine(id: 5, timestamp: 41, text: "x"),
+        ]
+        let paced = LyricsAudioAligner.pacingUnalignedLines(lines, matchedLineIDs: [0, 1, 2])
+
+        XCTAssertEqual(paced[3].duration ?? 0, 4.0, accuracy: 0.01, "20 characters at 0.2 s each, not 90% of an 18 s gap")
+        XCTAssertNil(paced[4].duration, "A line that already fills its gap keeps the usual sweep")
+        XCTAssertEqual(Array(paced[0...2]), Array(lines[0...2]))
+        XCTAssertEqual(
+            LyricsAudioAligner.pacingUnalignedLines(lines, matchedLineIDs: [0, 1]), lines,
+            "Two aligned lines are too few to set a pace"
+        )
+    }
+
+    func testPacedLineStillRunsUntilTheVoiceBandDrops() {
+        func aligned(_ id: Int, at start: Double) -> LyricLine {
+            LyricLine(id: id, timestamp: start, text: "ten chars.", words: [
+                WordTimestamp(timestamp: start, duration: 1, text: "a "),
+                WordTimestamp(timestamp: start + 1, duration: 1, text: "b"),
+            ])
+        }
+        let lines = [
+            aligned(0, at: 10),
+            aligned(1, at: 14),
+            aligned(2, at: 18),
+            LyricLine(id: 3, timestamp: 22, text: "twenty characters ok"),
+            LyricLine(id: 4, timestamp: 31.9, text: "x")
+        ]
+        func envelope(voicedUntil end: Double) -> VocalEnvelope {
+            var envelope = VocalEnvelope()
+            let rate = 16000.0
+            let mid = (0..<Int(41 * rate)).map { i in Double(i) / rate < end ? Float(0.5 * sin(2 * Double.pi * 300 * Double(i) / rate)) : 0 }
+            envelope.append(mid: mid, side: [Float](repeating: 0, count: mid.count), sampleRate: rate, startTime: 0, rate: 1)
+            return envelope
+        }
+
+        let held = LyricsAudioAligner.pacingUnalignedLines(lines, matchedLineIDs: [0, 1, 2], envelope: envelope(voicedUntil: 30))
+        XCTAssertEqual(held[3].duration ?? 0, 8.0, accuracy: 0.1, "A note held to 30 s outlasts the 4 s pace")
+        let stopped = LyricsAudioAligner.pacingUnalignedLines(lines, matchedLineIDs: [0, 1, 2], envelope: envelope(voicedUntil: 23))
+        XCTAssertEqual(stopped[3].duration ?? 0, 4.0, accuracy: 0.01, "Voice that stops early leaves the pace")
+    }
 }
 
 extension AudioLyricsAlignerTests {

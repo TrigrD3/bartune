@@ -1824,6 +1824,56 @@ enum LyricsAudioAligner {
     /// Keeps provider timing on word-timed lines that look trustworthy, replacing corrupted lines,
     /// locked lines disagreeing by more than `lockedStartTolerance`, and (when `minLockedLinesForTrackOffset`
     /// locked lines show a median offset beyond `trackOffsetTolerance`) globally offset-shifted lines.
+    /// Gives each unaligned line without its own duration the time the song's aligned lines take to sing
+    /// as many characters, when that ends its sweep sooner than the default share of the gap to the next row.
+    /// With an envelope, the sweep still runs until the voice band last drops, so a held note keeps its time.
+    /// Where between the quiet and loud ends of the voice band a frame counts as a held note; the mix keeps
+    /// the band busy between lines, so only a level close to the loud end is trusted.
+    static let heldVoiceShare = 0.9
+
+    static func pacingUnalignedLines(_ lines: [LyricLine], matchedLineIDs: Set<Int>, envelope: VocalEnvelope? = nil) -> [LyricLine] {
+        let isLyric: (LyricLine) -> Bool = { !isEmptyLine($0) && !ForcedAlignmentText.isStructuralTag($0.text) }
+        let paces: [Double] = lines.compactMap { line in
+            guard matchedLineIDs.contains(line.id), isLyric(line),
+                  let first = line.words.first, let last = line.words.last
+            else { return nil }
+            let span = last.timestamp + (last.duration ?? 0) - first.timestamp
+            return span > 0 ? span / Double(line.text.count) : nil
+        }
+        // A pace needs a few aligned lines, or one odd line would set it.
+        guard paces.count >= 3, let pace = LyricsForcedAligner.median(paces) else { return lines }
+        let voiceThreshold = envelope?.percentiles(0.1, 0.9).map { $0.0 + Float(heldVoiceShare) * ($0.1 - $0.0) }
+        return lines.enumerated().map { idx, line in
+            guard !matchedLineIDs.contains(line.id), line.words.isEmpty, line.duration == nil, isLyric(line),
+                  idx + 1 < lines.count
+            else { return line }
+            let next = lines[idx + 1].timestamp
+            let usual = LyricsState.effectiveLineDuration(line: line, nextTimestamp: next)
+            var sung = pace * Double(line.text.count)
+            if let envelope, let voiceThreshold {
+                guard let voiced = lastVoicedTime(in: envelope, from: line.timestamp + sung, to: line.timestamp + usual, threshold: voiceThreshold)
+                else { return line }
+                sung = max(sung, voiced - line.timestamp)
+            }
+            guard sung < usual else { return line }
+            return LyricLine(
+                id: line.id, timestamp: line.timestamp, duration: sung, text: line.text,
+                words: line.words, vocalRole: line.vocalRole, parentLineId: line.parentLineId
+            )
+        }
+    }
+
+    /// The end of the last voice-band frame at or above `threshold` in `[from, to]`, `from` when there is none,
+    /// or nil when the envelope doesn't cover the range.
+    private static func lastVoicedTime(in envelope: VocalEnvelope, from: Double, to: Double, threshold: Float) -> Double? {
+        guard from < to, let segment = envelope.segment(covering: from...to) else { return from < to ? nil : from }
+        let low = max(0, segment.frame(at: from))
+        let high = min(segment.levels.count - 1, segment.frame(at: to))
+        guard low <= high else { return nil }
+        guard let frame = (low...high).last(where: { segment.levels[$0] >= threshold }) else { return from }
+        return segment.time(ofFrame: frame + 1)
+    }
+
     static func preservingTrustworthyProviderTimings(
         in lines: [LyricLine],
         sourceLines: [LyricLine],

@@ -2809,12 +2809,16 @@ final class AudioSyncManager {
     private func currentAlignment(precomputedHeardWords: [RecognizedAudioWord]? = nil) -> AudioAlignmentResult {
         let fresh = alignHeardWords(precomputedHeardWords: precomputedHeardWords)
         let recovered = recoveringRepeatedLines(keepingLockedAndAccepted(fresh), fresh: fresh)
-        let displayLines = LyricsAudioAligner.preservingTrustworthyProviderTimings(
-            in: recovered.lines,
-            sourceLines: baseLines,
+        let displayLines = LyricsAudioAligner.pacingUnalignedLines(
+            LyricsAudioAligner.preservingTrustworthyProviderTimings(
+                in: recovered.lines,
+                sourceLines: baseLines,
+                matchedLineIDs: Set(recovered.matchedLineIDs),
+                lockedLineIDs: lockedLineIDs,
+                medianOffset: recovered.medianOffset
+            ),
             matchedLineIDs: Set(recovered.matchedLineIDs),
-            lockedLineIDs: lockedLineIDs,
-            medianOffset: recovered.medianOffset
+            envelope: vocalEnvelope
         )
         guard displayLines != recovered.lines else { return recovered }
         return AudioAlignmentResult(
@@ -3680,17 +3684,21 @@ final class AudioSyncManager {
         // and temporarily lowered `matchedLineCount`, while still refusing to downgrade legacy caches
         // whose lines weren't tracked in `acceptedSessionLines`.
         let matchedIDs = Set(result.matchedLineIDs)
-        let displayLines = LyricsAudioAligner.anchoringUnlockedGuesses(
-            in: LyricsAudioAligner.preservingTrustworthyProviderTimings(
-                in: result.lines,
+        let displayLines = LyricsAudioAligner.pacingUnalignedLines(
+            LyricsAudioAligner.anchoringUnlockedGuesses(
+                in: LyricsAudioAligner.preservingTrustworthyProviderTimings(
+                    in: result.lines,
+                    sourceLines: baseLines,
+                    matchedLineIDs: matchedIDs,
+                    lockedLineIDs: lockedIDs,
+                    medianOffset: result.medianOffset
+                ),
                 sourceLines: baseLines,
                 matchedLineIDs: matchedIDs,
-                lockedLineIDs: lockedIDs,
-                medianOffset: result.medianOffset
+                lockedLineIDs: lockedIDs
             ),
-            sourceLines: baseLines,
             matchedLineIDs: matchedIDs,
-            lockedLineIDs: lockedIDs
+            envelope: vocalEnvelope
         )
         if displayLines != result.lines {
             result = AudioAlignmentResult(
