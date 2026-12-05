@@ -1244,6 +1244,32 @@ enum LyricsAudioAligner {
             )
         }
 
+        let heardConfidence = tokensByLine.reduce(into: [Int: Double]()) { result, entry in
+            if let id = entry.key { result[id] = LyricsForcedAligner.median(entry.value.map(\.word.confidence)) }
+        }
+        let backingIndices = Set(lines.indices.filter {
+            !ForcedAlignmentText.backingDisplays(in: displayTokens[$0].map(\.display)).isEmpty
+        })
+        let outliers = hasWordTimedTrack ? [] : offsetOutlierLineIDs(
+            alignedLines, sourceLines: lines, matchedLineIDs: matchedLineIDs,
+            heardConfidence: heardConfidence, backingIndices: backingIndices
+        )
+        if !outliers.isEmpty {
+            for (index, line) in alignedLines.enumerated() where outliers.contains(line.id) {
+                let source = lines[index]
+                alignedLines[index] = LyricLine(
+                    id: source.id,
+                    timestamp: predictedFallbackStart(at: source.timestamp, medianOffset: medianOffset),
+                    duration: source.duration,
+                    text: source.text,
+                    vocalRole: source.vocalRole,
+                    parentLineId: source.parentLineId
+                )
+            }
+            matchedLineIDs.removeAll(where: outliers.contains)
+            matchedLineCount -= outliers.count
+        }
+
         return AudioAlignmentResult(
             lines: alignedLines,
             matchedLineCount: matchedLineCount,
@@ -1252,6 +1278,44 @@ enum LyricsAudioAligner {
             matchedLineIDs: matchedLineIDs,
             clampedRunawayLineIDs: clampedRunawayLineIDs
         )
+    }
+
+    /// How far a matched line's onset may stray from the provider timing its agreeing neighbours share.
+    static let maxNeighborOffsetDeviation = 0.6
+    /// Matched lines each side a line is judged against, so a few neighbouring bad matches can't outvote the rest.
+    private static let neighborCount = 4
+
+    /// Weakly heard matched lines next to a backing echo whose onset moves away from the provider time by much
+    /// more than their neighbours' do, as when an echo sung over the next line is taken for that line's start.
+    /// Such a line keeps its provider time, which the neighbours show is closer to the singing.
+    static func offsetOutlierLineIDs(
+        _ aligned: [LyricLine], sourceLines: [LyricLine], matchedLineIDs: [Int], heardConfidence: [Int: Double],
+        backingIndices: Set<Int>
+    ) -> Set<Int> {
+        let matched = Set(matchedLineIDs)
+        var offsets: [Int: Double] = [:]
+        for index in aligned.indices where matched.contains(aligned[index].id) && aligned[index].id == sourceLines[index].id {
+            offsets[index] = (aligned[index].words.first?.timestamp ?? aligned[index].timestamp) - sourceLines[index].timestamp
+        }
+        var outliers = Set<Int>()
+        // Only a line with a backing echo in or beside it can be thrown off by one.
+        for (index, offset) in offsets where !backingIndices.isDisjoint(with: (index - 1)...(index + 1)) {
+            let before = aligned.indices[..<index].reversed().compactMap { offsets[$0] }.prefix(neighborCount)
+            let after = aligned.indices[(index + 1)...].compactMap { offsets[$0] }.prefix(neighborCount)
+            let neighbours = Array(before) + Array(after)
+            // Only neighbours that agree with each other set the offset this line is judged against.
+            guard neighbours.count >= 2, let center = LyricsForcedAligner.median(neighbours),
+                  neighbours.filter({ abs($0 - center) <= maxNeighborOffsetDeviation / 2 }).count >= 2,
+                  abs(offset - center) > maxNeighborOffsetDeviation,
+                  // A line the model clearly heard there keeps its timing.
+                  (heardConfidence[aligned[index].id] ?? 0) < LyricsForcedAligner.onsetLockConfidence,
+                  // The provider time must still fall between the lines around it.
+                  index == 0 || sourceLines[index].timestamp > aligned[index - 1].timestamp,
+                  index + 1 == aligned.count || sourceLines[index].timestamp < aligned[index + 1].timestamp
+            else { continue }
+            outliers.insert(aligned[index].id)
+        }
+        return outliers
     }
 
     static func predictedFallbackStart(at timestamp: Double, medianOffset: Double?) -> Double {

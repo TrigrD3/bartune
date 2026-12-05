@@ -2296,6 +2296,48 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertLessThan(result.lines[0].timestamp, 99.7)
         XCTAssertEqual(result.lines[0].words[1].timestamp, 99.59, accuracy: 0.001)
     }
+
+    func testLineMatchedFarFromItsNeighboursOffsetKeepsProviderTime() {
+        let lines = (0..<9).map { LyricLine(id: $0, timestamp: 10 + Double($0) * 4, text: "word\($0) more\($0)\((4...5).contains($0) ? " (echo)" : "")") }
+        func heard(offsets: [Int: Double], confidence: Double = 0.04) -> [RecognizedAudioWord] {
+            lines.flatMap { line -> [RecognizedAudioWord] in
+                let start = line.timestamp + (offsets[line.id] ?? 0.05)
+                let lineConfidence = offsets[line.id] == nil ? 0.9 : confidence
+                return [
+                    RecognizedAudioWord(text: "word\(line.id)", startTime: start, duration: 0.4, confidence: lineConfidence, sourceLineId: line.id),
+                    RecognizedAudioWord(text: "more\(line.id)", startTime: start + 0.5, duration: 0.4, confidence: lineConfidence, sourceLineId: line.id),
+                ]
+            }
+        }
+
+        // Two neighbouring lines pushed late by an echo can't vouch for each other against the rest.
+        let pushed = LyricsAudioAligner.align(lines: lines, recognizedWords: heard(offsets: [4: 1.2, 5: 1.25]), regroupsCJKWords: false)
+        XCTAssertEqual(pushed.matchedLineIDs, [0, 1, 2, 3, 6, 7, 8])
+        XCTAssertEqual(pushed.lines[4].timestamp, 26, accuracy: 0.001)
+        XCTAssertEqual(pushed.lines[5].timestamp, 30, accuracy: 0.001)
+        XCTAssertTrue(pushed.lines[4].words.isEmpty)
+
+        // A line the model clearly heard keeps its timing even when it moves away from its neighbours.
+        let heardClearly = LyricsAudioAligner.align(
+            lines: lines, recognizedWords: heard(offsets: [4: 1.2], confidence: 0.5), regroupsCJKWords: false
+        )
+        XCTAssertEqual(heardClearly.matchedLineIDs, Array(0..<9))
+        XCTAssertEqual(heardClearly.lines[4].timestamp, 27.2, accuracy: 0.001)
+
+        // A shift every line shares is the provider's offset, not an outlier.
+        let shifted = LyricsAudioAligner.align(
+            lines: lines,
+            recognizedWords: heard(offsets: Dictionary(uniqueKeysWithValues: lines.map { ($0.id, 1.2) }), confidence: 0.5),
+            regroupsCJKWords: false
+        )
+        XCTAssertEqual(shifted.matchedLineIDs, Array(0..<9))
+        XCTAssertEqual(shifted.lines[4].timestamp, 27.2, accuracy: 0.001)
+
+        // Away from any backing echo, nothing explains a weak match straying, so it keeps its timing.
+        let noEcho = LyricsAudioAligner.align(lines: lines, recognizedWords: heard(offsets: [7: 1.2]), regroupsCJKWords: false)
+        XCTAssertEqual(noEcho.matchedLineIDs, Array(0..<9))
+        XCTAssertEqual(noEcho.lines[7].timestamp, 39.2, accuracy: 0.001)
+    }
 }
 
 extension AudioLyricsAlignerTests {
