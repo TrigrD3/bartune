@@ -299,3 +299,66 @@ private final class LockedRequests: @unchecked Sendable {
         return requests
     }
 }
+
+extension LyricsFetcherTests {
+    func testCorroboratingTimingsMarksRowsASecondProviderTimesAlike() {
+        let lrclib = [
+            LyricLine(id: 0, timestamp: 113.53, text: "That sun in my face (that sun in my face)"),
+            LyricLine(id: 1, timestamp: 115.72, text: "And the days go on, and on"),
+            LyricLine(id: 2, timestamp: 118.94, text: "Take me to the beach")
+        ]
+        let netEase = [
+            LyricLine(id: 0, timestamp: 113.46, text: "That sun in my face"),
+            LyricLine(id: 1, timestamp: 114.80, text: "Sun in my face"),
+            LyricLine(id: 2, timestamp: 116.20, text: "And the days go on and on"),
+            LyricLine(id: 3, timestamp: 118.93, text: "Take me to the beach")
+        ]
+
+        let marked = LyricsFetcher.corroboratingTimings(of: lrclib, with: netEase)
+
+        // Same lead text within 0.15 s, backing parentheses ignored; 0.48 s apart is not corroborated.
+        XCTAssertEqual(marked.map(\.timingCorroborated), [true, false, true])
+        XCTAssertEqual(marked.map(\.timestamp), lrclib.map(\.timestamp))
+        XCTAssertEqual(LyricsFetcher.corroboratingTimings(of: lrclib, with: nil), lrclib)
+    }
+
+    func testFetchedLRCLibLinesAreMarkedWhereNetEaseLRCTimesThemAlike() async {
+        let synced = "[00:10.00]Hello there\\n[00:20.00]Far apart"
+        for exactMatch in [true, false] {
+            let cacheDir = tempDir.appendingPathComponent(exactMatch ? "exact" : "search", isDirectory: true)
+            let fetcher = LyricsFetcher(diskCache: LyricsDiskCache(directory: cacheDir, maxEntries: 10)) { request in
+                let url = try XCTUnwrap(request.url)
+                var body: String?
+                switch (url.host, url.path) {
+                case ("music.163.com", "/api/search/get"):
+                    body = #"{"result":{"songs":[{"id":42,"name":"Dawn","duration":200000,"artists":[{"name":"Iris"}]}]}}"#
+                case ("music.163.com", "/api/song/lyric/v1"):
+                    body = #"{"lrc":{"lyric":"[00:10.10]Hello there\n[00:21.00]Far apart"}}"#
+                case ("lrclib.net", "/api/get") where exactMatch:
+                    body = #"{"syncedLyrics":"\#(synced)","trackName":"Dawn","artistName":"Iris","duration":200}"#
+                case ("lrclib.net", "/api/search") where !exactMatch:
+                    body = #"[{"syncedLyrics":"\#(synced)","trackName":"Dawn","artistName":"Iris","duration":200}]"#
+                default:
+                    break
+                }
+                let response = try XCTUnwrap(
+                    HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)
+                )
+                return (Data((body ?? "").utf8), response)
+            }
+
+            let lines = await fetcher.fetchLyrics(for: sampleTrack)
+
+            XCTAssertEqual(lines.map(\.timestamp), [10, 20], "exactMatch: \(exactMatch)")
+            XCTAssertEqual(lines.map(\.timingCorroborated), [true, false], "exactMatch: \(exactMatch)")
+        }
+    }
+
+    func testLyricLineCachedWithoutCorroborationFlagDecodesUncorroborated() throws {
+        let json = #"{"id":3,"timestamp":12.5,"text":"Hello","words":[]}"#
+        let line = try JSONDecoder().decode(LyricLine.self, from: Data(json.utf8))
+        XCTAssertEqual(line, LyricLine(id: 3, timestamp: 12.5, text: "Hello"))
+        let flagged = LyricLine(id: 3, timestamp: 12.5, text: "Hello", timingCorroborated: true)
+        XCTAssertEqual(try JSONDecoder().decode(LyricLine.self, from: JSONEncoder().encode(flagged)), flagged)
+    }
+}

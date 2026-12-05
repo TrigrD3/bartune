@@ -191,12 +191,12 @@ actor LyricsFetcher {
                 transientFailure = transientFailure || exact.transientFailure
                 if let exactLines = accept(exact.lines) {
                     searchTask.cancel()
-                    return exactLines
+                    return Self.corroboratingTimings(of: exactLines, with: netEase.lrc)
                 }
 
                 let search = try await searchTask.value
                 transientFailure = transientFailure || search.transientFailure
-                return accept(search.lines) ?? accept(netEase.lrc)
+                return accept(search.lines).map { Self.corroboratingTimings(of: $0, with: netEase.lrc) } ?? accept(netEase.lrc)
             } onCancel: {
                 netEaseTask.cancel()
                 exactTask.cancel()
@@ -232,6 +232,39 @@ actor LyricsFetcher {
             return []
         } catch {
             return []
+        }
+    }
+
+    static let corroborationTolerance = 0.15
+
+    /// Marks line-timed rows whose text a second provider's lyrics repeat within `corroborationTolerance`,
+    /// ignoring parenthetical backing vocals, which providers split into rows of their own or not.
+    static func corroboratingTimings(of lines: [LyricLine], with other: [LyricLine]?) -> [LyricLine] {
+        guard let other, !other.isEmpty else { return lines }
+        func key(_ text: String) -> String {
+            let lead = text.replacingOccurrences(of: #"\([^)]*\)|（[^）]*）"#, with: "", options: .regularExpression)
+            return String(lead.lowercased().unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init))
+        }
+        var timestampsByKey: [String: [Double]] = [:]
+        for line in other {
+            let lineKey = key(line.text)
+            if !lineKey.isEmpty { timestampsByKey[lineKey, default: []].append(line.timestamp) }
+        }
+        return lines.map { line in
+            guard line.words.isEmpty,
+                  let timestamps = timestampsByKey[key(line.text)],
+                  timestamps.contains(where: { abs($0 - line.timestamp) <= corroborationTolerance })
+            else { return line }
+            return LyricLine(
+                id: line.id,
+                timestamp: line.timestamp,
+                duration: line.duration,
+                text: line.text,
+                words: line.words,
+                vocalRole: line.vocalRole,
+                parentLineId: line.parentLineId,
+                timingCorroborated: true
+            )
         }
     }
 

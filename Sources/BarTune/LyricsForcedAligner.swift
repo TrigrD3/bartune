@@ -992,6 +992,8 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         var confidenceSum = 0.0
         var lineConfidences: [Int: Double] = [:]
         var leadEnds: [Int: Double] = [:]
+        /// Lines whose retry stretched back over earlier singing: left unaligned without holding back later lines.
+        var stretchedLines: Set<Int> = []
     }
 
     private struct AlignedWord {
@@ -1774,6 +1776,12 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         guard !rejectedRuns.isEmpty else { return alignment }
 
         var combined = alignment
+        var neighborOffsets = lineOffsets
+        for line in kept where neighborOffsets[line] == nil {
+            if let first = accepted[lines[line].id]?.first {
+                neighborOffsets[line] = first.startTime - lines[line].start
+            }
+        }
         // Each rejected run can search the full line windows between its accepted neighbors.
         for run in rejectedRuns {
             var low = alignedUntilFrame
@@ -1790,7 +1798,7 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                 high = runFrame(atTrackTime: next.startTime) - 1
             }
             guard low < high,
-                  let retry = align(
+                  var retry = align(
                       Array(run),
                       keeping: run.count,
                       coarseShift: coarseShift,
@@ -1799,6 +1807,23 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                       suppressEchoForLines: suppressEchoForLines
                   )
             else { continue }
+            // Alone between its neighbours, a run can stretch back over earlier singing:
+            // drop a line that starts well before the offsets its accepted neighbours agree on.
+            for line in run {
+                let id = lines[line].id
+                guard let first = retry.words.first(where: { $0.sourceLineId == id }),
+                      let cluster = Self.coherentNeighborOffset(
+                          around: line, in: lines.indices, using: neighborOffsets, deviation: maxOffsetDeviation
+                      ),
+                      first.startTime - lines[line].start < cluster - maxOffsetDeviation
+                else { continue }
+                retry.words.removeAll { $0.sourceLineId == id }
+                retry.confidentOffsets[line] = nil
+                retry.nearlyConfident.remove(line)
+                retry.confidenceSum -= retry.lineConfidences.removeValue(forKey: line) ?? 0
+                retry.leadEnds[line] = nil
+                combined.stretchedLines.insert(line)
+            }
             combined.words.append(contentsOf: retry.words)
             combined.confidentOffsets.merge(retry.confidentOffsets) { accepted, _ in accepted }
             combined.nearlyConfident.formUnion(retry.nearlyConfident)
@@ -1917,6 +1942,7 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             updated.leadEnds = current.leadEnds.filter { prefixLines.contains($0.key) }
                 .merging(retried.leadEnds) { prefix, _ in prefix }
             updated.confidenceSum = updated.lineConfidences.values.reduce(0, +)
+            updated.stretchedLines = current.stretchedLines.filter(prefixLines.contains).union(retried.stretchedLines)
             current = updated
             wordsByID = Dictionary(grouping: current.words, by: \.sourceLineId)
         }
@@ -2016,7 +2042,9 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
 
     private func commitBatch(_ alignment: Alignment, keeping kept: ArraySlice<Int>) -> [RecognizedAudioWord] {
         let acceptedIDs = Set(alignment.words.compactMap(\.sourceLineId))
-        guard let firstRejected = kept.dropLast().firstIndex(where: { !acceptedIDs.contains(lines[$0].id) }) else {
+        guard let firstRejected = kept.dropLast().firstIndex(where: {
+            !acceptedIDs.contains(lines[$0].id) && !alignment.stretchedLines.contains($0)
+        }) else {
             done.formUnion(kept)
             return commit(alignment)
         }

@@ -4866,6 +4866,49 @@ final class AudioSyncManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testAudioSyncManagerReturnsUnlockedGuessToCorroboratedProviderStart() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10
+        state.playbackAnchorDate = Date()
+        let capture = FakeAudioCapture()
+        let source = [
+            LyricLine(id: 0, timestamp: 10.0, text: "Alpha beta", timingCorroborated: true),
+            LyricLine(id: 1, timestamp: 15.0, text: "Gamma delta", timingCorroborated: true),
+            LyricLine(id: 2, timestamp: 20.0, text: "Epsilon zeta", timingCorroborated: true),
+        ]
+        var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1)
+        deps.launchLyricsAligner = { _, _ in
+            // Line 1 is attempted but not locked, and its guess lands 0.6 s before both providers.
+            FakeChunkEngine(attempted: [0, 1, 2], confident: [0, 2]) { _ in
+                [
+                    RecognizedAudioWord(text: "Alpha", startTime: 10.0, duration: 0.35, confidence: 0.9, sourceLineId: 0),
+                    RecognizedAudioWord(text: "beta", startTime: 10.4, duration: 0.45, confidence: 0.9, sourceLineId: 0),
+                    RecognizedAudioWord(text: "Gamma", startTime: 14.4, duration: 0.35, confidence: 0.2, sourceLineId: 1),
+                    RecognizedAudioWord(text: "delta", startTime: 14.8, duration: 0.45, confidence: 0.2, sourceLineId: 1),
+                    RecognizedAudioWord(text: "Epsilon", startTime: 20.0, duration: 0.35, confidence: 0.9, sourceLineId: 2),
+                    RecognizedAudioWord(text: "zeta", startTime: 20.4, duration: 0.45, confidence: 0.9, sourceLineId: 2),
+                ]
+            }
+        }
+        let track = sampleTrack()
+        state.setTrack(track, lyrics: source)
+        let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: track, rawLines: source)
+        let started = await waitUntil { capture.startCount == 1 }
+        XCTAssertTrue(started)
+
+        capture.emit(samples: [Float](repeating: 0.1, count: 100), sampleRate: 100)
+        let applied = await waitUntil { state.rawLyricLines.count == 3 && !state.rawLyricLines[1].words.isEmpty }
+        XCTAssertTrue(applied)
+        XCTAssertEqual(state.rawLyricLines[1].words.first?.timestamp ?? 0, 15.0, accuracy: 0.001)
+        XCTAssertEqual(state.rawLyricLines[1].words.last?.timestamp ?? 0, 15.4, accuracy: 0.001)
+    }
+
+    @MainActor
     func testLateCancelledAlignerStartupSchedulesAnotherIdleModelRelease() async {
         await checkLateCancelledStartup(startReplacement: false)
     }
@@ -6240,6 +6283,187 @@ final class AudioSyncManagerTests: XCTestCase {
         let secondDispatched = await waitUntil { transcribeCount.withLock { $0 } == 2 && !manager.isChunkProcessing }
         XCTAssertTrue(secondDispatched)
         XCTAssertEqual(fakeCapture.startCount, 2)
+    }
+
+    @MainActor
+    func testLastingPauseFlushesBufferedPartialChunkAndFinishesRun() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10.0
+        state.playbackAnchorDate = Date()
+
+        let fakeCapture = FakeAudioCapture()
+        let engine = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
+        var deps = makeDependencies(capture: fakeCapture, launchAligner: { _, _ in engine }, chunkDurationSeconds: 1.0)
+        deps.pausedTailFlushDelay = .milliseconds(50)
+        let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        let started = await waitUntil { manager.isLiveSyncActive && manager.isCaptureRunning }
+        XCTAssertTrue(started)
+
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 500), sampleRate: 1000)
+        let buffered = await waitUntil { manager.bufferedSampleCount == 500 }
+        XCTAssertTrue(buffered)
+
+        state.updatePlayback(isPlaying: false, position: 10.5)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 10.5)
+
+        let flushed = await waitUntil { engine.callLog == ["chunk", "finishRunBeforeGap"] && !manager.isChunkProcessing }
+        XCTAssertTrue(flushed, "log: \(engine.callLog)")
+        XCTAssertEqual(manager.bufferedSampleCount, 0)
+    }
+
+    @MainActor
+    func testLastingPauseFinishesAudioTheAlignerHoldsWhenNothingIsBuffered() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10.0
+        state.playbackAnchorDate = Date()
+
+        let fakeCapture = FakeAudioCapture()
+        let engine = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
+        var deps = makeDependencies(capture: fakeCapture, launchAligner: { _, _ in engine }, chunkDurationSeconds: 1.0)
+        deps.pausedTailFlushDelay = .milliseconds(50)
+        let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        let started = await waitUntil { manager.isLiveSyncActive && manager.isCaptureRunning }
+        XCTAssertTrue(started)
+
+        // One full chunk leaves nothing buffered, but the aligner still holds its newest frames.
+        // Captured at 48 kHz, so the empty flush goes through real resampling to the aligner's rate.
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 48000), sampleRate: 48000)
+        let aligned = await waitUntil { engine.callLog == ["chunk"] && !manager.isChunkProcessing }
+        XCTAssertTrue(aligned, "log: \(engine.callLog)")
+        XCTAssertEqual(manager.bufferedSampleCount, 0)
+        XCTAssertTrue(engine.hasHeldAudio)
+
+        state.updatePlayback(isPlaying: false, position: 11.0)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 11.0)
+
+        let finished = await waitUntil { engine.callLog == ["chunk", "finishRunBeforeGap"] && !manager.isChunkProcessing }
+        XCTAssertTrue(finished, "log: \(engine.callLog)")
+        XCTAssertTrue(manager.isLiveSyncActive)
+    }
+
+    @MainActor
+    func testPausedTailFlushOfEndedSessionDoesNotCutShortNextSessionsPause() async throws {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10.0
+        state.playbackAnchorDate = Date()
+
+        let fakeCapture = FakeAudioCapture()
+        let first = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
+        let second = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in
+            Thread.sleep(forTimeInterval: 0.1)
+            return []
+        })
+        let launches = LockedBox(0)
+        var deps = makeDependencies(capture: fakeCapture, launchAligner: { _, _ in
+            launches.withLock { $0 += 1; return $0 } == 1 ? first : second
+        }, chunkDurationSeconds: 1.0)
+        deps.pausedTailFlushDelay = .milliseconds(1000)
+        let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
+        defer { manager.stop() }
+
+        // Session A pauses long enough for its paused tail to flush.
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        let startedA = await waitUntil { manager.isLiveSyncActive && manager.isCaptureRunning }
+        XCTAssertTrue(startedA)
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 500), sampleRate: 1000)
+        let bufferedA = await waitUntil { manager.bufferedSampleCount == 500 }
+        XCTAssertTrue(bufferedA)
+        state.updatePlayback(isPlaying: false, position: 10.5)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 10.5)
+        let flushedA = await waitUntil(timeout: 3) { first.callLog.contains("finishRunBeforeGap") }
+        XCTAssertTrue(flushedA, "log: \(first.callLog)")
+
+        // Session B starts playing on a new track, then pauses while a chunk is in flight.
+        manager.handleTrackChanged()
+        state.updatePlayback(isPlaying: true, position: 0)
+        let otherTrack = TrackInfo(id: "spotify:track:other", title: "Other", artist: "Artist", album: "Album", duration: 200, artworkURL: nil)
+        manager.handleTrackLoaded(track: otherTrack, rawLines: sampleLines())
+        let startedB = await waitUntil { manager.isLiveSyncActive && manager.isCaptureRunning }
+        XCTAssertTrue(startedB)
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 1500), sampleRate: 1000)
+        let processingB = await waitUntil { manager.isChunkProcessing }
+        XCTAssertTrue(processingB)
+        state.updatePlayback(isPlaying: false, position: 1.5)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 1.5)
+
+        // The in-flight chunk completes well before session B's own pause delay has passed.
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(second.callLog, ["chunk"])
+    }
+
+    @MainActor
+    func testResumeBeforePausedTailFlushDelayKeepsBufferedAudio() async throws {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10.0
+        state.playbackAnchorDate = Date()
+
+        let fakeCapture = FakeAudioCapture()
+        let engine = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
+        var deps = makeDependencies(capture: fakeCapture, launchAligner: { _, _ in engine }, chunkDurationSeconds: 1.0)
+        deps.pausedTailFlushDelay = .milliseconds(300)
+        let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        let started = await waitUntil { manager.isLiveSyncActive && manager.isCaptureRunning }
+        XCTAssertTrue(started)
+
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 500), sampleRate: 1000)
+        let buffered = await waitUntil { manager.bufferedSampleCount == 500 }
+        XCTAssertTrue(buffered)
+
+        state.updatePlayback(isPlaying: false, position: 10.5)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 10.5)
+        state.updatePlayback(isPlaying: true, position: 10.5)
+        manager.handlePlaybackStateChanged(isPlaying: true, position: 10.5)
+
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(engine.callLog, [])
+        XCTAssertEqual(manager.bufferedSampleCount, 500)
+    }
+
+    func testRawMixOutlierLineIDsFlagsOnlyLinesOffTheNeighbourOffset() {
+        let lines = (0..<5).map { LyricLine(id: $0, timestamp: 20.0 + Double($0) * 5, text: "line \($0)") }
+        func word(_ id: Int, at start: Double) -> RecognizedAudioWord {
+            RecognizedAudioWord(text: "w", startTime: start, duration: 0.3, confidence: 0.9, sourceLineId: id)
+        }
+        func onsets(shift: Double) -> [Int: Double] {
+            [0: 20.0 + shift, 1: 25.0 + shift, 3: 35.0 + shift, 4: 40.0 + shift]
+        }
+
+        let stretched = AudioSyncManager.rawMixOutlierLineIDs(
+            [word(2, at: 27.5)], baseLines: lines, neighborOnsets: onsets(shift: 0.1)
+        )
+        XCTAssertEqual(stretched, [2])
+
+        let near = AudioSyncManager.rawMixOutlierLineIDs(
+            [word(2, at: 29.0)], baseLines: lines, neighborOnsets: onsets(shift: 0.1)
+        )
+        XCTAssertEqual(near, [])
+
+        let globalShift = AudioSyncManager.rawMixOutlierLineIDs(
+            [word(2, at: 32.0)], baseLines: lines, neighborOnsets: onsets(shift: 2.0)
+        )
+        XCTAssertEqual(globalShift, [])
+
+        let noNeighbours = AudioSyncManager.rawMixOutlierLineIDs(
+            [word(2, at: 32.0)], baseLines: lines, neighborOnsets: [:]
+        )
+        XCTAssertEqual(noNeighbours, [])
     }
 
     @MainActor

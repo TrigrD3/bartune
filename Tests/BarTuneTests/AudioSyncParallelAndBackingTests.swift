@@ -644,6 +644,19 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
 
     @MainActor
     func testVocalIsolationFallsBackToRawMixForMissedInteriorLines() async throws {
+        let lines = try await runRawMixFallback(fallbackLineOneStart: 6.1)
+        XCTAssertEqual(lines[1].words.first?.timestamp ?? 0, 6.1, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testRawMixFallbackDropsRecoveredLineFarOffItsNeighbours() async throws {
+        // Lines 0 and 2 sit on their provider starts; a raw-mix line 1.6 s early stretched over earlier audio.
+        let lines = try await runRawMixFallback(fallbackLineOneStart: 4.4)
+        XCTAssertGreaterThanOrEqual(lines[1].words.first?.timestamp ?? 6.0, 5.5)
+    }
+
+    @MainActor
+    private func runRawMixFallback(fallbackLineOneStart: Double) async throws -> [LyricLine] {
         final class AttenuatingSeparator: VocalIsolating, @unchecked Sendable {
             func vocals(left: [Float], right: [Float]) -> (left: [Float], right: [Float]) {
                 // Crush vocal energy to simulate wide-stereo cancellation on separated stems.
@@ -656,10 +669,12 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             private var attempted: Set<Int> = []
             private var confident: Set<Int> = []
             let isFallback: Bool
+            let fallbackStart: Double
             var seenPeaks: [Float] = []
 
-            init(isFallback: Bool) {
+            init(isFallback: Bool, fallbackStart: Double) {
                 self.isFallback = isFallback
+                self.fallbackStart = fallbackStart
             }
 
             var attemptedLineIDs: Set<Int> { lock.withLock { attempted } }
@@ -700,8 +715,8 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
                     confident.insert(1)
                 }
                 return [
-                    RecognizedAudioWord(text: "Second", startTime: 6.1, duration: 0.7, confidence: 0.35, sourceLineId: 1),
-                    RecognizedAudioWord(text: "line", startTime: 6.9, duration: 0.7, confidence: 0.35, sourceLineId: 1),
+                    RecognizedAudioWord(text: "Second", startTime: fallbackStart, duration: 0.7, confidence: 0.35, sourceLineId: 1),
+                    RecognizedAudioWord(text: "line", startTime: fallbackStart + 0.8, duration: 0.7, confidence: 0.35, sourceLineId: 1),
                 ]
             }
 
@@ -746,7 +761,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
                     launchCount += 1
                     return launchCount
                 }
-                return FallbackAwareTranscriber(isFallback: idx > 1)
+                return FallbackAwareTranscriber(isFallback: idx > 1, fallbackStart: fallbackLineOneStart)
             },
             isVocalSeparatorInstalled: { true },
             launchVocalSeparator: { AttenuatingSeparator() }
@@ -778,22 +793,21 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             samples: chunkA, side: sideA, sampleRate: 44100, capturedAt: ProcessInfo.processInfo.systemUptime - 7.0
         ))
 
-        var recoveredLine1 = false
+        // The chunk's update lands after its raw-mix fallback, so line #2 appearing means the fallback ran.
+        var appliedChunk2 = false
         for _ in 0..<60 {
-            if state.rawLyricLines.count == 3, !state.rawLyricLines[1].words.isEmpty {
-                recoveredLine1 = true
+            if state.rawLyricLines.count == 3, !state.rawLyricLines[2].words.isEmpty {
+                appliedChunk2 = true
                 break
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        XCTAssertTrue(recoveredLine1, "Expected missed line #1 to be recovered via raw-mix fallback")
         XCTAssertEqual(launchCounter.withLock { launchCount }, 2, "Expected primary aligner plus one raw-mix fallback pass")
-        XCTAssertEqual(state.rawLyricLines.count, 3)
-        if state.rawLyricLines.count == 3 {
-            XCTAssertFalse(state.rawLyricLines[0].words.isEmpty, "Primary isolated line #0 must remain aligned")
-            XCTAssertFalse(state.rawLyricLines[2].words.isEmpty, "Primary isolated line #2 must remain aligned")
-        }
         manager.stop()
+        let aligned = try XCTUnwrap(appliedChunk2 ? state.rawLyricLines : nil, "Expected chunk 2 to be aligned")
+        XCTAssertFalse(aligned[0].words.isEmpty, "Primary isolated line #0 must remain aligned")
+        XCTAssertFalse(aligned[2].words.isEmpty, "Primary isolated line #2 must remain aligned")
+        return aligned
     }
 
     @MainActor

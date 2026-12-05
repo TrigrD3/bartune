@@ -884,6 +884,8 @@ final class AudioSyncManager {
         var releaseCachedModel: @Sendable () -> Void = { LyricsAlignerModel.releaseCachedModel() }
         var releaseCachedVocalSeparator: @Sendable () -> Void = { VocalSeparatorModel.releaseCachedModel() }
         var idleModelReleaseDelay: Duration = .seconds(60)
+        /// A pause this long aligns the buffered audio; a briefer one keeps the span contiguous for resume.
+        var pausedTailFlushDelay: Duration = .seconds(3)
         var idleModelReleaseSleep: @Sendable (Duration) async throws -> Void = {
             try await Task.sleep(for: $0)
         }
@@ -1084,6 +1086,8 @@ final class AudioSyncManager {
     private var pendingAlignmentSave: AudioSyncedLyricsRecord?
     private var lastAlignmentPersistTime: TimeInterval?
     private var modelIdleReleaseTask: Task<Void, Never>?
+    private var pausedTailFlushTask: Task<Void, Never>?
+    private var flushesPausedTail = false
     private var noAudioWatchdogTask: Task<Void, Never>?
     private var modelMayBeCached = false
     private var chunkEngine: AudioChunkTranscribing?
@@ -1149,6 +1153,22 @@ final class AudioSyncManager {
             publishedVocalEnvelopeRevision &+= 1
             cachedDisplayEnvelope = nil
             notifyVocalEnvelopeChanged(for: prevId, throttled: false)
+        }
+    }
+
+    /// Aligns the audio buffered before a lasting pause, so its lines reach the cache before the paused
+    /// session drops its engine or the app quits.
+    private func schedulePausedTailFlush() {
+        pausedTailFlushTask?.cancel()
+        guard let trackId = activeTrackId else { return }
+        let generation = syncGeneration
+        let delay = dependencies.pausedTailFlushDelay
+        pausedTailFlushTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.syncGeneration == generation, !self.state.isPlaying else { return }
+            self.pausedTailFlushTask = nil
+            self.flushesPausedTail = true
+            self.dispatchChunkIfReady(trackId: trackId, generation: generation, flushingPartial: true)
         }
     }
 
@@ -1247,6 +1267,9 @@ final class AudioSyncManager {
         alignerStartupTask = nil
         chunkProcessingTask?.cancel()
         chunkProcessingTask = nil
+        pausedTailFlushTask?.cancel()
+        pausedTailFlushTask = nil
+        flushesPausedTail = false
         pendingVocalEnvelopeNotification?.cancel()
         pendingVocalEnvelopeNotification = nil
         chunkEngine?.shutdown()
@@ -1607,6 +1630,9 @@ final class AudioSyncManager {
         if isPlaying {
             modelIdleReleaseTask?.cancel()
             modelIdleReleaseTask = nil
+            pausedTailFlushTask?.cancel()
+            pausedTailFlushTask = nil
+            flushesPausedTail = false
             if !isCaptureRunning, let trackId = activeTrackId {
                 if chunkEngine != nil {
                     startCaptureForCurrentTarget(trackId: trackId, engine: state.audioSyncEngine, generation: syncGeneration)
@@ -1621,6 +1647,7 @@ final class AudioSyncManager {
                 stopCapture(seekBoundary: ProcessInfo.processInfo.systemUptime)
                 // Persist whatever alignment we gathered before pausing/stopping.
                 persistCurrentAlignmentIfReady()
+                schedulePausedTailFlush()
             } else {
                 resetNoAudioWatchdog()
             }
@@ -2057,10 +2084,10 @@ final class AudioSyncManager {
 
     /// Dispatches one `targetFrames` chunk when the worker is idle, or what is left once the audio reaches the
     /// track's end; called on sample delivery and worker completion.
-    private func dispatchChunkIfReady(trackId: String, generation: UInt64) {
+    private func dispatchChunkIfReady(trackId: String, generation: UInt64, flushingPartial: Bool = false) {
         guard syncGeneration == generation,
               isLiveSyncActive,
-              state.isPlaying,
+              state.isPlaying || flushingPartial,
               activeTrackId == trackId,
               state.audioSyncEngine == .lyricsAlignment,
               chunkProcessingTask == nil
@@ -2075,7 +2102,8 @@ final class AudioSyncManager {
                 generation: generation,
                 usesProcessTap: usesProcessTap,
                 chunkDurationSeconds: chunkDuration,
-                fallbackPosition: fallbackPosition
+                fallbackPosition: fallbackPosition,
+                flushingPartial: flushingPartial
             ) else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -2101,7 +2129,7 @@ final class AudioSyncManager {
                         self.startChunkProcessingTask(chunk, trackId: trackId, generation: generation)
                     } else if self.chunkProcessingTask == nil {
                         self.batchState.setChunkProcessingInFlight(false, generation: generation)
-                        self.dispatchChunkIfReady(trackId: trackId, generation: generation)
+                        self.dispatchChunkIfReady(trackId: trackId, generation: generation, flushingPartial: flushingPartial)
                     }
                 }
             }
@@ -2122,6 +2150,7 @@ final class AudioSyncManager {
         let requestPlaybackRate = chunk.requestPlaybackRate
         let isFinal = chunk.isFinal
         let startsNewSpan = chunk.startsNewSpan
+        let flushesRun = chunk.flushesRun
         let envelopeLocation = chunk.envelopeLocation
         let engine = chunk.engine
         let separator = chunk.separator
@@ -2216,9 +2245,12 @@ final class AudioSyncManager {
                 isFinal: isFinal,
                 startsNewSpan: startsNewSpan
             )
-            let words: [RecognizedAudioWord]
+            var words: [RecognizedAudioWord]
             do {
-                words = try await engine.transcribe(request)
+                words = request.samples.isEmpty ? [] : try await engine.transcribe(request)
+                if flushesRun {
+                    words += try engine.finishRun(continuesAfterGap: true)
+                }
             } catch {
                 await self?.stopAfterChunkFailure(
                     generation: generation, message: "Lyrics alignment stopped unexpectedly; it restarts with the next track"
@@ -2301,6 +2333,7 @@ final class AudioSyncManager {
                         matchedLineIDs: Set(result.matchedLineIDs),
                         attemptedLineIDs: updatedAttemptedLineIDs,
                         lockedAnchors: lockedAnchors,
+                        matchedOnsets: Self.matchedOnsets(in: result),
                         rawMixBuffer: updatedRawMix,
                         alreadyRetriedLineIDs: updatedRawMixRetried,
                         isFinal: isFinal,
@@ -2363,7 +2396,14 @@ final class AudioSyncManager {
                 if !self.silencePermissionFlagged, !self.baseLines.isEmpty, let finalAlignmentUpdate {
                     self.applyLyricsAlignmentUpdate(finalAlignmentUpdate, trackId: trackId)
                 }
-                self.dispatchChunkIfReady(trackId: trackId, generation: generation)
+                if self.state.isPlaying {
+                    self.dispatchChunkIfReady(trackId: trackId, generation: generation)
+                } else {
+                    self.persistCurrentAlignmentIfReady()
+                    if self.flushesPausedTail, !flushesRun {
+                        self.dispatchChunkIfReady(trackId: trackId, generation: generation, flushingPartial: true)
+                    }
+                }
                 return true
             }
             return appliedOnMain
@@ -2412,7 +2452,11 @@ final class AudioSyncManager {
         resample: ([Float], Double, Double) -> [Float]? = { AudioResampler.resample($0, from: $1, to: $2) }
     ) -> RecognitionAudioResult? {
         let target = Double(LyricsForcedAligner.sampleRate)
-        if let separator, !mid.isEmpty, side.count == mid.count {
+        // A paused-tail flush with nothing buffered only finishes the aligner's held frames.
+        guard !mid.isEmpty else {
+            return RecognitionAudioResult(samples: [], side: [], sampleRate: Int(target), vocalSeparationSeconds: nil)
+        }
+        if let separator, side.count == mid.count {
             let start = ProcessInfo.processInfo.systemUptime
             let stemRate = VocalSeparation.sampleRate
             var leftMix = [Float](repeating: 0, count: mid.count)
@@ -2489,6 +2533,8 @@ final class AudioSyncManager {
         let matchedLineIDs: Set<Int>
         let attemptedLineIDs: Set<Int>
         let lockedAnchors: [Int: ClosedRange<Double>]
+        /// Aligned start of each line the isolated pass matched, by line ID.
+        let matchedOnsets: [Int: Double]
         let rawMixBuffer: RawMixBuffer
         let alreadyRetriedLineIDs: Set<Int>
         let isFinal: Bool
@@ -2500,6 +2546,46 @@ final class AudioSyncManager {
         let retriedLineIDs: Set<Int>
         let confidentLineIDs: Set<Int>
         let nearlyConfidentLineIDs: Set<Int>
+    }
+
+    private nonisolated static func matchedOnsets(in result: AudioAlignmentResult) -> [Int: Double] {
+        let matched = Set(result.matchedLineIDs)
+        return Dictionary(
+            result.lines.filter { matched.contains($0.id) }.map { ($0.id, $0.words.first?.timestamp ?? $0.timestamp) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    /// How far a recovered line's onset may stray from the offset its matched neighbours share.
+    private nonisolated static let rawMixMaxOffsetDeviation = 1.25
+
+    /// Recovered lines whose onset disagrees with the provider timing shifted by the neighbours' offset.
+    /// A fresh aligner starting mid-song has no earlier line to stop it stretching back over that singing.
+    nonisolated static func rawMixOutlierLineIDs(
+        _ words: [RecognizedAudioWord],
+        baseLines: [LyricLine],
+        neighborOnsets: [Int: Double]
+    ) -> Set<Int> {
+        var neighborOffsets: [Int: Double] = [:]
+        var firstStart: [Int: Double] = [:]
+        for word in words {
+            guard let id = word.sourceLineId else { continue }
+            firstStart[id] = min(firstStart[id] ?? word.startTime, word.startTime)
+        }
+        for (index, line) in baseLines.enumerated() where firstStart[line.id] == nil {
+            if let onset = neighborOnsets[line.id] { neighborOffsets[index] = onset - line.timestamp }
+        }
+        // With no neighbour to set an offset, a track-wide shift would look like an outlier.
+        guard !neighborOffsets.isEmpty else { return [] }
+        var outliers: Set<Int> = []
+        for (index, line) in baseLines.enumerated() {
+            guard let start = firstStart[line.id] else { continue }
+            let expected = LyricsForcedAligner.localOffsetEstimate(
+                around: index, in: baseLines.indices, using: neighborOffsets
+            ).offset
+            if abs(start - line.timestamp - expected) > rawMixMaxOffsetDeviation { outliers.insert(line.id) }
+        }
+        return outliers
     }
 
     /// Retries attempted lines that Vocal Isolation dropped using the retained raw 16 kHz mono mix.
@@ -2605,10 +2691,15 @@ final class AudioSyncManager {
             if !Task.isCancelled, let tailWords = try? fallbackEngine.finishRun(continuesAfterGap: false) {
                 fbWords.append(contentsOf: tailWords)
             }
-            recoveredWords.append(contentsOf: fbWords.filter { $0.sourceLineId.map(runIDs.contains) ?? false })
+            let runWords = fbWords.filter { $0.sourceLineId.map(runIDs.contains) ?? false }
+            let neighborOnsets = input.matchedOnsets.merging(lockedAnchors.mapValues(\.lowerBound)) { _, locked in locked }
+            let keptIDs = runIDs.subtracting(
+                rawMixOutlierLineIDs(runWords, baseLines: baseLines, neighborOnsets: neighborOnsets)
+            )
+            recoveredWords.append(contentsOf: runWords.filter { $0.sourceLineId.map(keptIDs.contains) ?? false })
             if let reporter = fallbackEngine as? LineAttemptReporting {
-                confidentIDs.formUnion(reporter.confidentLineIDs.intersection(runIDs))
-                nearlyConfidentIDs.formUnion(reporter.nearlyConfidentLineIDs.intersection(runIDs))
+                confidentIDs.formUnion(reporter.confidentLineIDs.intersection(keptIDs))
+                nearlyConfidentIDs.formUnion(reporter.nearlyConfidentLineIDs.intersection(keptIDs))
             }
         }
         return RawMixFallbackResult(
@@ -3570,12 +3661,17 @@ final class AudioSyncManager {
         // and temporarily lowered `matchedLineCount`, while still refusing to downgrade legacy caches
         // whose lines weren't tracked in `acceptedSessionLines`.
         let matchedIDs = Set(result.matchedLineIDs)
-        let displayLines = LyricsAudioAligner.preservingTrustworthyProviderTimings(
-            in: result.lines,
+        let displayLines = LyricsAudioAligner.anchoringUnlockedGuesses(
+            in: LyricsAudioAligner.preservingTrustworthyProviderTimings(
+                in: result.lines,
+                sourceLines: baseLines,
+                matchedLineIDs: matchedIDs,
+                lockedLineIDs: lockedIDs,
+                medianOffset: result.medianOffset
+            ),
             sourceLines: baseLines,
             matchedLineIDs: matchedIDs,
-            lockedLineIDs: lockedIDs,
-            medianOffset: result.medianOffset
+            lockedLineIDs: lockedIDs
         )
         if displayLines != result.lines {
             result = AudioAlignmentResult(
@@ -4173,6 +4269,7 @@ final class AudioSyncManager {
                     matchedLineIDs: Set(result.matchedLineIDs),
                     attemptedLineIDs: attemptedLineIDs,
                     lockedAnchors: lockedAnchors,
+                    matchedOnsets: Self.matchedOnsets(in: result),
                     rawMixBuffer: tailRawMix,
                     alreadyRetriedLineIDs: tailRawMixRetried,
                     isFinal: true,
@@ -4319,6 +4416,8 @@ final class AudioSyncManager {
             let requestPlaybackRate: Double
             let isFinal: Bool
             let startsNewSpan: Bool
+            /// Paused with audio left over: the chunk is short and the aligner finishes its run after it.
+            let flushesRun: Bool
             let envelopeLocation: VocalEnvelope.FrameLocation?
             let engine: AudioChunkTranscribing
             let separator: VocalIsolating?
@@ -4615,7 +4714,8 @@ final class AudioSyncManager {
             generation: UInt64,
             usesProcessTap: Bool,
             chunkDurationSeconds: Double,
-            fallbackPosition: Double
+            fallbackPosition: Double,
+            flushingPartial: Bool = false
         ) -> ChunkDispatch? {
             lock.lock()
             defer { lock.unlock() }
@@ -4625,7 +4725,8 @@ final class AudioSyncManager {
                 generation: generation,
                 usesProcessTap: usesProcessTap,
                 chunkDurationSeconds: chunkDurationSeconds,
-                fallbackPosition: fallbackPosition
+                fallbackPosition: fallbackPosition,
+                flushingPartial: flushingPartial
             )
             guard chunk != nil || batchSequence != previousSeq else { return nil }
             return ChunkDispatch(
@@ -4813,7 +4914,8 @@ final class AudioSyncManager {
             generation: UInt64,
             usesProcessTap: Bool,
             chunkDurationSeconds: Double,
-            fallbackPosition: Double
+            fallbackPosition: Double,
+            flushingPartial: Bool = false
         ) -> ExtractedChunk? {
             guard syncGeneration == generation,
                   isLiveSyncActive,
@@ -4836,13 +4938,18 @@ final class AudioSyncManager {
                 let dropOffset = sampleBuffer.spans.dropFirst().first(where: \.followsDrop)?.offset
                 let frameCount = min(targetFrames, dropOffset ?? sampleBuffer.count, sampleBuffer.count)
                 let isFinal = reachesEnd && frameCount == sampleBuffer.count
-                guard frameCount > 0, frameCount == targetFrames || frameCount == dropOffset || isFinal else {
+                // With nothing buffered, a flush still finishes the frames the aligner holds back.
+                let flushesRun = flushingPartial && !isFinal && frameCount == sampleBuffer.count && frameCount != dropOffset
+                    && (frameCount > 0 || chunkEngine.hasHeldAudio)
+                guard frameCount > 0 || flushesRun,
+                      frameCount == targetFrames || frameCount == dropOffset || isFinal || flushesRun
+                else {
                     return nil
                 }
 
                 let requestPlaybackRate = chunkPlaybackRate
                 let chunkEnd = chunkStart + Double(frameCount) / sampleRate * requestPlaybackRate
-                if !isFinal, let reporter = chunkEngine as? LineAttemptReporting, !reporter.needsAudio(from: chunkStart, to: chunkEnd) {
+                if !isFinal, !flushesRun, let reporter = chunkEngine as? LineAttemptReporting, !reporter.needsAudio(from: chunkStart, to: chunkEnd) {
                     sampleBuffer.removePrefix(frameCount, sampleRate: sampleRate, rate: chunkPlaybackRate)
                     if frameCount != dropOffset { sampleBuffer.clearFirstSpanDropFlag() }
                     if isFinal { sentFinalChunk = true }
@@ -4876,6 +4983,7 @@ final class AudioSyncManager {
                     requestPlaybackRate: requestPlaybackRate,
                     isFinal: isFinal,
                     startsNewSpan: startsNewSpan,
+                    flushesRun: flushesRun,
                     envelopeLocation: envelopeLocation,
                     engine: chunkEngine,
                     separator: separator

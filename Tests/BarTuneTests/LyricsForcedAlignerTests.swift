@@ -1212,6 +1212,39 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(aligner.confidentLineIDs, [2])
     }
 
+    func testRetryStretchedBackOverEarlierSingingLeavesLineUnalignedAndKeepsLaterLines() async throws {
+        let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
+        let vocabulary = ForcedAlignmentText.vocabulary
+        let k = try XCTUnwrap(vocabulary["k"])
+        let a = try XCTUnwrap(vocabulary["a"])
+        let t = try XCTUnwrap(vocabulary["t"])
+        let m = try XCTUnwrap(vocabulary["m"])
+        let l = try XCTUnwrap(vocabulary["l"])
+        let lines = [
+            LyricLine(id: -1, timestamp: 5, text: "la"),
+            LyricLine(id: 0, timestamp: 10, text: "ka", words: [WordTimestamp(timestamp: 10, text: "ka")]),
+            LyricLine(id: 1, timestamp: 12, text: "ta"),
+            LyricLine(id: 2, timestamp: 14, text: "ma"),
+            LyricLine(id: 3, timestamp: 16, text: "la"),
+        ]
+        // Line 0 is only heard weakly at 10 s but strongly 2 s earlier; lines 1-3 sit on their LRC times.
+        model.peaksForCall = [[250: l, 251: a, 400: k, 401: a, 500: k, 501: a, 600: t, 601: a, 700: m, 701: a, 800: l, 801: a]]
+        model.logProbabilityByFrame = [500: -5.3, 501: -5.3]
+        let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: [-1: 5...5.1], lineWindow: 3.0)
+
+        let fullChunk = AudioSyncManager.AudioChunkRequest(
+            samples: (0..<(24 * 16000)).map { Float($0 % 7 + 1) / 8 },
+            sampleRate: 16000,
+            chunkStartTime: 0,
+            playbackRate: 1,
+            isFinal: true
+        )
+        let words = try await aligner.transcribe(fullChunk)
+
+        XCTAssertEqual(words.compactMap(\.sourceLineId), [1, 2, 3])
+        XCTAssertEqual(words.first?.startTime ?? 0, 12, accuracy: 0.05)
+    }
+
     func testWinningCoarseProbeRetriesTheSuffixAfterARejectedLine() async throws {
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         let vocabulary = ForcedAlignmentText.vocabulary
