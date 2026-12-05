@@ -412,7 +412,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             fetchTask?.cancel()
             translateTask?.cancel()
             colorTask?.cancel()
-            audioSyncManager.stop()
+            // Playback often ends here with the track, so its last lines still need the audio heard so far.
+            audioSyncManager.handleTrackChanged()
             state.audioSyncStatus = .idle
             state.setTrack(nil, lyrics: [])
         }
