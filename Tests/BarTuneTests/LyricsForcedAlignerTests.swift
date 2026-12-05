@@ -2658,6 +2658,28 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertLessThan(mu.startTime + mu.duration, 11.96, "but not stretched all the way to where it drifted")
     }
 
+    func testStrongLineKeepsAQuietWordAfterASungPause() async throws {
+        let vocab = ForcedAlignmentText.vocabulary
+        let letters = try ["k", "a", "t", "f", "i", "m", "u"].map { try XCTUnwrap(vocab[$0]) }
+        let (k, a, t, f, i, m, u) = (letters[0], letters[1], letters[2], letters[3], letters[4], letters[5], letters[6])
+        let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
+        // "ka ta" from 10.00 s, a 0.9 s pause, then a quiet "fi" (conf ≈ 0.03) and a strong "mu ki".
+        model.peaksForCall = [[500: k, 501: a, 510: t, 511: a, 557: f, 558: i, 565: m, 566: u, 575: k, 576: i]]
+        model.weakFrames = [557, 558]
+        model.weakLogProbability = -3.5
+        let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 10.0, text: "ka ta fi mu ki")], model: model)
+        let words = try await aligner.transcribe(AudioSyncManager.AudioChunkRequest(
+            samples: (0..<(24 * 16000)).map { Float($0 % 7 + 1) / 8 },
+            sampleRate: 16000,
+            chunkStartTime: 0,
+            playbackRate: 1,
+            isFinal: true
+        ))
+
+        XCTAssertEqual(words.map(\.text), ["ka", "ta", "fi", "mu", "ki"], "strong words on both sides vouch for the line")
+        XCTAssertEqual(words.first?.startTime ?? 0, 10.0, accuracy: 0.03)
+    }
+
     func testUltraLowConfidenceOutlierFarFromExpectedOffsetIsDroppedBeforeFourLocks() async throws {
         let vocab = ForcedAlignmentText.vocabulary
         let k = try XCTUnwrap(vocab["k"])

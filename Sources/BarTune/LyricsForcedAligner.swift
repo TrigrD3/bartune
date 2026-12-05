@@ -2351,6 +2351,13 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             }
         }
         guard let cut = weakBreaks.last else { return (words, false) }
+        // Strong words on every side of the weak gaps place the line; the gaps are pauses in the singing.
+        let bounds = [-1] + weakBreaks + [words.count - 1]
+        let stretchesAreStrong = zip(bounds, bounds.dropFirst()).allSatisfy { low, high in
+            let stretch = words[(low + 1)...high]
+            return stretch.reduce(0) { $0 + $1.confidence } / Double(stretch.count) >= lockConfidence
+        }
+        if stretchesAreStrong { return (words, false) }
         let isHeldBack = words[...cut].allSatisfy { $0.confidence < onsetLockConfidence }
         // A weak last word that drifted past a gap is held from the word before it, at most one gap longer.
         if weakBreaks == [words.count - 2], words.count >= 3, !isHeldBack,
