@@ -2122,7 +2122,7 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         return (median(combined) ?? median(Array(offsets.values)) ?? 0, priorCount, combined.count)
     }
 
-    private static func coherentNeighborOffset(
+    static func coherentNeighborOffset(
         around index: Int,
         in indices: Range<Int>,
         using offsets: [Int: Double],
