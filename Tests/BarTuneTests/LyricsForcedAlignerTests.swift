@@ -2633,6 +2633,31 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertTrue(cutTwo.isEmpty, "\(cutTwo.map(\.text))")
     }
 
+    func testWeakLastWordThatDriftsPastAGapIsHeldInsteadOfDroppingTheLine() async throws {
+        let vocab = ForcedAlignmentText.vocabulary
+        let letters = try ["k", "a", "t", "f", "i", "m", "u"].map { try XCTUnwrap(vocab[$0]) }
+        let (k, a, t, f, i, m, u) = (letters[0], letters[1], letters[2], letters[3], letters[4], letters[5], letters[6])
+        let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
+        // "ka ta fi" is heard from 10.00 s; the weak "mu" (conf ≈ 0.03) drifts 1.5 s past "fi".
+        model.peaksForCall = [[500: k, 501: a, 510: t, 511: a, 520: f, 521: i, 597: m, 598: u]]
+        model.weakFrames = [597, 598]
+        model.weakLogProbability = -3.5
+        let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 10.0, text: "ka ta fi mu")], model: model)
+        let words = try await aligner.transcribe(AudioSyncManager.AudioChunkRequest(
+            samples: (0..<(24 * 16000)).map { Float($0 % 7 + 1) / 8 },
+            sampleRate: 16000,
+            chunkStartTime: 0,
+            playbackRate: 1,
+            isFinal: true
+        ))
+
+        XCTAssertEqual(words.map(\.text), ["ka", "ta", "fi", "mu"])
+        let fi = try XCTUnwrap(words.first { $0.text == "fi" })
+        let mu = try XCTUnwrap(words.last)
+        XCTAssertEqual(mu.startTime, fi.endTime, accuracy: 0.001, "the drifted word is held from the word before it")
+        XCTAssertLessThan(mu.startTime + mu.duration, 11.96, "but not stretched all the way to where it drifted")
+    }
+
     func testUltraLowConfidenceOutlierFarFromExpectedOffsetIsDroppedBeforeFourLocks() async throws {
         let vocab = ForcedAlignmentText.vocabulary
         let k = try XCTUnwrap(vocab["k"])
