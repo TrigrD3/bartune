@@ -835,6 +835,11 @@ final class LyricsState: ObservableObject {
         didSet { userDefaults.set(vocalIsolationMode.rawValue, forKey: Keys.vocalIsolationMode) }
     }
 
+    /// Which downloaded alignment model audio sync prefers when both are installed.
+    @Published var alignmentModel: AlignerModelVariant {
+        didSet { userDefaults.set(alignmentModel.rawValue, forKey: AlignerModelVariant.preferenceKey) }
+    }
+
     /// Lyrics Alignment times words of several syllables one syllable at a time.
     @Published var syllableTiming: Bool {
         didSet { userDefaults.set(syllableTiming, forKey: Keys.syllableTiming) }
@@ -1103,6 +1108,7 @@ final class LyricsState: ObservableObject {
         } else {
             self.vocalIsolationMode = ud.bool(forKey: Keys.isolateVocals) ? .on : .off
         }
+        self.alignmentModel = AlignerModelVariant.preferred(in: ud)
         self.syllableTiming = ud.object(forKey: Keys.syllableTiming) as? Bool ?? false
         self.showSyncBadge = ud.object(forKey: Keys.showSyncBadge) as? Bool ?? true
         if let rawPreset = ud.string(forKey: Keys.lyricsColorPreset),

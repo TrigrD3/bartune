@@ -10,6 +10,17 @@ final class LyricsStateTests: XCTestCase {
         return (LyricsState(userDefaults: ud), ud)
     }
 
+    func testAlignmentModelPreferenceDefaultsToNeuralEngineAndPersists() {
+        let (state, ud) = makeIsolatedState()
+        XCTAssertEqual(state.alignmentModel, .neuralEngine)
+
+        state.alignmentModel = .gpu
+
+        XCTAssertEqual(ud.string(forKey: AlignerModelVariant.preferenceKey), "gpu")
+        XCTAssertEqual(LyricsState(userDefaults: ud).alignmentModel, .gpu)
+        XCTAssertEqual(AlignerModelVariant.preferred(in: ud), .gpu)
+    }
+
     func testResyncAudioMenuItemFollowsResyncAvailabilityAndTriggersResync() {
         let (state, ud) = makeIsolatedState()
         let appDelegate = AppDelegate(state: state)

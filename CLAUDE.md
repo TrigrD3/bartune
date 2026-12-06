@@ -38,7 +38,8 @@ Casks/
   bartune.rb               # Homebrew Cask template synced to TrigrD3/homebrew-tap on v* tags
 scripts/
   lint.sh                  # Runs SwiftFormat (--lint) and SwiftLint (--strict)
-  convert-lyrics-aligner.py # Builds LyricsAligner.mlpackage (MMS forced-aligner → Core ML, 8-bit) for the Lyrics Alignment engine
+  convert-lyrics-aligner.py # Builds LyricsAligner.mlpackage (MMS forced-aligner → Core ML, 8-bit), the older Lyrics Alignment model
+  convert-music-lyrics-aligner.py # Builds the Neural Engine and GPU alignment models (w2v-BERT 2.0 music lyrics CTC → Core ML, 8-bit) users pick between
   convert-vocal-separator.py # Converts SigSep Open-Unmix UMX-HQ vocals-only model to an 8-bit Core ML package for optional vocal isolation (macOS 14+)
   export-coverage.sh       # CI LCOV export; fails when the test binary, profdata, or report is missing
   fetch-jamendolyrics.sh   # Downloads JamendoLyrics (word-annotated, Creative Commons audio; never commit it) for AlignmentEvalTests

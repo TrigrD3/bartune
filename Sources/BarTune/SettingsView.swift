@@ -174,12 +174,12 @@ struct SettingsView: View {
     static let removeVocalSeparatorMessage =
         "This permanently deletes the downloaded vocal isolation model from disk."
 
-    static func removeAlignmentModelMessage(
-        sizeDescription: String = LyricsAlignerModel.downloadSizeDescription
-    ) -> String {
-        "This permanently deletes the downloaded alignment model "
+    /// `fallbackName` is the model audio sync uses once this one is gone, nil when none is left.
+    static func removeAlignmentModelMessage(modelName: String, sizeDescription: String, fallbackName: String?) -> String {
+        "This permanently deletes the downloaded \(modelName) alignment model "
             + "(\(sizeDescription)) from disk. "
-            + "Audio sync will stop working until you download it again."
+            + (fallbackName.map { "Audio sync will use the \($0) model." }
+                ?? "Audio sync will stop working until you download a model again.")
     }
 
     static func clearOfflineCacheMessage(cachedSongCount: Int, syncedSongCount: Int) -> String {
@@ -241,11 +241,12 @@ struct SettingsView: View {
     @State private var showClearCacheConfirmation: Bool = false
     @State private var showClearAudioSyncConfirmation: Bool = false
     @State private var resyncPendingTrack: TrackInfo?
-    @State private var lyricsAlignerInstalled: Bool = false
-    @State private var isDownloadingAligner: Bool = false
+    @State private var installedAlignerVariants: Set<AlignerModelVariant> = []
+    @State private var legacyAlignerInstalled: Bool = false
+    @State private var downloadingAligner: AlignerModelVariant?
     @State private var isRemovingAligner: Bool = false
     @State private var alignerError: String?
-    @State private var showRemoveAlignerConfirmation: Bool = false
+    @State private var alignerPendingRemoval: AlignerRemovalTarget?
     @StateObject private var vocalSeparatorStatus = VocalSeparatorStatusModel()
     @State private var isDownloadingVocalSeparator: Bool = false
     @State private var isRemovingVocalSeparator: Bool = false
@@ -928,7 +929,10 @@ struct SettingsView: View {
                         Text("Model Licenses")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
-                        Text("Alignment model: MMS forced-aligner by Meta, CC BY-NC 4.0 (non-commercial use).")
+                        Text("Alignment model: \(AlignerModelVariant.displayName). \(AlignerModelVariant.credit)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("Older alignment model: MMS forced-aligner by Meta, CC BY-NC 4.0 (non-commercial use).")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text("Vocal isolation model: Open-Unmix (UMX-HQ vocals) by SigSep, MIT license.")
@@ -970,45 +974,87 @@ struct SettingsView: View {
         }
     }
 
+    private enum AlignerRemovalTarget: Identifiable {
+        case variant(AlignerModelVariant)
+        case legacy
+
+        var id: String {
+            switch self {
+            case let .variant(variant): variant.rawValue
+            case .legacy: "legacy"
+            }
+        }
+    }
+
+    private var isAlignerBusy: Bool { downloadingAligner != nil || isRemovingAligner }
+
+    /// The model audio sync runs now, by name, or nil when none is installed.
+    private var activeAlignerName: String? {
+        let active = [state.alignmentModel] + AlignerModelVariant.allCases.filter { $0 != state.alignmentModel }
+        if let variant = active.first(where: installedAlignerVariants.contains) {
+            return "\(AlignerModelVariant.displayName) (\(variant.title))"
+        }
+        return legacyAlignerInstalled ? "older" : nil
+    }
+
     @ViewBuilder
     private var alignmentModelControls: some View {
         HStack {
             Text("Alignment Model (Required)")
             Spacer()
-            Text(lyricsAlignerInstalled ? "Installed" : "Not installed")
+            Text(activeAlignerName.map { "Using \($0 == "older" ? "older model" : $0)" } ?? "Not installed")
                 .font(.caption)
-                .foregroundStyle(lyricsAlignerInstalled ? Color.secondary : Color.orange)
+                .foregroundStyle(activeAlignerName == nil ? Color.orange : Color.secondary)
         }
         .help("Required on-device Core ML model for audio sync.")
-
-        if lyricsAlignerInstalled {
+        .alert(
+            "Remove Alignment Model?",
+            isPresented: Binding(
+                get: { alignerPendingRemoval != nil },
+                set: { if !$0 { alignerPendingRemoval = nil } }
+            ),
+            presenting: alignerPendingRemoval
+        ) { target in
+            Button("Cancel", role: .cancel) { alignerPendingRemoval = nil }
             Button("Remove Model", role: .destructive) {
-                showRemoveAlignerConfirmation = true
+                removeLyricsAligner(target)
             }
-            .disabled(isDownloadingAligner || isRemovingAligner)
-            .accessibilityLabel("Remove Alignment Model")
-            .alert("Remove Alignment Model?", isPresented: $showRemoveAlignerConfirmation) {
-                Button("Cancel", role: .cancel) {}
-                Button("Remove Model", role: .destructive) {
-                    removeLyricsAligner()
-                }
-            } message: {
-                Text(Self.removeAlignmentModelMessage())
+        } message: { target in
+            Text(removalMessage(for: target))
+        }
+
+        Text("\(AlignerModelVariant.displayName). \(AlignerModelVariant.credit)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+        Picker("Preferred Model", selection: $state.alignmentModel) {
+            ForEach(AlignerModelVariant.allCases) { variant in
+                Text(variant.title).tag(variant)
             }
-        } else {
+        }
+        .pickerStyle(.segmented)
+        .help("Used when both models are downloaded; applies from the next song that syncs.")
+
+        ForEach(AlignerModelVariant.allCases) { variant in
+            alignerVariantRow(variant)
+        }
+
+        if legacyAlignerInstalled {
             HStack {
-                if isDownloadingAligner {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Downloading…")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Older Model")
+                    Text(installedAlignerVariants.isEmpty
+                        ? "A more accurate model is available above. This one keeps working until you download it."
+                        : "No longer used; you can remove it.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Button("Download Model (\(LyricsAlignerModel.downloadSizeDescription))") {
-                        downloadLyricsAligner()
-                    }
-                    .disabled(isRemovingAligner)
+                        .foregroundStyle(installedAlignerVariants.isEmpty ? Color.orange : Color.secondary)
                 }
+                Spacer()
+                Button("Remove", role: .destructive) {
+                    alignerPendingRemoval = .legacy
+                }
+                .disabled(isAlignerBusy)
+                .accessibilityLabel("Remove Older Alignment Model")
             }
         }
 
@@ -1017,6 +1063,58 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.orange)
         }
+    }
+
+    private func alignerVariantRow(_ variant: AlignerModelVariant) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(variant.title)
+                Text(variant.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if downloadingAligner == variant {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Downloading…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if installedAlignerVariants.contains(variant) {
+                Text("Installed")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Remove", role: .destructive) {
+                    alignerPendingRemoval = .variant(variant)
+                }
+                .disabled(isAlignerBusy)
+                .accessibilityLabel("Remove \(variant.title) Alignment Model")
+            } else {
+                Button("Download (\(variant.downloadSizeDescription))") {
+                    downloadLyricsAligner(variant)
+                }
+                .disabled(isAlignerBusy)
+            }
+        }
+    }
+
+    private func removalMessage(for target: AlignerRemovalTarget) -> String {
+        let remaining: (variants: Set<AlignerModelVariant>, legacy: Bool)
+        let name: String
+        let size: String
+        switch target {
+        case let .variant(variant):
+            remaining = (installedAlignerVariants.subtracting([variant]), legacyAlignerInstalled)
+            name = variant.title
+            size = variant.downloadSizeDescription
+        case .legacy:
+            remaining = (installedAlignerVariants, false)
+            name = "older"
+            size = LyricsAlignerModel.legacySizeDescription
+        }
+        let fallback = ([state.alignmentModel] + AlignerModelVariant.allCases).first(where: remaining.variants.contains)?.title
+            ?? (remaining.legacy ? "older" : nil)
+        return Self.removeAlignmentModelMessage(modelName: name, sizeDescription: size, fallbackName: fallback)
     }
 
     @ViewBuilder
@@ -1629,23 +1727,24 @@ struct SettingsView: View {
     }
 
     private func refreshLyricsAlignerStatus() {
-        lyricsAlignerInstalled = LyricsAlignerModel.isInstalled()
+        installedAlignerVariants = Set(AlignerModelVariant.allCases.filter { LyricsAlignerModel.isInstalled($0) })
+        legacyAlignerInstalled = LyricsAlignerModel.isLegacyInstalled()
     }
 
-    private func downloadLyricsAligner() {
-        isDownloadingAligner = true
+    private func downloadLyricsAligner(_ variant: AlignerModelVariant) {
+        downloadingAligner = variant
         alignerError = nil
         Task {
             do {
-                try await LyricsAlignerModel.download()
+                try await LyricsAlignerModel.download(variant)
                 await MainActor.run {
-                    isDownloadingAligner = false
+                    downloadingAligner = nil
                     refreshLyricsAlignerStatus()
                     state.onResyncCurrentTrack?()
                 }
             } catch {
                 await MainActor.run {
-                    isDownloadingAligner = false
+                    downloadingAligner = nil
                     alignerError = "Download failed. \(error.localizedDescription)"
                 }
             }
@@ -1663,7 +1762,8 @@ struct SettingsView: View {
         }
     }
 
-    private func removeLyricsAligner() {
+    private func removeLyricsAligner(_ target: AlignerRemovalTarget) {
+        alignerPendingRemoval = nil
         isRemovingAligner = true
         alignerError = nil
         Task { @MainActor in
@@ -1673,7 +1773,10 @@ struct SettingsView: View {
             }
             do {
                 try await Task.detached(priority: .utility) {
-                    try LyricsAlignerModel.remove()
+                    switch target {
+                    case let .variant(variant): try LyricsAlignerModel.remove(variant)
+                    case .legacy: try LyricsAlignerModel.removeLegacy()
+                    }
                 }.value
             } catch {
                 alignerError = "Removal failed. \(error.localizedDescription)"

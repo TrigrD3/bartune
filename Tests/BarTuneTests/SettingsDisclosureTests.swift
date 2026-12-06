@@ -26,10 +26,18 @@ final class SettingsDisclosureTests: XCTestCase {
     }
 
     func testDestructiveDialogsIdentifyWhatIsDeleted() {
-        let aligner = SettingsView.removeAlignmentModelMessage(sizeDescription: "274 MB").lowercased()
+        let aligner = SettingsView.removeAlignmentModelMessage(
+            modelName: "GPU", sizeDescription: "519 MB", fallbackName: "Neural Engine"
+        ).lowercased()
         XCTAssertTrue(aligner.contains("permanently deletes"))
-        XCTAssertTrue(aligner.contains("alignment model"))
-        XCTAssertTrue(aligner.contains("274 mb"))
+        XCTAssertTrue(aligner.contains("gpu alignment model"))
+        XCTAssertTrue(aligner.contains("519 mb"))
+        XCTAssertTrue(aligner.contains("audio sync will use the neural engine model"))
+        let lastModel = SettingsView.removeAlignmentModelMessage(
+            modelName: "older", sizeDescription: "274 MB", fallbackName: nil
+        ).lowercased()
+        XCTAssertTrue(lastModel.contains("older alignment model"))
+        XCTAssertTrue(lastModel.contains("audio sync will stop working"))
 
         let separator = SettingsView.removeVocalSeparatorMessage.lowercased()
         XCTAssertTrue(separator.contains("permanently deletes"))

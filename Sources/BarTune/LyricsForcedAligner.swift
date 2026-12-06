@@ -2692,7 +2692,100 @@ final class CompiledModelCache<Model>: @unchecked Sendable {
     }
 }
 
-/// Where the Core ML alignment model lives, and how a sync session loads it.
+/// The downloadable alignment models trained on sung lyrics; either or both can be installed, and the user picks one.
+enum AlignerModelVariant: String, CaseIterable, Identifiable, Sendable {
+    case neuralEngine
+    case gpu
+
+    static let preferenceKey = "bartune.alignmentModel"
+    static let displayName = "BarTune Music Aligner"
+    static let credit = "Based on w2v-BERT 2.0 music lyrics CTC by mrfakename (MIT), fine-tuned from Meta's w2v-BERT 2.0 (MIT)."
+    static let noticeFileName = "BarTune-Music-Aligner-NOTICE.txt"
+    /// Installed beside the models: the MIT license asks that its notice travel with every copy.
+    static let notice = """
+    BarTune Music Aligner is a Core ML conversion of "w2v-bert-2.0-music-lyrics-ctc" by mrfakename
+    (https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc), fine-tuned from mrfakename's
+    "w2v-bert-2.0-music", which is fine-tuned from Meta's "w2v-bert-2.0" (https://huggingface.co/facebook/w2v-bert-2.0).
+    Both model cards declare the MIT License and state no copyright line. BarTune converted the weights to 8-bit,
+    rewrote the attention's relative-position step for the Neural Engine, and calibrated its timing; it did not
+    retrain the model.
+
+    MIT License
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+    documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+    to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+    the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+    THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+    CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+    IN THE SOFTWARE.
+    """
+    /// Published as a pre-release so the app updater never treats it as an app release.
+    private static let releaseURLString = "https://github.com/TrigrD3/bartune/releases/download/lyrics-aligner-model-2/"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .neuralEngine: "Neural Engine"
+        case .gpu: "GPU"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .neuralEngine: "Uses less memory and power."
+        case .gpu: "Slightly more accurate and faster, but uses more memory and power."
+        }
+    }
+
+    private var fileStem: String {
+        switch self {
+        case .neuralEngine: "LyricsAligner-NeuralEngine"
+        case .gpu: "LyricsAligner-GPU"
+        }
+    }
+
+    var packageName: String { fileStem + ".mlpackage" }
+    var compiledName: String { fileStem + ".mlmodelc" }
+
+    /// Each model was converted for one processor; the Neural Engine runs the GPU model's attention 6x slower.
+    var computeUnits: MLComputeUnits {
+        switch self {
+        case .neuralEngine: .cpuAndNeuralEngine
+        case .gpu: .cpuAndGPU
+        }
+    }
+    var downloadURLString: String { Self.releaseURLString + packageName + ".zip" }
+
+    var downloadSHA256: String {
+        switch self {
+        case .neuralEngine: "538bbb92e495d37193bc5c725997c45e0deaecb7659875ae0b8900ca205d7791"
+        case .gpu: "1f2670641f75f4049b082730c526fb8740a0210d073310657bd36872e39cf7ad"
+        }
+    }
+
+    var downloadSizeDescription: String {
+        switch self {
+        case .neuralEngine: "519 MB"
+        case .gpu: "519 MB"
+        }
+    }
+
+    /// The model the user chose, the Neural Engine one unless they picked another.
+    static func preferred(in userDefaults: UserDefaults = .standard) -> AlignerModelVariant {
+        userDefaults.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? .neuralEngine
+    }
+}
+
+/// Where the Core ML alignment model lives, and how a sync session loads it. `packageName`/`compiledName` are the
+/// legacy MMS model, which keeps working until a model from `AlignerModelVariant` is installed.
 enum LyricsAlignerModel {
     static let packageName = "LyricsAligner.mlpackage"
     static let compiledName = "LyricsAligner.mlmodelc"
@@ -2709,11 +2802,7 @@ enum LyricsAlignerModel {
             .appendingPathComponent("BarTune/Models", isDirectory: true)
     }
 
-    /// The model, published as a pre-release so the app updater never treats it as an app release.
-    static let downloadURLString =
-        "https://github.com/TrigrD3/bartune/releases/download/lyrics-aligner-model-1/LyricsAligner.mlpackage.zip"
-    static let downloadSHA256 = "f9c2d96ce0321f5f8d03702fc7b3f9db77f0851bdaecddfe9974837d6095a586"
-    static let downloadSizeDescription = "274 MB"
+    static let legacySizeDescription = "274 MB"
 
     enum InstallError: LocalizedError {
         case checksumMismatch
@@ -2734,16 +2823,28 @@ enum LyricsAlignerModel {
         }
     }
 
-    static func download(into directory: URL = directory) async throws {
-        guard let url = URL(string: downloadURLString) else { throw InstallError.invalidURL }
+    static func download(_ variant: AlignerModelVariant, into directory: URL = directory) async throws {
+        guard let url = URL(string: variant.downloadURLString) else { throw InstallError.invalidURL }
         let (archive, response) = try await URLSession.shared.download(from: url)
         defer { try? FileManager.default.removeItem(at: archive) }
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw InstallError.httpStatus(http.statusCode)
         }
         try await Task.detached(priority: .utility) {
-            try install(archive: archive, expectedSHA256: downloadSHA256, into: directory, compile: compileModel)
+            try install(
+                archive: archive,
+                expectedSHA256: variant.downloadSHA256,
+                into: directory,
+                packageName: variant.packageName,
+                compiledName: variant.compiledName,
+                compile: compileModel
+            )
+            try writeMusicAlignerNotice(in: directory)
         }.value
+    }
+
+    static func writeMusicAlignerNotice(in directory: URL) throws {
+        try Data(AlignerModelVariant.notice.utf8).write(to: directory.appendingPathComponent(AlignerModelVariant.noticeFileName))
     }
 
     private static func compileModel(at package: URL, to destination: URL) throws {
@@ -2837,15 +2938,27 @@ enum LyricsAlignerModel {
             for (_, backup) in backups {
                 try? fileManager.removeItem(at: backup)
             }
-            if compiledName == Self.compiledName { releaseCachedModel() }
+            if compiledName == Self.compiledName || AlignerModelVariant.allCases.contains(where: { $0.compiledName == compiledName }) {
+                releaseCachedModel()
+            }
             onInstalled?()
         }
     }
 
-    static func isInstalled(in directory: URL = directory) -> Bool {
+    static func isLegacyInstalled(in directory: URL = directory) -> Bool {
         let fileManager = FileManager.default
         return fileManager.fileExists(atPath: directory.appendingPathComponent(compiledName).path)
             || fileManager.fileExists(atPath: directory.appendingPathComponent(packageName).path)
+    }
+
+    static func isInstalled(_ variant: AlignerModelVariant, in directory: URL = directory) -> Bool {
+        FileManager.default.fileExists(atPath: directory.appendingPathComponent(variant.compiledName).path)
+    }
+
+    /// The installed variant a sync session uses: the preferred one, else the other; nil when only the legacy model
+    /// (or none) is installed.
+    static func activeVariant(preferring preferred: AlignerModelVariant, in directory: URL = directory) -> AlignerModelVariant? {
+        ([preferred] + AlignerModelVariant.allCases.filter { $0 != preferred }).first { isInstalled($0, in: directory) }
     }
 
     /// Returns the compiled model, compiling a legacy `.mlpackage` once and then deleting it; call with `modelFilesLock` held.
@@ -2866,7 +2979,19 @@ enum LyricsAlignerModel {
         return compiled
     }
 
-    static func remove(from directory: URL = directory, fileManager: FileManager = .default) throws {
+    /// Removes the variant, and the model notice with the last one.
+    static func remove(_ variant: AlignerModelVariant, from directory: URL = directory, fileManager: FileManager = .default) throws {
+        let isLast = AlignerModelVariant.allCases.allSatisfy { $0 == variant || !isInstalled($0, in: directory) }
+        try removeArtifacts(
+            names: [variant.packageName, variant.compiledName] + (isLast ? [AlignerModelVariant.noticeFileName] : []),
+            from: directory,
+            fileManager: fileManager,
+            lock: modelFilesLock,
+            onRemoved: releaseCachedModel
+        )
+    }
+
+    static func removeLegacy(from directory: URL = directory, fileManager: FileManager = .default) throws {
         try removeArtifacts(
             names: [packageName, compiledName],
             from: directory,
@@ -2895,23 +3020,27 @@ enum LyricsAlignerModel {
         }
     }
 
-    /// Returns an aligner for `lines`, compiling an installed `.mlpackage` once (and removing it) and reusing the loaded
-    /// `CoreMLAcousticModel` across tracks until released; nil when the model is missing, fails to load,
-    /// or the Mac has no Neural Engine (the model's CPU path returns NaN).
+    /// Returns an aligner for `lines` on the installed variant `activeVariant` picks, else the legacy model (compiling
+    /// its `.mlpackage` once and removing it), reusing the loaded `CoreMLAcousticModel` across tracks until released;
+    /// nil when no model is installed or it fails to load.
     static func launch(
         lines: [LyricLine],
         anchors: [Int: ClosedRange<Double>] = [:],
         priorLines: [Int: LyricLine] = [:],
-        directory: URL = directory
+        directory: URL = directory,
+        preferring preferred: AlignerModelVariant = .preferred()
     ) async -> AudioChunkTranscribing? {
         #if arch(arm64)
             return await Task.detached(priority: .utility) {
                 modelFilesLock.withLock {
                     let fileManager = FileManager.default
-                    guard let compiled = prepareCompiledModel(in: directory, fileManager: fileManager) else { return nil }
+                    let variant = activeVariant(preferring: preferred, in: directory)
+                    guard let compiled = variant.map({ directory.appendingPathComponent($0.compiledName) })
+                        ?? prepareCompiledModel(in: directory, fileManager: fileManager)
+                    else { return nil }
                     let modDate = (try? fileManager.attributesOfItem(atPath: compiled.path))?[.modificationDate] as? Date
                     return sharedModelCache.load(compiledURL: compiled, modificationDate: modDate) {
-                        CoreMLAcousticModel(compiledModelURL: $0)
+                        CoreMLAcousticModel(compiledModelURL: $0, computeUnits: variant?.computeUnits ?? .cpuAndNeuralEngine)
                     }.map { LyricsForcedAligner(lines: lines, model: $0, anchors: anchors, priorLines: priorLines) }
                 }
             }.value
