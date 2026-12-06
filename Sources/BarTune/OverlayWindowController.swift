@@ -5,7 +5,7 @@ import Combine
 @MainActor
 final class OverlayWindowController {
     private let state: LyricsState
-    private var panel: NSPanel?
+    private(set) var panel: NSPanel?
     private var hostingView: NSHostingView<LyricsOverlayView>?
     private var cancellables = Set<AnyCancellable>()
 
@@ -23,6 +23,7 @@ final class OverlayWindowController {
     private var isHovered = false
     private var isMenuLikelyOpen = false
     private var cachedHiddenByFullscreen = false
+    private var requestedAlpha: CGFloat = 0
     private var unhoverWorkItem: DispatchWorkItem?
 
     /// Cached rect of the left-of-notch menu bar region (including Apple logo for smooth hover detection).
@@ -411,7 +412,10 @@ final class OverlayWindowController {
             panel.orderFrontRegardless()
         }
 
-        guard abs(panel.alphaValue - targetAlpha) > 0.01 else {
+        // Compare with the last requested alpha too: mid-fade, alphaValue still reads the old value.
+        let isNewTarget = requestedAlpha != targetAlpha
+        requestedAlpha = targetAlpha
+        guard isNewTarget || abs(panel.alphaValue - targetAlpha) > 0.01 else {
             if !visible, panel.isVisible {
                 panel.orderOut(nil)
             }
