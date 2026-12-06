@@ -1732,7 +1732,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
 
         XCTAssertThrowsError(try LyricsAlignerModel.install(archive: archive, expectedSHA256: String(repeating: "0", count: 64), into: models))
         XCTAssertTrue(FileManager.default.fileExists(atPath: stale.path), "a bad archive changes nothing")
-        XCTAssertFalse(LyricsAlignerModel.isInstalled(in: models.appendingPathComponent("none")))
+        XCTAssertFalse(LyricsAlignerModel.isLegacyInstalled(in: models.appendingPathComponent("none")))
 
         try LyricsAlignerModel.install(archive: archive, expectedSHA256: digest, into: models)
         let installed = models.appendingPathComponent("\(LyricsAlignerModel.packageName)/Manifest.json")
@@ -1762,7 +1762,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: package.path))
         XCTAssertEqual(try String(contentsOf: compiled, encoding: .utf8), "compiled weights")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: models.path), [compiled.lastPathComponent])
-        XCTAssertTrue(LyricsAlignerModel.isInstalled(in: models))
+        XCTAssertTrue(LyricsAlignerModel.isLegacyInstalled(in: models))
     }
 
     func testPrepareCompiledModelCompilesAndRemovesRedundantPackage() throws {
@@ -1790,7 +1790,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(prepared?.standardizedFileURL, compiled.standardizedFileURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: compiled.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: package.path))
-        XCTAssertTrue(LyricsAlignerModel.isInstalled(in: models))
+        XCTAssertTrue(LyricsAlignerModel.isLegacyInstalled(in: models))
     }
 
     func testLegacyPackageIsCleanedUpWhenCompiledModelAlreadyExists() throws {
@@ -1812,7 +1812,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(prepared?.standardizedFileURL, compiled.standardizedFileURL)
         XCTAssertFalse(FileManager.default.fileExists(atPath: package.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: compiled.path))
-        XCTAssertTrue(LyricsAlignerModel.isInstalled(in: models))
+        XCTAssertTrue(LyricsAlignerModel.isLegacyInstalled(in: models))
     }
 
     func testModelInstallRestoresExistingArtifactsWhenPreparationOrSwapFails() throws {
