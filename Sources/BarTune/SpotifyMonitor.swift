@@ -19,43 +19,63 @@ private final class CompiledScriptBox: @unchecked Sendable {
     }
 }
 
-private final class RunningBundleIdsCache: @unchecked Sendable {
-    private let lock = NSLock()
-    private var bundleIds: Set<String> = []
-    private var observers: [NSObjectProtocol] = []
+struct RunningAppSnapshot: Sendable, Equatable {
+    let processIdentifier: pid_t
+    let isTerminated: Bool
+}
 
-    init() {
-        let nc = NSWorkspace.shared.notificationCenter
-        observers.append(nc.addObserver(
-            forName: NSWorkspace.didLaunchApplicationNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] notification in
-            guard let self,
-                  let bundleId = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier else {
-                return
+final class RunningBundleIdsCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bundleIds: Set<String>
+    private var observers: [NSObjectProtocol] = []
+    private let remainingInstancesForBundleId: @Sendable (String) -> [RunningAppSnapshot]
+
+    init(
+        initialBundleIds: Set<String>? = nil,
+        observeWorkspace: Bool = true,
+        remainingInstancesForBundleId: @escaping @Sendable (String) -> [RunningAppSnapshot] = { bundleId in
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).map {
+                RunningAppSnapshot(processIdentifier: $0.processIdentifier, isTerminated: $0.isTerminated)
             }
-            self.lock.withLock {
-                _ = self.bundleIds.insert(bundleId)
-            }
-        })
-        observers.append(nc.addObserver(
-            forName: NSWorkspace.didTerminateApplicationNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] notification in
-            guard let self,
-                  let bundleId = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier else {
-                return
-            }
-            self.lock.withLock {
-                if NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty {
-                    _ = self.bundleIds.remove(bundleId)
+        }
+    ) {
+        self.remainingInstancesForBundleId = remainingInstancesForBundleId
+        self.bundleIds = initialBundleIds ?? []
+        if observeWorkspace {
+            let nc = NSWorkspace.shared.notificationCenter
+            observers.append(nc.addObserver(
+                forName: NSWorkspace.didLaunchApplicationNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] notification in
+                guard let self,
+                      let bundleId = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier else {
+                    return
                 }
+                self.handleDidLaunch(bundleId: bundleId)
+            })
+            observers.append(nc.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] notification in
+                guard let self,
+                      let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      let bundleId = app.bundleIdentifier else {
+                    return
+                }
+                self.handleDidTerminate(bundleId: bundleId, processIdentifier: app.processIdentifier)
+            })
+        }
+        if initialBundleIds == nil {
+            let snapshot = Set(
+                NSWorkspace.shared.runningApplications
+                    .filter { !$0.isTerminated }
+                    .compactMap(\.bundleIdentifier)
+            )
+            lock.withLock {
+                bundleIds.formUnion(snapshot)
             }
-        })
-        lock.withLock {
-            bundleIds = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
         }
     }
 
@@ -63,6 +83,24 @@ private final class RunningBundleIdsCache: @unchecked Sendable {
         let nc = NSWorkspace.shared.notificationCenter
         for observer in observers {
             nc.removeObserver(observer)
+        }
+    }
+
+    func handleDidLaunch(bundleId: String) {
+        lock.withLock {
+            _ = bundleIds.insert(bundleId)
+        }
+    }
+
+    func handleDidTerminate(bundleId: String, processIdentifier: pid_t) {
+        let remaining = remainingInstancesForBundleId(bundleId)
+        let hasOtherLiveInstance = remaining.contains {
+            !$0.isTerminated && $0.processIdentifier != processIdentifier
+        }
+        lock.withLock {
+            if !hasOtherLiveInstance {
+                _ = bundleIds.remove(bundleId)
+            }
         }
     }
 
@@ -91,18 +129,57 @@ struct PlaybackSnapshot {
 
     func position(after elapsed: TimeInterval) -> Double {
         guard isPlaying else { return position }
-        return position + max(0, elapsed) * playbackRate
+        let clampedElapsed = min(max(0, elapsed), SpotifyMonitor.maxInterpolationStaleness)
+        let advanced = position + clampedElapsed * playbackRate
+        if let duration = track?.duration, duration.isFinite, duration > 0 {
+            return min(advanced, max(position, duration))
+        }
+        return advanced
     }
 }
 
 @MainActor
 final class SpotifyMonitor {
+    nonisolated static let appleScriptTimeoutSeconds: Int = 2
+    nonisolated static let maxInterpolationStaleness: TimeInterval = 10.0
+    nonisolated static let stalledPositionTolerance: Double = 0.05
+    nonisolated static let stalledPositionMinDuration: TimeInterval = 5.0
+    nonisolated static let stalledPositionMinPolls: Int = 2
+
+    private struct StalledPositionTracker {
+        let trackId: String
+        let position: Double
+        let firstObservedAt: Date
+        var unchangedPollCount: Int
+    }
+
+    private struct PollResult {
+        let raw: String?
+        let nativeSampledAt: Date
+        let nativeRoundTrip: TimeInterval
+        let browserSnapshot: PlaybackSnapshot?
+        let browserSampledAt: Date
+        let browserRoundTrip: TimeInterval?
+        let browserPollGeneration: UInt64
+        let requestPlayerGenerations: [String: UInt64]
+        let earlyNativeIdlePublished: Bool
+        let didProbeBrowser: Bool
+    }
+
+    private enum BrowserPollOutcome {
+        case accepted(PlaybackSnapshot, sampledAt: Date)
+        case expired
+        case none
+    }
+
     struct Dependencies: Sendable {
         var runningBundleIds: @Sendable () -> Set<String>
         var executeNativeScript: @Sendable () -> String?
         var pollBrowser: @Sendable (Set<String>, Bool) -> PlaybackSnapshot?
         var executeTransportScript: @Sendable (String) -> Void
         var executeBrowserCommand: @Sendable (PlaybackCommand, Set<String>, String?) -> Void = { _, _, _ in }
+        var now: @Sendable () -> Date = { Date() }
+        var observeSystemNotifications: Bool = true
 
         static func live() -> Dependencies {
             let spotifyScript = CompiledScriptBox(source: SpotifyMonitor.scriptSource)
@@ -119,7 +196,8 @@ final class SpotifyMonitor {
                     browserMonitor.poll(runningBundleIds: runningBundleIds, includeYouTubeVideos: includeYouTubeVideos)
                 },
                 executeTransportScript: { source in
-                    if let script = NSAppleScript(source: source) {
+                    let timedSource = "with timeout of \(SpotifyMonitor.appleScriptTimeoutSeconds) seconds\n\(source)\nend timeout"
+                    if let script = NSAppleScript(source: timedSource) {
                         var error: NSDictionary?
                         script.executeAndReturnError(&error)
                     }
@@ -144,19 +222,23 @@ final class SpotifyMonitor {
     private var browserYouTubeVideosEnabled: Bool = false
     private var isStarted: Bool = false
     private var browserPollGeneration: UInt64 = 0
+    private var playerGenerations: [String: UInt64] = [:]
     private var pollSequence: UInt64 = 0
     private var activePollToken: UInt64?
+    private var publishedEarlyIdleForToken: UInt64?
     private var needsFollowUpPoll: Bool = false
     private var lastNativeTrackId: String?
     private var lastTrackWasBrowser: Bool = false
     private var lastBrowserTrackId: String?
     private var consecutiveIdlePolls: Int = 0
+    private var stalledPositionTracker: StalledPositionTracker?
     private let scriptQueue = DispatchQueue(label: "com.arya.bartune.applescript", qos: .utility)
 
     var isPolling: Bool { activePollToken != nil }
 
     private var spotifyObserver: NSObjectProtocol?
     private var musicObserver: NSObjectProtocol?
+    private var workspaceTerminateObserver: NSObjectProtocol?
 
     private nonisolated static let spotifyBlock = """
     if application "Spotify" is running then
@@ -197,8 +279,10 @@ final class SpotifyMonitor {
     """
 
     nonisolated static func nativePlayerScriptSource(playerBlocks: [String]) -> String {
-        // Each player gets its own try so one app's Automation denial doesn't abort the rest.
-        let blocks = playerBlocks.map { "try\n\($0)\nend try" }
+        // Each player gets its own try + timeout so one app's Automation denial or hang doesn't abort the rest.
+        let blocks = playerBlocks.map {
+            "try\nwith timeout of \(appleScriptTimeoutSeconds) seconds\n\($0)\nend timeout\nend try"
+        }
         return (["set sep to character id 31"] + blocks + ["return \"IDLE\""]).joined(separator: "\n")
     }
 
@@ -224,7 +308,7 @@ final class SpotifyMonitor {
             if lastSnapshot?.track?.id.hasPrefix("browser:") == true {
                 let idleSnapshot = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
                 lastSnapshot = idleSnapshot
-                lastPollDate = .now
+                lastPollDate = dependencies.now()
                 if isStarted {
                     updatePollTimer(isPlaying: false)
                 }
@@ -244,7 +328,7 @@ final class SpotifyMonitor {
             browserPollGeneration &+= 1
             let idle = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
             lastSnapshot = idle
-            lastPollDate = .now
+            lastPollDate = dependencies.now()
             if isStarted {
                 updatePollTimer(isPlaying: false)
             }
@@ -378,24 +462,40 @@ final class SpotifyMonitor {
         self.browserYouTubeVideosEnabled = browserYouTubeVideosEnabled
         self.isStarted = true
 
-        // Event-driven playback notifications from Spotify and Apple Music
-        let dnc = DistributedNotificationCenter.default()
-        spotifyObserver = dnc.addObserver(
-            forName: NSNotification.Name("com.spotify.client.PlaybackStateChanged"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.poll()
+        if dependencies.observeSystemNotifications {
+            // Event-driven playback notifications from Spotify and Apple Music
+            let dnc = DistributedNotificationCenter.default()
+            spotifyObserver = dnc.addObserver(
+                forName: NSNotification.Name("com.spotify.client.PlaybackStateChanged"),
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                let playerState = notification.userInfo?["Player State"] as? String
+                Task { @MainActor in
+                    self?.handlePlayerStateNotification(bundleId: "com.spotify.client", playerState: playerState)
+                }
             }
-        }
-        musicObserver = dnc.addObserver(
-            forName: NSNotification.Name("com.apple.Music.playerInfo"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.poll()
+            musicObserver = dnc.addObserver(
+                forName: NSNotification.Name("com.apple.Music.playerInfo"),
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                let playerState = notification.userInfo?["Player State"] as? String
+                Task { @MainActor in
+                    self?.handlePlayerStateNotification(bundleId: "com.apple.Music", playerState: playerState)
+                }
+            }
+            workspaceTerminateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let bundleId = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier else {
+                    return
+                }
+                Task { @MainActor in
+                    self?.handleApplicationDidTerminate(bundleId: bundleId)
+                }
             }
         }
 
@@ -406,13 +506,18 @@ final class SpotifyMonitor {
     func stop() {
         isStarted = false
         activePollToken = nil
+        publishedEarlyIdleForToken = nil
         needsFollowUpPoll = false
         browserPollGeneration &+= 1
+        for bundleId in Self.nativePlayerBundleIds {
+            playerGenerations[bundleId, default: 0] &+= 1
+        }
         lastSnapshot = nil
         lastNativeTrackId = nil
         lastTrackWasBrowser = false
         lastBrowserTrackId = nil
         consecutiveIdlePolls = 0
+        stalledPositionTracker = nil
         pollTimer?.invalidate()
         pollTimer = nil
         interpolationTimer?.invalidate()
@@ -421,12 +526,84 @@ final class SpotifyMonitor {
         let dnc = DistributedNotificationCenter.default()
         if let obs = spotifyObserver { dnc.removeObserver(obs); spotifyObserver = nil }
         if let obs = musicObserver { dnc.removeObserver(obs); musicObserver = nil }
+        if let obs = workspaceTerminateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            workspaceTerminateObserver = nil
+        }
     }
 
     private static let nativePlayerBundleIds: Set<String> = [
         "com.spotify.client",
         "com.apple.Music",
     ]
+
+    private nonisolated static func bundleId(forNativeSource source: String) -> String? {
+        switch source {
+        case "SPOTIFY": return "com.spotify.client"
+        case "MUSIC": return "com.apple.Music"
+        default: return nil
+        }
+    }
+
+    private nonisolated static func bundleId(forTrackId trackId: String) -> String? {
+        if trackId.hasPrefix("spotify:") { return "com.spotify.client" }
+        if trackId.hasPrefix("music:") { return "com.apple.Music" }
+        return nil
+    }
+
+    private nonisolated static func bundleId(for track: TrackInfo?) -> String? {
+        guard let track else { return nil }
+        return bundleId(forTrackId: track.id) ?? track.sourceBundleId
+    }
+
+    private nonisolated static func isNativeTrack(_ track: TrackInfo?) -> Bool {
+        guard let id = track?.id else { return false }
+        return id.hasPrefix("spotify:") || id.hasPrefix("music:")
+    }
+
+    private func clearStalledTracker(forBundleId bundleId: String) {
+        if let tracker = stalledPositionTracker, Self.bundleId(forTrackId: tracker.trackId) == bundleId {
+            stalledPositionTracker = nil
+        }
+    }
+
+    func handleApplicationDidTerminate(bundleId: String) {
+        let isNative = Self.nativePlayerBundleIds.contains(bundleId)
+        let activeTrack = lastSnapshot?.track
+        let matchesActive = Self.bundleId(for: activeTrack) == bundleId
+        guard isNative || matchesActive else { return }
+
+        if isNative {
+            playerGenerations[bundleId, default: 0] &+= 1
+            clearStalledTracker(forBundleId: bundleId)
+        }
+        if matchesActive {
+            if activeTrack?.id.hasPrefix("browser:") == true {
+                browserPollGeneration &+= 1
+            }
+            stalledPositionTracker = nil
+            let idle = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
+            publishPollSnapshot(idle, sampledAt: dependencies.now())
+            if isStarted {
+                poll()
+            }
+        }
+    }
+
+    func handlePlayerStateNotification(bundleId: String, playerState: String?) {
+        let normalized = playerState?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized == "paused" || normalized == "stopped" {
+            playerGenerations[bundleId, default: 0] &+= 1
+            clearStalledTracker(forBundleId: bundleId)
+            if Self.bundleId(for: lastSnapshot?.track) == bundleId, lastSnapshot?.isPlaying == true {
+                let idle = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
+                publishPollSnapshot(idle, sampledAt: dependencies.now())
+            }
+        }
+        if isStarted {
+            poll()
+        }
+    }
 
     private func scheduleTimers() {
         updatePollTimer(isPlaying: lastSnapshot?.isPlaying ?? false)
@@ -480,11 +657,16 @@ final class SpotifyMonitor {
         if let nextLineBoundaryInterval {
             interpolationTimer?.invalidate()
             interpolationTimer = nil
-            guard let nextDelta = nextLineBoundaryInterval() else {
-                return
-            }
             let minStep: TimeInterval = lowCPUMode ? 0.10 : 0.03
-            let delay = max(minStep, nextDelta)
+            let remainingStaleness = max(
+                minStep,
+                Self.maxInterpolationStaleness - max(0, dependencies.now().timeIntervalSince(lastPollDate))
+            )
+            let delay: TimeInterval = if let nextDelta = nextLineBoundaryInterval() {
+                min(max(minStep, nextDelta), remainingStaleness)
+            } else {
+                remainingStaleness
+            }
             interpolationTimer = MainModeScheduling.scheduledTimer(
                 timeInterval: delay,
                 repeats: false,
@@ -526,28 +708,55 @@ final class SpotifyMonitor {
         pollSequence &+= 1
         let token = pollSequence
         activePollToken = token
+        publishedEarlyIdleForToken = nil
         let allowBrowser = browserMusicEnabled
         let includeYouTubeVideos = browserYouTubeVideosEnabled
         let requestBrowserGeneration = browserPollGeneration
+        let requestPlayerGenerations = playerGenerations
+        let wasPlayingNative = (lastSnapshot?.isPlaying == true) && Self.isNativeTrack(lastSnapshot?.track)
         let runningBundleIds = dependencies.runningBundleIds()
         let hasNativePlayer = !runningBundleIds.isDisjoint(with: Self.nativePlayerBundleIds)
         let executeNativeScript = dependencies.executeNativeScript
         let pollBrowser = dependencies.pollBrowser
+        let nowProvider = dependencies.now
+        let currentNow = nowProvider()
+        let stalledNativeHint: (trackId: String, position: Double)? = if let tracker = stalledPositionTracker,
+                                                                         tracker.unchangedPollCount >= Self.stalledPositionMinPolls,
+                                                                         currentNow.timeIntervalSince(tracker.firstObservedAt) >= Self
+                                                                         .stalledPositionMinDuration {
+            (tracker.trackId, tracker.position)
+        } else {
+            nil
+        }
 
         scriptQueue.async { [weak self] in
-            let pollStart = Date()
+            let pollStart = nowProvider()
             let raw: String? = hasNativePlayer ? executeNativeScript() : "IDLE"
-            let pollEnd = Date()
+            let pollEnd = nowProvider()
             // Midpoint compensates for AppleScript round-trip execution latency (~40-80ms)
             let now = Date(timeIntervalSince1970: (pollStart.timeIntervalSince1970 + pollEnd.timeIntervalSince1970) / 2.0)
+
+            let nativeIsIdle = (raw == nil || raw == "IDLE")
+            if nativeIsIdle && allowBrowser && wasPlayingNative {
+                Task { @MainActor [weak self] in
+                    self?.publishEarlyNativeIdle(forToken: token, sampledAt: now)
+                }
+            }
+
+            let nativeMatchesKnownStall: Bool = if let hint = stalledNativeHint, let raw, raw != "IDLE" {
+                Self.matchesStalledNativeHint(raw: raw, hintTrackId: hint.trackId, hintPosition: hint.position)
+            } else {
+                false
+            }
 
             var browserSnap: PlaybackSnapshot?
             var browserNow = now
             var browserRoundTrip: TimeInterval?
-            if (raw == nil || raw == "IDLE") && allowBrowser {
-                let bStart = Date()
+            let shouldProbeBrowser = (nativeIsIdle || nativeMatchesKnownStall) && allowBrowser
+            if shouldProbeBrowser {
+                let bStart = nowProvider()
                 browserSnap = pollBrowser(runningBundleIds, includeYouTubeVideos)
-                let bEnd = Date()
+                let bEnd = nowProvider()
                 browserNow = browserSnap?.sampledAt
                     ?? Date(timeIntervalSince1970: (bStart.timeIntervalSince1970 + bEnd.timeIntervalSince1970) / 2.0)
                 browserRoundTrip = browserSnap?.roundTrip ?? bEnd.timeIntervalSince(bStart)
@@ -555,7 +764,9 @@ final class SpotifyMonitor {
 
             Task { @MainActor [weak self] in
                 guard let self, self.activePollToken == token else { return }
+                let earlyIdlePublished = (self.publishedEarlyIdleForToken == token)
                 self.activePollToken = nil
+                self.publishedEarlyIdleForToken = nil
                 let shouldRepoll = self.needsFollowUpPoll
                 self.needsFollowUpPoll = false
                 let filteredBrowserSnap = Self.acceptedBrowserSnapshot(
@@ -563,17 +774,35 @@ final class SpotifyMonitor {
                     browserMusicEnabled: self.browserMusicEnabled,
                     includeYouTubeVideos: self.browserYouTubeVideosEnabled
                 )
-                self.handlePollResult(
+                self.handlePollResult(PollResult(
                     raw: raw,
-                    native: (sampledAt: now, roundTrip: pollEnd.timeIntervalSince(pollStart)),
-                    browser: (snapshot: filteredBrowserSnap, sampledAt: browserNow, roundTrip: browserRoundTrip),
-                    browserPollGeneration: requestBrowserGeneration
-                )
-                if shouldRepoll, self.isStarted {
+                    nativeSampledAt: now,
+                    nativeRoundTrip: pollEnd.timeIntervalSince(pollStart),
+                    browserSnapshot: filteredBrowserSnap,
+                    browserSampledAt: browserNow,
+                    browserRoundTrip: browserRoundTrip,
+                    browserPollGeneration: requestBrowserGeneration,
+                    requestPlayerGenerations: requestPlayerGenerations,
+                    earlyNativeIdlePublished: earlyIdlePublished,
+                    didProbeBrowser: shouldProbeBrowser
+                ))
+                if shouldRepoll || self.needsFollowUpPoll, self.isStarted {
+                    self.needsFollowUpPoll = false
                     self.poll()
                 }
             }
         }
+    }
+
+    private func publishEarlyNativeIdle(forToken token: UInt64, sampledAt: Date) {
+        guard activePollToken == token,
+              lastSnapshot?.isPlaying == true,
+              Self.isNativeTrack(lastSnapshot?.track)
+        else { return }
+        publishedEarlyIdleForToken = token
+        stalledPositionTracker = nil
+        let idle = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
+        publishPollSnapshot(idle, sampledAt: sampledAt)
     }
 
     nonisolated static func acceptedBrowserSnapshot(
@@ -590,37 +819,102 @@ final class SpotifyMonitor {
         return snapshot
     }
 
-    private func handlePollResult(
-        raw: String?,
-        native: (sampledAt: Date, roundTrip: TimeInterval),
-        browser: (snapshot: PlaybackSnapshot?, sampledAt: Date, roundTrip: TimeInterval?),
-        browserPollGeneration: UInt64
-    ) {
-        let now = native.sampledAt
-        guard let raw, raw != "IDLE" else {
-            let validBrowserSnap = (browserMusicEnabled && browserPollGeneration == self.browserPollGeneration)
-                ? browser.snapshot
-                : nil
-            if var validBrowserSnap {
-                let resolvedSampledAt = validBrowserSnap.sampledAt ?? browser.sampledAt
-                validBrowserSnap.sampledAt = resolvedSampledAt
-                validBrowserSnap.roundTrip = validBrowserSnap.roundTrip ?? browser.roundTrip
+    private nonisolated static func matchesStalledNativeHint(
+        raw: String,
+        hintTrackId: String,
+        hintPosition: Double
+    ) -> Bool {
+        let parts = raw.components(separatedBy: "\u{1F}")
+        guard parts.count >= 8,
+              parts[1].lowercased() == "playing",
+              parts[2] == hintTrackId,
+              let position = parseLocaleDouble(parts[7]),
+              position.isFinite,
+              position >= 0
+        else { return false }
+        return abs(position - hintPosition) <= stalledPositionTolerance
+    }
+
+    private func evaluateBrowserSnapshot(from result: PollResult) -> BrowserPollOutcome {
+        guard browserMusicEnabled,
+              result.browserPollGeneration == self.browserPollGeneration,
+              var snap = result.browserSnapshot
+        else { return .none }
+        let resolvedSampledAt = snap.sampledAt ?? result.browserSampledAt
+        if snap.isPlaying, dependencies.now().timeIntervalSince(resolvedSampledAt) >= Self.maxInterpolationStaleness {
+            return .expired
+        }
+        snap.sampledAt = resolvedSampledAt
+        snap.roundTrip = snap.roundTrip ?? result.browserRoundTrip
+        return .accepted(snap, sampledAt: resolvedSampledAt)
+    }
+
+    private func handlePollResult(_ result: PollResult) {
+        let now = result.nativeSampledAt
+        let currentNow = dependencies.now()
+        guard let raw = result.raw, raw != "IDLE" else {
+            stalledPositionTracker = nil
+            switch evaluateBrowserSnapshot(from: result) {
+            case let .accepted(validBrowserSnap, resolvedSampledAt):
                 lastTrackWasBrowser = true
                 lastBrowserTrackId = validBrowserSnap.track?.id
                 publishPollSnapshot(validBrowserSnap, sampledAt: resolvedSampledAt)
                 return
+            case .expired:
+                if isStarted {
+                    needsFollowUpPoll = true
+                }
+                if !result.earlyNativeIdlePublished, lastSnapshot?.isPlaying == true {
+                    let snapshot = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
+                    publishPollSnapshot(snapshot, sampledAt: currentNow)
+                }
+                return
+            case .none:
+                break
             }
+            if !result.earlyNativeIdlePublished {
+                let snapshot = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
+                publishPollSnapshot(snapshot, sampledAt: now)
+            }
+            return
+        }
+
+        let parts = raw.components(separatedBy: "\u{1F}")
+        guard parts.count >= 8,
+              let sourceBundleId = Self.bundleId(forNativeSource: parts[0]),
+              !parts[2].isEmpty
+        else {
+            stalledPositionTracker = nil
             let snapshot = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
             publishPollSnapshot(snapshot, sampledAt: now)
             return
         }
 
-        let parts = raw.components(separatedBy: "\u{1F}")
-        guard parts.count >= 8 else { return }
-
         let source = parts[0]
         let isPlaying = parts[1].lowercased() == "playing"
         let trackId = parts[2]
+        if isPlaying {
+            let requestedGeneration = result.requestPlayerGenerations[sourceBundleId, default: 0]
+            let currentGeneration = playerGenerations[sourceBundleId, default: 0]
+            let isExpiredSample = currentNow.timeIntervalSince(now) >= Self.maxInterpolationStaleness
+            let isStale = requestedGeneration != currentGeneration
+                || !dependencies.runningBundleIds().contains(sourceBundleId)
+                || isExpiredSample
+            if isStale {
+                if lastSnapshot?.isPlaying == true, Self.bundleId(for: lastSnapshot?.track) == sourceBundleId {
+                    stalledPositionTracker = nil
+                    let idle = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
+                    publishPollSnapshot(idle, sampledAt: currentNow)
+                    if isStarted {
+                        needsFollowUpPoll = true
+                    }
+                } else if isExpiredSample, isStarted {
+                    needsFollowUpPoll = true
+                }
+                return
+            }
+        }
+
         let title = parts[3]
         let artist = parts[4]
         let album = parts[5]
@@ -628,9 +922,46 @@ final class SpotifyMonitor {
         let parsedDuration = Self.parseLocaleDouble(parts[6]) ?? 0
         let rawDuration = parsedDuration.isFinite ? parsedDuration : 0
         let durationSec = (source == "SPOTIFY") ? (rawDuration / 1000.0) : rawDuration
-        let parsedPosition = Self.parseLocaleDouble(parts[7]) ?? 0
-        let positionSec = parsedPosition.isFinite ? parsedPosition : 0
+        let parsedPosition = Self.parseLocaleDouble(parts[7])
+        if isPlaying {
+            guard let validPosition = parsedPosition, validPosition.isFinite, validPosition >= 0 else {
+                stalledPositionTracker = nil
+                let snapshot = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
+                publishPollSnapshot(snapshot, sampledAt: now)
+                return
+            }
+        }
+        let positionSec: Double = if let validPosition = parsedPosition, validPosition.isFinite, validPosition >= 0 {
+            validPosition
+        } else {
+            0
+        }
         let artworkURL = parts.count >= 9 && !parts[8].isEmpty ? parts[8] : nil
+
+        if isPlaying {
+            if isStalledNativePosition(trackId: trackId, position: positionSec, at: now) {
+                switch evaluateBrowserSnapshot(from: result) {
+                case let .accepted(validBrowserSnap, resolvedSampledAt):
+                    lastTrackWasBrowser = true
+                    lastBrowserTrackId = validBrowserSnap.track?.id
+                    publishPollSnapshot(validBrowserSnap, sampledAt: resolvedSampledAt)
+                    return
+                case .expired:
+                    if isStarted {
+                        needsFollowUpPoll = true
+                    }
+                case .none:
+                    if browserMusicEnabled, !result.didProbeBrowser, isStarted {
+                        needsFollowUpPoll = true
+                    }
+                }
+                let idle = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
+                publishPollSnapshot(idle, sampledAt: now)
+                return
+            }
+        } else {
+            stalledPositionTracker = nil
+        }
 
         let track = TrackInfo(
             id: trackId,
@@ -651,9 +982,29 @@ final class SpotifyMonitor {
             track: track,
             position: positionSec,
             sampledAt: now,
-            roundTrip: native.roundTrip
+            roundTrip: result.nativeRoundTrip
         )
         publishPollSnapshot(snapshot, sampledAt: now)
+    }
+
+    private func isStalledNativePosition(trackId: String, position: Double, at now: Date) -> Bool {
+        guard var tracker = stalledPositionTracker,
+              tracker.trackId == trackId,
+              abs(position - tracker.position) <= Self.stalledPositionTolerance
+        else {
+            stalledPositionTracker = StalledPositionTracker(
+                trackId: trackId,
+                position: position,
+                firstObservedAt: now,
+                unchangedPollCount: 0
+            )
+            return false
+        }
+        tracker.unchangedPollCount += 1
+        stalledPositionTracker = tracker
+        let elapsed = now.timeIntervalSince(tracker.firstObservedAt)
+        return tracker.unchangedPollCount >= Self.stalledPositionMinPolls
+            && elapsed >= Self.stalledPositionMinDuration
     }
 
     /// Publishes `snapshot` to observers before refreshing timers so `nextLineBoundaryInterval`
@@ -668,12 +1019,27 @@ final class SpotifyMonitor {
         }
     }
 
-    private func emitInterpolated() {
+    func emitInterpolated() {
         guard let snap = lastSnapshot, snap.isPlaying, let track = snap.track else { return }
         if track.id.hasPrefix("browser:") && !browserMusicEnabled {
             return
         }
-        let elapsed = Date().timeIntervalSince(lastPollDate)
+        let now = dependencies.now()
+        let elapsed = now.timeIntervalSince(lastPollDate)
+        if elapsed >= Self.maxInterpolationStaleness {
+            if let bundleId = Self.bundleId(for: track), Self.nativePlayerBundleIds.contains(bundleId) {
+                playerGenerations[bundleId, default: 0] &+= 1
+            } else if track.id.hasPrefix("browser:") {
+                browserPollGeneration &+= 1
+            }
+            stalledPositionTracker = nil
+            let idle = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
+            publishPollSnapshot(idle, sampledAt: now)
+            if isStarted {
+                poll()
+            }
+            return
+        }
         let interpolated = PlaybackSnapshot(
             isRunning: snap.isRunning,
             isPlaying: snap.isPlaying,
