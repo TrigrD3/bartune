@@ -1,4 +1,5 @@
 @testable import BarTune
+import JavaScriptCore
 import XCTest
 
 final class BrowserMediaParserTests: XCTestCase {
@@ -669,5 +670,91 @@ final class BrowserMediaParserTests: XCTestCase {
         response = "IDLE"
         XCTAssertNil(monitor.poll(runningBundleIds: ["com.google.Chrome"]))
         XCTAssertNotNil(monitor.lastActiveTab, "Paused browser playback must retain lastActiveTab for resume")
+    }
+
+    func testJSProbeRejectsMutedEndedAndPausedMediaSessionElements() throws {
+        let probe = BrowserMediaMonitor.jsProbeSource(includeYouTubeVideos: false)
+
+        func runProbe(mediaElementsJS: String, playbackStateJS: String) throws -> String {
+            let context = try XCTUnwrap(JSContext())
+            context.evaluateScript("""
+            const location = {
+                protocol: 'https:',
+                hostname: 'open.spotify.com',
+                pathname: '/track/123',
+                search: '',
+                href: 'https://open.spotify.com/track/123'
+            };
+            class URLSearchParams {
+                constructor() {}
+                get() { return ''; }
+            }
+            const window = {};
+            const navigator = {
+                mediaSession: {
+                    playbackState: \(playbackStateJS),
+                    metadata: { title: 'Canvas Song', artist: 'Artist', album: 'Album', artwork: [] }
+                }
+            };
+            const document = {
+                title: 'Canvas Song • Spotify',
+                querySelectorAll: () => \(mediaElementsJS)
+            };
+            """)
+            let result = context.evaluateScript(probe)
+            XCTAssertNil(context.exception, "JS probe threw: \(String(describing: context.exception))")
+            return try XCTUnwrap(result?.toString())
+        }
+
+        // Muted Spotify Canvas background video must return IDLE instead of hijacking lyrics.
+        let mutedCanvas = try runProbe(
+            mediaElementsJS: "[{ paused: false, ended: false, muted: true, volume: 1.0, duration: 8, currentTime: 2, playbackRate: 1 }]",
+            playbackStateJS: "'playing'"
+        )
+        XCTAssertEqual(mutedCanvas, "IDLE")
+
+        // Zero-volume unmuted video must also return IDLE.
+        let zeroVolume = try runProbe(
+            mediaElementsJS: "[{ paused: false, ended: false, muted: false, volume: 0, duration: 8, currentTime: 2, playbackRate: 1 }]",
+            playbackStateJS: "'playing'"
+        )
+        XCTAssertEqual(zeroVolume, "IDLE")
+
+        // Ended media element must return IDLE even if paused is false.
+        let endedMedia = try runProbe(
+            mediaElementsJS: "[{ paused: false, ended: true, muted: false, volume: 1.0, duration: 180, currentTime: 180, playbackRate: 1 }]",
+            playbackStateJS: "'playing'"
+        )
+        XCTAssertEqual(endedMedia, "IDLE")
+
+        // Audible media element while navigator.mediaSession.playbackState is 'paused' must return IDLE.
+        let mediaSessionPaused = try runProbe(
+            mediaElementsJS: "[{ paused: false, ended: false, muted: false, volume: 1.0, duration: 180, currentTime: 20, playbackRate: 1 }]",
+            playbackStateJS: "'paused'"
+        )
+        XCTAssertEqual(mediaSessionPaused, "IDLE")
+
+        // When both a muted Canvas video and an audible audio element exist, pick the audible one.
+        let mixed = try runProbe(
+            mediaElementsJS: """
+            [
+                { paused: false, ended: false, muted: true, volume: 1.0, duration: 8, currentTime: 2, playbackRate: 1 },
+                { paused: false, ended: false, muted: false, volume: 0.8, duration: 210, currentTime: 35, playbackRate: 1 }
+            ]
+            """,
+            playbackStateJS: "'playing'"
+        )
+        let parsedMixed = try XCTUnwrap(BrowserMediaParser.parsePayload(mixed))
+        XCTAssertEqual(parsedMixed.track?.title, "Canvas Song")
+        XCTAssertEqual(parsedMixed.track?.duration ?? -1, 210, accuracy: 0.001)
+        XCTAssertEqual(parsedMixed.position, 35, accuracy: 0.001)
+
+        // Sites that leave mediaSession.playbackState at default 'none' still work when media is audible.
+        let defaultMediaSession = try runProbe(
+            mediaElementsJS: "[{ paused: false, ended: false, muted: false, volume: 0.5, duration: 195, currentTime: 12, playbackRate: 1 }]",
+            playbackStateJS: "'none'"
+        )
+        let parsedDefault = try XCTUnwrap(BrowserMediaParser.parsePayload(defaultMediaSession))
+        XCTAssertEqual(parsedDefault.position, 12, accuracy: 0.001)
     }
 }

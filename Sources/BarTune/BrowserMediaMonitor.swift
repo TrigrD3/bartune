@@ -428,6 +428,8 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         BrowserTarget(bundleId: "com.kagi.kagimacOS", appName: "Orion", isSafari: true),
     ]
 
+    static let appleScriptTimeoutSeconds: Int = SpotifyMonitor.appleScriptTimeoutSeconds
+
     // Compact JS evaluated in matched music tabs using the standard Web Media Session API
     // plus active <video>/<audio> currentTime and duration, and YouTube chapter markers for long videos.
     // Re-validates location protocol/hostname/pathname inside the document to prevent TOCTOU navigation races.
@@ -442,7 +444,7 @@ final class BrowserMediaMonitor: @unchecked Sendable {
             ? "if((h==='youtube.com'||h==='www.youtube.com')&&document.querySelector('.html5-video-player.ad-showing'))return 'IDLE';"
             : ""
         return """
-        (function(){try{var p=location.protocol;if(p!=='https:'&&p!=='http:')return 'IDLE';var h=(location.hostname||'').toLowerCase();var sup=['music.youtube.com','open.spotify.com','soundcloud.com','music.apple.com','listen.tidal.com','www.deezer.com','bandcamp.com','music.amazon.com'];var ok=sup.some(function(d){return h===d||h.endsWith('.'+d);})\(youtubeOriginClause);if(!ok)return 'IDLE';\(youtubeAdCheck)var els=Array.from(document.querySelectorAll('video,audio')).filter(function(e){return !e.paused&&isFinite(e.duration)&&e.duration>0;});var m=els.find(function(e){return !e.muted&&e.volume>0;})||els[0];if(!m)return 'IDLE';window.__barTuneActiveMedia=m;var md=(navigator.mediaSession&&navigator.mediaSession.metadata)?navigator.mediaSession.metadata:null;var t=(md&&md.title)||document.title||'';var a=(md&&md.artist)||'';var al=(md&&md.album)||'';var art='';if(md&&md.artwork&&md.artwork.length){art=md.artwork[md.artwork.length-1].src||'';}var ch='';\(youtubeChaptersBlock)var id='browser:'+h+':'+t+'|'+a;var rid=new URLSearchParams(location.search).get('v')||'';var s=String.fromCharCode(31);return ['BROWSER','playing',id,t,a,al,String(m.duration),String(m.currentTime),art,ch,String(m.playbackRate),rid,location.href||''].join(s);}catch(e){return 'IDLE';}})()
+        (function(){try{var p=location.protocol;if(p!=='https:'&&p!=='http:')return 'IDLE';var h=(location.hostname||'').toLowerCase();var sup=['music.youtube.com','open.spotify.com','soundcloud.com','music.apple.com','listen.tidal.com','www.deezer.com','bandcamp.com','music.amazon.com'];var ok=sup.some(function(d){return h===d||h.endsWith('.'+d);})\(youtubeOriginClause);if(!ok)return 'IDLE';\(youtubeAdCheck)var ms=(typeof navigator!=='undefined'&&navigator.mediaSession)?navigator.mediaSession:null;if(ms&&ms.playbackState==='paused')return 'IDLE';var els=Array.from(document.querySelectorAll('video,audio')).filter(function(e){return !e.paused&&!e.ended&&!e.muted&&e.volume>0&&isFinite(e.duration)&&e.duration>0;});var m=els[0];if(!m)return 'IDLE';window.__barTuneActiveMedia=m;var md=(ms&&ms.metadata)?ms.metadata:null;var t=(md&&md.title)||document.title||'';var a=(md&&md.artist)||'';var al=(md&&md.album)||'';var art='';if(md&&md.artwork&&md.artwork.length){art=md.artwork[md.artwork.length-1].src||'';}var ch='';\(youtubeChaptersBlock)var id='browser:'+h+':'+t+'|'+a;var rid=new URLSearchParams(location.search).get('v')||'';var s=String.fromCharCode(31);return ['BROWSER','playing',id,t,a,al,String(m.duration),String(m.currentTime),art,ch,String(m.playbackRate),rid,location.href||''].join(s);}catch(e){return 'IDLE';}})()
         """
     }
 
@@ -588,40 +590,47 @@ final class BrowserMediaMonitor: @unchecked Sendable {
 
     static func listTabsScriptSource(for browser: BrowserTarget) -> String {
         """
-        tell application "\(browser.appName)"
-            set outLines to {}
-            try
-                set allURLs to URL of every tab of every window
-                repeat with wi from 1 to count of allURLs
-                    set winURLs to item wi of allURLs
-                    repeat with ti from 1 to count of winURLs
-                        set u to item ti of winURLs
-                        if u is not missing value and u is not "" then
-                            set end of outLines to (wi as string) & (character id 31) & (ti as string) & (character id 31) & u
-                        end if
-                    end repeat
-                end repeat
-            on error
-                set wCount to count of windows
-                repeat with wi from 1 to wCount
-                    try
-                        set tCount to count of tabs of window wi
-                        repeat with ti from 1 to tCount
-                            try
-                                set u to URL of tab ti of window wi
-                                if u is not missing value and u is not "" then
-                                    set end of outLines to (wi as string) & (character id 31) & (ti as string) & (character id 31) & u
-                                end if
-                            end try
+        with timeout of \(appleScriptTimeoutSeconds) seconds
+            tell application "\(browser.appName)"
+                set outLines to {}
+                try
+                    set allURLs to URL of every tab of every window
+                    repeat with wi from 1 to count of allURLs
+                        set winURLs to item wi of allURLs
+                        repeat with ti from 1 to count of winURLs
+                            set u to item ti of winURLs
+                            if u is not missing value and u is not "" then
+                                set end of outLines to (wi as string) & (character id 31) & (ti as string) & (character id 31) & u
+                            end if
                         end repeat
-                    end try
-                end repeat
-            end try
-            set AppleScript's text item delimiters to (character id 30)
-            set res to outLines as string
-            set AppleScript's text item delimiters to ""
-            return res
-        end tell
+                    end repeat
+                on error number errNum
+                    if errNum is -1712 then return ""
+                    set wCount to count of windows
+                    repeat with wi from 1 to wCount
+                        try
+                            set tCount to count of tabs of window wi
+                            repeat with ti from 1 to tCount
+                                try
+                                    set u to URL of tab ti of window wi
+                                    if u is not missing value and u is not "" then
+                                        set end of outLines to (wi as string) & (character id 31) & (ti as string) & (character id 31) & u
+                                    end if
+                                on error number tabErrNum
+                                    if tabErrNum is -1712 then return ""
+                                end try
+                            end repeat
+                        on error number winErrNum
+                            if winErrNum is -1712 then return ""
+                        end try
+                    end repeat
+                end try
+                set AppleScript's text item delimiters to (character id 30)
+                set res to outLines as string
+                set AppleScript's text item delimiters to ""
+                return res
+            end tell
+        end timeout
         """
     }
 
@@ -635,8 +644,10 @@ final class BrowserMediaMonitor: @unchecked Sendable {
             return """
             tell application "Safari"
                 try
-                    set res to do JavaScript "\(escapedJS)" in tab \(tab.tabIndex) of window \(tab.windowIndex)
-                    if res is not missing value then return res
+                    with timeout of \(appleScriptTimeoutSeconds) seconds
+                        set res to do JavaScript "\(escapedJS)" in tab \(tab.tabIndex) of window \(tab.windowIndex)
+                        if res is not missing value then return res
+                    end timeout
                 end try
             end tell
             return "IDLE"
@@ -645,8 +656,10 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         return """
         tell application "\(browser.appName)"
             try
-                set res to execute tab \(tab.tabIndex) of window \(tab.windowIndex) javascript "\(escapedJS)"
-                if res is not missing value then return res
+                with timeout of \(appleScriptTimeoutSeconds) seconds
+                    set res to execute tab \(tab.tabIndex) of window \(tab.windowIndex) javascript "\(escapedJS)"
+                    if res is not missing value then return res
+                end timeout
             end try
         end tell
         return "IDLE"
@@ -722,7 +735,9 @@ final class BrowserMediaMonitor: @unchecked Sendable {
             return """
             tell application "Safari"
                 try
-                    do JavaScript "\(escapedJS)" in tab \(tab.tabIndex) of window \(tab.windowIndex)
+                    with timeout of \(appleScriptTimeoutSeconds) seconds
+                        do JavaScript "\(escapedJS)" in tab \(tab.tabIndex) of window \(tab.windowIndex)
+                    end timeout
                 end try
             end tell
             """
@@ -730,7 +745,9 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         return """
         tell application "\(browser.appName)"
             try
-                execute tab \(tab.tabIndex) of window \(tab.windowIndex) javascript "\(escapedJS)"
+                with timeout of \(appleScriptTimeoutSeconds) seconds
+                    execute tab \(tab.tabIndex) of window \(tab.windowIndex) javascript "\(escapedJS)"
+                end timeout
             end try
         end tell
         """
@@ -878,7 +895,9 @@ final class BrowserMediaMonitor: @unchecked Sendable {
             return """
             tell application "Safari"
                 try
-                    do JavaScript "\(escapedJS)" in tab \(tab.tabIndex) of window \(tab.windowIndex)
+                    with timeout of \(appleScriptTimeoutSeconds) seconds
+                        do JavaScript "\(escapedJS)" in tab \(tab.tabIndex) of window \(tab.windowIndex)
+                    end timeout
                 end try
             end tell
             """
@@ -886,7 +905,9 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         return """
         tell application "\(browser.appName)"
             try
-                execute tab \(tab.tabIndex) of window \(tab.windowIndex) javascript "\(escapedJS)"
+                with timeout of \(appleScriptTimeoutSeconds) seconds
+                    execute tab \(tab.tabIndex) of window \(tab.windowIndex) javascript "\(escapedJS)"
+                end timeout
             end try
         end tell
         """
