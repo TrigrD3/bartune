@@ -458,12 +458,15 @@ final class SpotifyMonitor {
             return
         }
         pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: desiredInterval, repeats: true) { [weak self] _ in
+        pollTimer = MainModeScheduling.scheduledTimer(
+            timeInterval: desiredInterval,
+            repeats: true,
+            tolerance: desiredInterval * 0.15
+        ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.poll()
             }
         }
-        pollTimer?.tolerance = desiredInterval * 0.15
     }
 
     private func updateInterpolationTimer(isPlaying: Bool) {
@@ -482,12 +485,15 @@ final class SpotifyMonitor {
             }
             let minStep: TimeInterval = lowCPUMode ? 0.10 : 0.03
             let delay = max(minStep, nextDelta)
-            interpolationTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            interpolationTimer = MainModeScheduling.scheduledTimer(
+                timeInterval: delay,
+                repeats: false,
+                tolerance: min(0.05, delay * 0.1)
+            ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.emitInterpolated()
                 }
             }
-            interpolationTimer?.tolerance = min(0.05, delay * 0.1)
             return
         }
 
@@ -499,12 +505,15 @@ final class SpotifyMonitor {
         }
 
         interpolationTimer?.invalidate()
-        interpolationTimer = Timer.scheduledTimer(withTimeInterval: desiredInterval, repeats: true) { [weak self] _ in
+        interpolationTimer = MainModeScheduling.scheduledTimer(
+            timeInterval: desiredInterval,
+            repeats: true,
+            tolerance: desiredInterval * 0.2
+        ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.emitInterpolated()
             }
         }
-        interpolationTimer?.tolerance = desiredInterval * 0.2
     }
 
     func poll() {

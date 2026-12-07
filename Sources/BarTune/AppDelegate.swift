@@ -150,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         let workspaceCenter = NSWorkspace.shared.notificationCenter
         workspaceCenter.publisher(for: NSWorkspace.willSleepNotification)
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _ in
                 self?.audioSyncManager.stopLiveSession()
             }
@@ -158,7 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         state.$isEnabled
             .dropFirst()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _ in
                 self?.spotifyMonitor.refreshInterpolationTimer()
             }
@@ -166,34 +166,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         state.$offsetSeconds
             .dropFirst()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _ in
                 self?.spotifyMonitor.refreshInterpolationTimer()
             }
             .store(in: &cancellables)
 
         state.rawLinesDidChange
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] in
                 self?.spotifyMonitor.refreshInterpolationTimer()
             }
             .store(in: &cancellables)
         workspaceCenter.publisher(for: NSWorkspace.didWakeNotification)
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _ in
                 self?.spotifyMonitor.poll()
             }
             .store(in: &cancellables)
 
         state.$lowCPUMode
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] lowCPU in
                 self?.spotifyMonitor.setLowCPUMode(lowCPU)
             }
             .store(in: &cancellables)
 
         state.$browserMusicEnabled
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] enabled in
                 guard let self else { return }
                 self.spotifyMonitor.setBrowserMusicEnabled(enabled)
@@ -204,42 +204,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             .store(in: &cancellables)
 
         state.$browserYouTubeVideosEnabled
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] enabled in
                 self?.spotifyMonitor.setBrowserYouTubeVideosEnabled(enabled)
             }
             .store(in: &cancellables)
 
         state.$isEnabled
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] enabled in
                 self?.toggleMenuItem?.state = enabled ? .on : .off
             }
             .store(in: &cancellables)
 
         state.$trackSummary
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] summary in
                 self?.trackMenuItem?.title = summary
             }
             .store(in: &cancellables)
 
         state.$isPlaying
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] isPlaying in
                 self?.playPauseMenuItem?.title = isPlaying ? "Pause" : "Play"
             }
             .store(in: &cancellables)
 
         state.$hoverMode
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] mode in
                 self?.syncHoverModeMenu(mode)
             }
             .store(in: &cancellables)
 
         state.$offsetSeconds
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] offset in
                 let sign = offset > 0 ? "+" : ""
                 self?.offsetMenuItem?.title = String(format: "Sync Offset: %@%.1fs", sign, offset)
@@ -248,7 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         state.$translateLyrics
             .dropFirst()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] enabled in
                 if enabled {
                     self?.translateCurrentTrack()
@@ -260,7 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         state.$translationLanguage
             .dropFirst()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _ in
                 guard let self, self.state.translateLyrics else { return }
                 self.translateCurrentTrack()
@@ -273,7 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         state.$audioSyncEngine
             .dropFirst()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _ in
                 self?.restartAudioSyncForCurrentTrack()
             }
@@ -282,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         state.$vocalIsolationMode
             .removeDuplicates()
             .dropFirst()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _ in
                 guard let self, self.state.audioSyncEngine == .lyricsAlignment else { return }
                 self.restartAudioSyncForCurrentTrack()

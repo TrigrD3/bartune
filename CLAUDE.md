@@ -13,6 +13,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   KaraokeSweepSchedule.swift # Pure keyframe schedule (progress, scroll, caret waiting, word pop) and ScheduleKey for the karaoke sweep
   KaraokeSweepView.swift   # Core Animation CALayer renderer driving the karaoke sweep, scroll, caret, and word pop at display rate
   LyricsState.swift        # Observable state & persisted user preferences
+  MainModeScheduling.swift # Menu-safe timers & Combine delivery (fire in every run loop mode, not just .default)
   SpotifyMonitor.swift     # Event-driven AppleScript playback monitor (Spotify, Apple Music, browser fallback)
   BrowserMediaMonitor.swift # Browser tab music monitor (YouTube Music, YouTube, Spotify Web, SoundCloud, Apple Music Web)
   LyricsFetcher.swift      # NetEase YRC & LRCLIB lyrics fetching and caching

@@ -188,7 +188,7 @@ final class LyricTimingEditorModel: ObservableObject {
             return
         }
         stopLoopTimer()
-        loopTimer = Timer.scheduledTimer(withTimeInterval: desiredInterval, repeats: true) { [weak self] _ in
+        loopTimer = MainModeScheduling.scheduledTimer(timeInterval: desiredInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.checkLoop(at: self.currentEditorPlaybackPosition())
@@ -340,13 +340,13 @@ final class LyricTimingEditorModel: ObservableObject {
 
         state.$playbackRate.combineLatest(state.$lowCPUMode)
             .dropFirst()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _ in self?.syncLoopTimer() }
             .store(in: &cancellables)
 
         state.$currentTrack
             .removeDuplicates()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] newTrack in
                 guard let self else { return }
                 guard let newTrack else {
@@ -380,7 +380,7 @@ final class LyricTimingEditorModel: ObservableObject {
             .store(in: &cancellables)
 
         state.rawLinesDidChange
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] in
                 self?.applyAutomaticRefreshIfEligible()
             }
@@ -389,7 +389,7 @@ final class LyricTimingEditorModel: ObservableObject {
         state.$audioSyncEngine
             .dropFirst()
             .removeDuplicates()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _ in
                 self?.applyAutomaticRefreshIfEligible()
             }
@@ -397,7 +397,7 @@ final class LyricTimingEditorModel: ObservableObject {
 
         state.$isPlaying
             .removeDuplicates()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] playing in
                 guard let self else { return }
                 guard self.pendingNewTrack == nil else { return }
@@ -419,7 +419,7 @@ final class LyricTimingEditorModel: ObservableObject {
             .store(in: &cancellables)
 
         state.pausedPositionDidChange
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] pos in
                 guard let self,
                       !self.state.isPlaying,
@@ -437,7 +437,7 @@ final class LyricTimingEditorModel: ObservableObject {
 
         state.$romanizeJapanese
             .removeDuplicates()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] romanize in
                 guard let self else { return }
                 self.romanizeJapanese = romanize
@@ -447,7 +447,7 @@ final class LyricTimingEditorModel: ObservableObject {
 
         state.$romanizeKorean
             .removeDuplicates()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] romanize in
                 guard let self else { return }
                 self.romanizeKorean = romanize
@@ -457,7 +457,7 @@ final class LyricTimingEditorModel: ObservableObject {
 
         state.$romanizeChinese
             .removeDuplicates()
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] romanize in
                 guard let self else { return }
                 self.romanizeChinese = romanize
@@ -466,7 +466,7 @@ final class LyricTimingEditorModel: ObservableObject {
             .store(in: &cancellables)
 
         vocalEnvelopeDidChange
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] trackId in
                 guard let self, trackId == self.activeTrack?.id else { return }
                 self.vocalEnvelopeVersion &+= 1
