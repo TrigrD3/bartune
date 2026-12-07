@@ -1,10 +1,119 @@
+import AppKit
 @testable import BarTune
 import XCTest
 
+private final class TestOverlayPanel: NSPanel {
+    enum BoolOverride {
+        case passthrough
+        case value(Bool)
+    }
+
+    var visibilityOverride: BoolOverride = .passthrough
+    var activeSpaceOverride: BoolOverride = .passthrough
+    private(set) var orderFrontRegardlessCount = 0
+    private(set) var orderOutCount = 0
+    private(set) var collectionBehaviorAssignments: [NSWindow.CollectionBehavior] = []
+
+    override var isVisible: Bool {
+        switch visibilityOverride {
+        case .passthrough:
+            return super.isVisible
+        case let .value(flag):
+            return flag
+        }
+    }
+
+    override var isOnActiveSpace: Bool {
+        switch activeSpaceOverride {
+        case .passthrough:
+            return super.isOnActiveSpace
+        case let .value(flag):
+            return flag
+        }
+    }
+
+    override var collectionBehavior: NSWindow.CollectionBehavior {
+        get { super.collectionBehavior }
+        set {
+            collectionBehaviorAssignments.append(newValue)
+            super.collectionBehavior = newValue
+        }
+    }
+
+    override func orderFrontRegardless() {
+        orderFrontRegardlessCount += 1
+        if case .value = visibilityOverride {
+            visibilityOverride = .value(true)
+        }
+        if case .value = activeSpaceOverride {
+            activeSpaceOverride = .value(true)
+        }
+        super.orderFrontRegardless()
+    }
+
+    override func orderOut(_ sender: Any?) {
+        orderOutCount += 1
+        if case .value = visibilityOverride {
+            visibilityOverride = .value(false)
+        }
+        super.orderOut(sender)
+    }
+
+    func resetCounters() {
+        orderFrontRegardlessCount = 0
+        orderOutCount = 0
+        collectionBehaviorAssignments.removeAll()
+    }
+}
+
 @MainActor
 final class OverlayVisibilityTests: XCTestCase {
+    private static let nonNotchedPrimary = OverlayWindowController.OverlayScreenMetrics(
+        frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+        visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 875),
+        auxiliaryTopLeftArea: nil
+    )
+
+    private static let nonNotchedFullscreen = OverlayWindowController.OverlayScreenMetrics(
+        frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+        visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+        auxiliaryTopLeftArea: nil
+    )
+
+    private static let nonNotchedSecondary = OverlayWindowController.OverlayScreenMetrics(
+        frame: NSRect(x: 1440, y: 0, width: 1920, height: 1080),
+        visibleFrame: NSRect(x: 1440, y: 0, width: 1920, height: 1055),
+        auxiliaryTopLeftArea: nil
+    )
+
     private func settle(_ seconds: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    private func waitUntil(timeout: TimeInterval = 1.0, condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+
+    private func makePlayingState(hoverMode: HoverMode = .hideAll, hideInFullscreen: Bool = true) -> LyricsState {
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
+        state.isEnabled = true
+        state.isPlaying = true
+        state.hoverMode = hoverMode
+        state.hideInFullscreen = hideInFullscreen
+        state.currentText = "singing along"
+        return state
+    }
+
+    private func makeTestPanel(_ frame: NSRect) -> TestOverlayPanel {
+        TestOverlayPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
     }
 
     func testLyricsReturnWhenTheyComeBackWhileFadingOut() throws {
@@ -26,5 +135,270 @@ final class OverlayVisibilityTests: XCTestCase {
 
         XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01, "lyrics stayed transparent after the fade-out")
         XCTAssertTrue(panel.isVisible)
+    }
+
+    func testPanelUsesAboveStatusLevelAndAllApplicationsCollectionBehavior() throws {
+        let state = makePlayingState(hideInFullscreen: false)
+        let controller = OverlayWindowController(
+            state: state,
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: NotificationCenter()
+        )
+        let panel = try XCTUnwrap(controller.panel)
+
+        let statusLevel = Int(CGWindowLevelForKey(.statusWindow))
+        let popUpMenuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        XCTAssertEqual(panel.level.rawValue, statusLevel + 1)
+        XCTAssertGreaterThan(panel.level.rawValue, statusLevel)
+        XCTAssertLessThan(panel.level.rawValue, popUpMenuLevel)
+
+        XCTAssertTrue(panel.collectionBehavior.contains(.canJoinAllSpaces))
+        XCTAssertTrue(panel.collectionBehavior.contains(.canJoinAllApplications))
+        XCTAssertTrue(panel.collectionBehavior.contains(.stationary))
+        XCTAssertTrue(panel.collectionBehavior.contains(.ignoresCycle))
+        XCTAssertTrue(panel.collectionBehavior.contains(.fullScreenAuxiliary))
+    }
+
+    func testRefreshVisibilityReordersAndReassertsBehaviorWhenVisiblePanelLeavesActiveSpace() throws {
+        let state = makePlayingState(hideInFullscreen: false)
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: NotificationCenter()
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        waitUntil { panel.alphaValue > 0.99 }
+        XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
+
+        // Simulate macOS stranding a still-visible panel on a previous Space after an earlier orderOut(nil).
+        panel.visibilityOverride = .value(true)
+        panel.activeSpaceOverride = .value(false)
+        panel.collectionBehavior = []
+        panel.resetCounters()
+
+        controller.refreshVisibility()
+
+        XCTAssertEqual(panel.orderFrontRegardlessCount, 1)
+        XCTAssertEqual(panel.collectionBehaviorAssignments.last, OverlayWindowController.overlayCollectionBehavior)
+        XCTAssertTrue(panel.isOnActiveSpace)
+    }
+
+    func testActiveSpaceDidChangeReordersVisiblePanelAndReassertsBehavior() throws {
+        let state = makePlayingState(hideInFullscreen: false)
+        let workspaceCenter = NotificationCenter()
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: workspaceCenter,
+            spaceChangeRecheckDelay: 0.03
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        waitUntil { panel.alphaValue > 0.99 }
+        panel.visibilityOverride = .value(true)
+        panel.activeSpaceOverride = .value(true)
+        panel.resetCounters()
+
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+
+        XCTAssertEqual(panel.orderFrontRegardlessCount, 1)
+        XCTAssertEqual(panel.collectionBehaviorAssignments.last, OverlayWindowController.overlayCollectionBehavior)
+        _ = controller
+    }
+
+    func testActiveSpaceDidChangeClearsMenuLikelyOpenLatchAndRestoresOverlay() throws {
+        let state = makePlayingState(hoverMode: .hideAll, hideInFullscreen: false)
+        let workspaceCenter = NotificationCenter()
+        var mouseLocation = NSPoint(x: 700, y: 400)
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { mouseLocation },
+            workspaceNotificationCenter: workspaceCenter,
+            spaceChangeRecheckDelay: 0.03
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+
+        // Simulate clicking a Desktop thumbnail in Mission Control's top bar, which hits hoverTriggerRect.
+        mouseLocation = NSPoint(x: controller.hoverTriggerRect.midX, y: controller.hoverTriggerRect.midY)
+        controller.handleGlobalMouseDown()
+        XCTAssertTrue(state.visibilityState.isOverlayHidden)
+
+        // Cursor leaves top bar as the Space transition finishes.
+        mouseLocation = NSPoint(x: 700, y: 400)
+        panel.resetCounters()
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+        XCTAssertGreaterThanOrEqual(panel.orderFrontRegardlessCount, 1)
+        XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
+
+        // In spotlight mode, switching Spaces clears the menu latch even if the cursor remains in the top bar.
+        state.hoverMode = .spotlight
+        mouseLocation = NSPoint(x: controller.hoverTriggerRect.midX, y: controller.hoverTriggerRect.midY)
+        controller.handleGlobalMouseDown()
+        XCTAssertTrue(state.visibilityState.isOverlayHidden)
+
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+    }
+
+    func testActiveSpaceDidChangeRechecksFullscreenAfterVisibleFrameSettles() throws {
+        let state = makePlayingState(hideInFullscreen: true)
+        let workspaceCenter = NotificationCenter()
+        var currentMetrics = Self.nonNotchedFullscreen
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in currentMetrics },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: workspaceCenter,
+            spaceChangeRecheckDelay: 0.03
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        waitUntil { state.visibilityState.isOverlayHidden }
+        XCTAssertTrue(state.visibilityState.isOverlayHidden)
+
+        // Space change fires before macOS restores visibleFrame (menu bar height still 0 at notification time).
+        panel.resetCounters()
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        XCTAssertTrue(state.visibilityState.isOverlayHidden)
+
+        // visibleFrame settles shortly afterward.
+        currentMetrics = Self.nonNotchedPrimary
+        waitUntil { !state.visibilityState.isOverlayHidden && panel.orderFrontRegardlessCount >= 1 && panel.alphaValue > 0.99 }
+
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+        XCTAssertGreaterThanOrEqual(panel.orderFrontRegardlessCount, 1)
+        XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
+        _ = controller
+    }
+
+    func testActiveSpaceDidChangeAndAppActivationRepositionPanelOnScreenSwitch() throws {
+        let state = makePlayingState(hideInFullscreen: false)
+        let workspaceCenter = NotificationCenter()
+        var currentMetrics = Self.nonNotchedPrimary
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in currentMetrics },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: workspaceCenter,
+            spaceChangeRecheckDelay: 0.05
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        waitUntil { panel.alphaValue > 0.99 }
+        XCTAssertEqual(panel.frame.minX, 38, accuracy: 0.5)
+
+        currentMetrics = Self.nonNotchedSecondary
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        XCTAssertEqual(panel.frame.minX, 1440 + 38, accuracy: 0.5)
+
+        currentMetrics = Self.nonNotchedPrimary
+        workspaceCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        XCTAssertEqual(panel.frame.minX, 38, accuracy: 0.5)
+        _ = controller
+    }
+
+    func testActiveSpaceDidChangeDoesNotOrderFrontWhenOverlayIsDisabled() throws {
+        let state = makePlayingState(hideInFullscreen: false)
+        state.isPlaying = false
+        let workspaceCenter = NotificationCenter()
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: workspaceCenter,
+            spaceChangeRecheckDelay: 0.02
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        waitUntil { state.visibilityState.isOverlayHidden }
+        panel.resetCounters()
+
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        settle(0.15)
+
+        XCTAssertEqual(panel.orderFrontRegardlessCount, 0)
+        XCTAssertTrue(state.visibilityState.isOverlayHidden)
+        _ = controller
+    }
+
+    func testDeinitAndSupersededSpaceChangesCancelPendingRechecks() throws {
+        let state = makePlayingState(hideInFullscreen: false)
+        let workspaceCenter = NotificationCenter()
+        var createdPanel: TestOverlayPanel?
+        var controller: OverlayWindowController? = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: workspaceCenter,
+            spaceChangeRecheckDelay: 0.05
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        waitUntil { panel.alphaValue > 0.99 }
+        panel.resetCounters()
+
+        // Two rapid Space switches cancel the first pending recheck so only one delayed recheck fires.
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        XCTAssertEqual(panel.orderFrontRegardlessCount, 2)
+        waitUntil { panel.orderFrontRegardlessCount >= 3 }
+        settle(0.12)
+        XCTAssertEqual(panel.orderFrontRegardlessCount, 3)
+
+        // Release controller before a new delayed recheck fires.
+        panel.resetCounters()
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        XCTAssertEqual(panel.orderFrontRegardlessCount, 1)
+
+        controller = nil
+        _ = controller
+        settle(0.15)
+
+        XCTAssertEqual(panel.orderFrontRegardlessCount, 1)
     }
 }
