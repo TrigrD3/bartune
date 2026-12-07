@@ -95,7 +95,7 @@ final class OverlayWindowController {
             .removeDuplicates()
 
         Publishers.CombineLatest4(state.$isEnabled, state.$isPlaying, hasText, state.$hoverMode)
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _, _, _, _ in
                 self?.updateHoverMonitoringState()
                 self?.refreshVisibility()
@@ -103,7 +103,7 @@ final class OverlayWindowController {
             .store(in: &cancellables)
 
         state.$overlayDisplayPreference
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _ in
                 self?.repositionPanel()
                 self?.refreshVisibility()
@@ -111,7 +111,7 @@ final class OverlayWindowController {
             .store(in: &cancellables)
 
         state.$hideInFullscreen
-            .receive(on: RunLoop.main)
+            .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] _ in
                 self?.recomputeHiddenByFullscreen()
                 self?.refreshVisibility()
@@ -335,12 +335,15 @@ final class OverlayWindowController {
     private func ensureHoverCheckTimer(_ active: Bool) {
         if active {
             guard hoverCheckTimer == nil else { return }
-            hoverCheckTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+            hoverCheckTimer = MainModeScheduling.scheduledTimer(
+                timeInterval: 0.08,
+                repeats: true,
+                tolerance: 0.02
+            ) { [weak self] _ in
                 Self.runOnMainActor {
                     self?.evaluateMouseLocation()
                 }
             }
-            hoverCheckTimer?.tolerance = 0.02
         } else {
             hoverCheckTimer?.invalidate()
             hoverCheckTimer = nil
