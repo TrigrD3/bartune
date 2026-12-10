@@ -768,6 +768,13 @@ struct SettingsView: View {
                     .disabled(abs(state.offsetSeconds) < 0.01)
                     .accessibilityLabel("Reset Timing Offset for this track")
                 }
+                .disabled(state.showsCustomLyrics)
+
+                if state.showsCustomLyrics {
+                    Text("Custom lyrics use their own timing, so the offset is off.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
                 HStack {
                     Toggle("Compensate Output Latency", isOn: $state.compensateOutputLatency)
@@ -783,7 +790,7 @@ struct SettingsView: View {
             } header: {
                 Text("Timing")
             } footer: {
-                Text("Offsets save per track; latency compensation shifts display only.")
+                Text("Offsets save per track; latency compensation shifts the display and timing editor taps.")
             }
 
             Section {

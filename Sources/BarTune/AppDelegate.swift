@@ -239,11 +239,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             .store(in: &cancellables)
 
-        state.$offsetSeconds
+        state.$offsetSeconds.combineLatest(state.$showsCustomLyrics)
             .receive(on: MainModeScheduling.scheduler)
-            .sink { [weak self] offset in
-                let sign = offset > 0 ? "+" : ""
-                self?.offsetMenuItem?.title = String(format: "Sync Offset: %@%.1fs", sign, offset)
+            .sink { [weak self] offset, showsCustomLyrics in
+                self?.offsetMenuItem?.title = Self.offsetMenuTitle(offset: offset, showsCustomLyrics: showsCustomLyrics)
             }
             .store(in: &cancellables)
 
@@ -588,7 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func apply(_ action: ResolvedLyricAction, for track: TrackInfo) {
         switch action {
         case let .useDefault(lines), let .useCustom(lines):
-            state.setTrack(track, lyrics: lines)
+            state.setTrack(track, lyrics: lines, isCustom: action == .useCustom(lines))
             // The previous track's tail finalizer may still be saving, so end only the live session.
             audioSyncManager.stopLiveSession()
             state.audioSyncStatus = action.skippedSyncStatus(audioSyncEngine: state.audioSyncEngine) ?? .idle
@@ -826,9 +825,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         SettingsView.resyncAudioIfTrackMatches(pendingTrackId: pendingTrack.id, in: state)
     }
 
+    /// The menu bar offset header; Custom lyrics ignore the offset, so it reads Off rather than a stale value.
+    static func offsetMenuTitle(offset: Double, showsCustomLyrics: Bool) -> String {
+        if showsCustomLyrics { return "Sync Offset: Off for Custom Lyrics" }
+        let sign = offset > 0 ? "+" : ""
+        return String(format: "Sync Offset: %@%.1fs", sign, offset)
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(resyncAudio) {
             return state.canResyncCurrentTrack
+        }
+        if menuItem.action == #selector(nudgeEarlier) || menuItem.action == #selector(nudgeLater)
+            || menuItem.action == #selector(resetOffset) {
+            return !state.showsCustomLyrics
         }
         return true
     }
