@@ -7,7 +7,7 @@ VERSION                    # App version (single source of truth, read by build.
 Package.swift              # SwiftPM manifest (macOS 13+, BarTune executable + BarTuneTests)
 Sources/BarTune/           # Native Swift macOS menu-bar app
   main.swift               # App entry point
-  AppDelegate.swift        # Menu bar status item, Settings shortcut (⌘,), app lifecycle
+  AppDelegate.swift        # Menu bar status item, Settings shortcut (⌘,), hidden Edit menu that routes ⌘Z/⌘X/⌘C/⌘V/⌘A to text fields, app lifecycle
   OverlayWindowController.swift # Left-of-notch overlay window (auxiliaryTopLeftArea) & hover/spotlight mask
   LyricsOverlayView.swift  # Menu bar overlay container, line transitions, spotlight mask, equalizer, and track marquee
   KaraokeSweepSchedule.swift # Pure keyframe schedule (progress, scroll, caret waiting, word pop) and ScheduleKey for the karaoke sweep
