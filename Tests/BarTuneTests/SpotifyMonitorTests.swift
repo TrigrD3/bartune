@@ -27,6 +27,39 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertEqual(try run(SpotifyMonitor.nativePlayerScriptSource(playerBlocks: [])), "IDLE")
     }
 
+    func testPlayerScriptThatFailsToCompileDoesNotHideOtherPlayers() {
+        let poll = SpotifyMonitor.nativePlayerPoller(playerBlocks: [
+            // Player terms without the app's dictionary fail to compile, as Spotify's do when it isn't installed.
+            (bundleId: "com.spotify.client", block: "set pState to player state"),
+            (bundleId: "com.apple.Music", block: #"return "MUSIC" & sep & "playing""#),
+        ])
+        XCTAssertEqual(poll(["com.spotify.client", "com.apple.Music"]), "MUSIC\u{1F}playing")
+    }
+
+    func testPollerRunsOnlyRunningPlayersInPriorityOrder() {
+        let poll = SpotifyMonitor.nativePlayerPoller(playerBlocks: [
+            (bundleId: "com.spotify.client", block: #"return "SPOTIFY""#),
+            (bundleId: "com.apple.Music", block: #"return "MUSIC""#),
+        ])
+        XCTAssertEqual(poll(["com.spotify.client", "com.apple.Music"]), "SPOTIFY")
+        XCTAssertEqual(poll(["com.apple.Music"]), "MUSIC")
+        XCTAssertEqual(poll([]), "IDLE")
+    }
+
+    func testPollerFallsThroughARunningPlayerThatIsIdleOrDenied() {
+        let music = (bundleId: "com.apple.Music", block: #"return "MUSIC" & sep & "playing""#)
+        let running: Set<String> = ["com.spotify.client", "com.apple.Music"]
+        // A running Spotify that isn't playing ends its script with IDLE.
+        let idle = SpotifyMonitor.nativePlayerPoller(playerBlocks: [(bundleId: "com.spotify.client", block: "set unused to 0"), music])
+        XCTAssertEqual(idle(running), "MUSIC\u{1F}playing")
+        // So does one that denies Automation access.
+        let denied = SpotifyMonitor.nativePlayerPoller(playerBlocks: [
+            (bundleId: "com.spotify.client", block: #"error "Not authorized to send Apple events to Spotify." number -1743"#),
+            music,
+        ])
+        XCTAssertEqual(denied(running), "MUSIC\u{1F}playing")
+    }
+
     func testBrowserSnapshotNeverTargetsNativeTransport() {
         let runningSets: [Set<String>] = [
             ["com.apple.Music"],
