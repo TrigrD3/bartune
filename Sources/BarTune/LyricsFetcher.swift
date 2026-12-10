@@ -146,6 +146,7 @@ actor LyricsFetcher {
         }
 
         var transientFailure = false
+        var netEaseTransientFailure = false
         // An annotated fan upload is kept only in case no plain version turns up.
         var annotatedFallback: [LyricLine]?
         func accept(_ lines: [LyricLine]?) -> [LyricLine]? {
@@ -186,6 +187,7 @@ actor LyricsFetcher {
 
             let found: [LyricLine]? = try await withTaskCancellationHandler {
                 let netEase = try await netEaseTask.value
+                netEaseTransientFailure = netEase.transientFailure
                 transientFailure = transientFailure || netEase.transientFailure
                 if let yrc = accept(netEase.yrc) {
                     exactTask.cancel()
@@ -221,14 +223,16 @@ actor LyricsFetcher {
                 let isUnresolvedUpgradeFailure = needsYRCUpgrade
                     && transientFailure
                     && (found?.allSatisfy(\.words.isEmpty) ?? true)
+                // A NetEase outage may have hidden word timing, so a later play asks NetEase again.
+                let awaitsNetEaseRetry = netEaseTransientFailure && lines.allSatisfy(\.words.isEmpty)
                 if !isUnresolvedUpgradeFailure, found != nil || !transientFailure {
-                    cache[track.id] = lines
+                    if !awaitsNetEaseRetry { cache[track.id] = lines }
                     diskCache.save(
                         trackId: track.id,
                         lines: lines,
                         title: track.title,
                         artist: track.artist,
-                        cacheVersion: CachedLyricsEntry.currentCacheVersion,
+                        cacheVersion: awaitsNetEaseRetry ? nil : CachedLyricsEntry.currentCacheVersion,
                         maxEntriesOverride: LyricsDiskCache.configuredMaxEntries()
                     )
                 }
