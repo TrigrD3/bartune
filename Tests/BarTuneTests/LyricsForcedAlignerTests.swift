@@ -2768,22 +2768,82 @@ final class LyricsForcedAlignerTests: XCTestCase {
         ))
         let a = try XCTUnwrap(ForcedAlignmentText.vocabulary["a"])
         let k = try XCTUnwrap(ForcedAlignmentText.vocabulary["k"])
-        XCTAssertEqual(mapping.map.count, ForcedAlignmentText.vocabularySize)
-        XCTAssertEqual(mapping.map[CTCForcedAlignment.blank], 0)
-        XCTAssertEqual(mapping.map[a], 2)
-        XCTAssertEqual(mapping.map[k], 3)
-        XCTAssertEqual(mapping.separator, 1)
-        XCTAssertNil(try mapping.map[XCTUnwrap(ForcedAlignmentText.vocabulary["t"])], "a letter the model lacks stays unmapped")
+        XCTAssertEqual(mapping.count, ForcedAlignmentText.vocabularySize)
+        XCTAssertEqual(mapping[CTCForcedAlignment.blank], [0, 1])
+        XCTAssertEqual(mapping[a], [2])
+        XCTAssertEqual(mapping[k], [3])
+        XCTAssertTrue(try mapping[XCTUnwrap(ForcedAlignmentText.vocabulary["t"])].isEmpty, "a letter the model lacks stays unmapped")
         XCTAssertNil(CoreMLAcousticModel.tokenMapping(vocabularyJSON: nil, separator: "|"))
 
         // One frame: blank and separator each at log(0.25), "a" at log(0.5).
         let values: [Float] = [log(0.25), log(0.25), log(0.5), -9, -9]
         let mapped = CoreMLAcousticModel.mappedToAlignerTokens(
-            values, frameCount: 1, sourceWidth: 5, tokenMap: mapping.map, separator: mapping.separator
+            values, frameCount: 1, sourceWidth: 5, tokenMap: mapping
         )
         XCTAssertEqual(mapped[CTCForcedAlignment.blank], log(0.5), accuracy: 1e-5, "separator probability joins blank")
         XCTAssertEqual(mapped[a], log(0.5), accuracy: 1e-5)
         XCTAssertEqual(try mapped[XCTUnwrap(ForcedAlignmentText.vocabulary["t"])], -50)
+    }
+
+    func testAccentedTokensFoldIntoBaseAlignerLetterViaLogSumExp() throws {
+        let mapping = try XCTUnwrap(CoreMLAcousticModel.tokenMapping(
+            vocabularyJSON: #"{"<blank>": 0, "e": 1, "é": 2, "è": 3, "ø": 4}"#, separator: nil
+        ))
+        let e = try XCTUnwrap(ForcedAlignmentText.vocabulary["e"])
+        let o = try XCTUnwrap(ForcedAlignmentText.vocabulary["o"])
+
+        let logE = log(Float(0.05))
+        let logEAcute = log(Float(0.75))
+        let logEGrave = log(Float(0.10))
+        let logOSlash = log(Float(0.08))
+        let values: [Float] = [log(Float(0.02)), logE, logEAcute, logEGrave, logOSlash]
+        let mapped = CoreMLAcousticModel.mappedToAlignerTokens(
+            values, frameCount: 1, sourceWidth: 5, tokenMap: mapping
+        )
+
+        let expectedE = log(exp(logE) + exp(logEAcute) + exp(logEGrave))
+        XCTAssertEqual(mapped[e], expectedE, accuracy: 1e-4)
+        XCTAssertEqual(mapped[o], logOSlash, accuracy: 1e-4)
+    }
+
+    func testPlainLetterVocabularyMatchesDirectMappingAcrossFrames() throws {
+        let mapping = try XCTUnwrap(CoreMLAcousticModel.tokenMapping(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "a": 2, "e": 3, "t": 4}"#, separator: "|"
+        ))
+        let a = try XCTUnwrap(ForcedAlignmentText.vocabulary["a"])
+        let e = try XCTUnwrap(ForcedAlignmentText.vocabulary["e"])
+        let t = try XCTUnwrap(ForcedAlignmentText.vocabulary["t"])
+        let k = try XCTUnwrap(ForcedAlignmentText.vocabulary["k"])
+
+        let values: [Float] = [
+            -2.0, -3.0, -0.5, -4.0, -5.0,
+            -1.0, -1.0, -6.0, -0.2, -3.5,
+        ]
+        let mapped = CoreMLAcousticModel.mappedToAlignerTokens(
+            values, frameCount: 2, sourceWidth: 5, tokenMap: mapping
+        )
+        let width = ForcedAlignmentText.vocabularySize
+        XCTAssertEqual(mapped[0 * width + a], -0.5)
+        XCTAssertEqual(mapped[0 * width + e], -4.0)
+        XCTAssertEqual(mapped[0 * width + t], -5.0)
+        XCTAssertEqual(mapped[0 * width + k], -50)
+        XCTAssertEqual(mapped[1 * width + CTCForcedAlignment.blank], log(exp(-1.0) + exp(-1.0)), accuracy: 1e-5)
+        XCTAssertEqual(mapped[1 * width + e], -0.2)
+    }
+
+    func testSharpSAndMultiLetterTokensAreIgnored() throws {
+        let mapping = try XCTUnwrap(CoreMLAcousticModel.tokenMapping(
+            vocabularyJSON: #"{"<blank>": 0, "s": 1, "e": 2, "ß": 3, "es": 4, "[e]": 5}"#, separator: nil
+        ))
+        let s = try XCTUnwrap(ForcedAlignmentText.vocabulary["s"])
+        let e = try XCTUnwrap(ForcedAlignmentText.vocabulary["e"])
+
+        let values: [Float] = [-10, log(Float(0.1)), log(Float(0.2)), log(Float(0.4)), log(Float(0.2)), log(Float(0.1))]
+        let mapped = CoreMLAcousticModel.mappedToAlignerTokens(
+            values, frameCount: 1, sourceWidth: 6, tokenMap: mapping
+        )
+        XCTAssertEqual(mapped[s], log(Float(0.1)), accuracy: 1e-5)
+        XCTAssertEqual(mapped[e], log(Float(0.2)), accuracy: 1e-5)
     }
 
     func testUltraLowConfidenceOutlierFarFromExpectedOffsetIsDroppedBeforeFourLocks() async throws {

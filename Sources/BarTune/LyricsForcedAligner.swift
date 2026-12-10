@@ -741,19 +741,23 @@ enum ForcedAlignmentText {
         "ı": "i",
     ]
 
-    /// The model's letters in `reading`, with non-decomposing Latin mapped, diacritics stripped,
-    /// and optionally 3+ consecutive identical letters collapsed to 2 (e.g. `"oooooh"` → `"ooh"`).
-    private static func letters(of reading: String, collapseElongations: Bool = false) -> String {
+    static func foldedLatin(_ text: String) -> String {
         var mapped = ""
-        mapped.reserveCapacity(reading.count)
-        for ch in reading {
+        mapped.reserveCapacity(text.count)
+        for ch in text {
             if let replacement = nonDecomposingLatin[ch] {
                 mapped.append(replacement)
             } else {
                 mapped.append(ch)
             }
         }
-        let folded = (mapped.applyingTransform(.stripDiacritics, reverse: false) ?? mapped).lowercased()
+        return (mapped.applyingTransform(.stripDiacritics, reverse: false) ?? mapped).lowercased()
+    }
+
+    /// The model's letters in `reading`, with non-decomposing Latin mapped, diacritics stripped,
+    /// and optionally 3+ consecutive identical letters collapsed to 2 (e.g. `"oooooh"` → `"ooh"`).
+    private static func letters(of reading: String, collapseElongations: Bool = false) -> String {
+        let folded = foldedLatin(reading)
         var out = ""
         out.reserveCapacity(folded.count)
         var lastChar: Character?
@@ -2449,9 +2453,8 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
     private let sourceVocabSize: Int
     let spikeAllowance: Double
     let onsetShift: Double
-    /// For a model with its own vocabulary: the model token behind each aligner token, nil where none.
-    private let tokenMap: [Int?]?
-    private let separatorToken: Int?
+    /// For a model with its own vocabulary: the model token indices grouped behind each aligner token.
+    private let tokenMap: [[Int]]?
 
     /// `url` is a compiled `.mlmodelc`. Returns nil when the model can't load or has an unexpected shape.
     /// The CPU path returns NaN for the MMS model; the Neural Engine path matches PyTorch.
@@ -2476,49 +2479,72 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         // `MLModel.compileModel` writes no metadata.json, so the settings come from the loaded model.
         let metadata = model.modelDescription.metadata[.creatorDefinedKey] as? [String: String] ?? [:]
         if let mapping = Self.tokenMapping(vocabularyJSON: metadata["bartune.vocab"], separator: metadata["bartune.separator"]) {
-            tokenMap = mapping.map
-            separatorToken = mapping.separator
-            vocabSize = mapping.map.count
+            tokenMap = mapping
+            vocabSize = mapping.count
         } else {
             tokenMap = nil
-            separatorToken = nil
             vocabSize = sourceVocabSize
         }
         spikeAllowance = metadata["bartune.spikeAllowance"].flatMap(Double.init) ?? 0
         onsetShift = metadata["bartune.onsetShift"].flatMap(Double.init) ?? 0
     }
 
-    /// For a model with its own vocabulary (a JSON token → index object): the model token behind each aligner
-    /// token, nil where the model has none, and the model's word separator.
-    static func tokenMapping(vocabularyJSON: String?, separator: String?) -> (map: [Int?], separator: Int?)? {
+    /// For a model with its own vocabulary (a JSON token → index object): the model tokens grouped behind
+    /// each aligner token (blank + separator, and every token whose folded form is that single letter).
+    static func tokenMapping(vocabularyJSON: String?, separator: String?) -> [[Int]]? {
         guard let json = vocabularyJSON?.data(using: .utf8),
               let vocab = try? JSONDecoder().decode([String: Int].self, from: json),
               let blank = vocab["<blank>"]
         else { return nil }
-        var map = [Int?](repeating: nil, count: ForcedAlignmentText.vocabularySize)
-        map[CTCForcedAlignment.blank] = blank
-        for (letter, index) in ForcedAlignmentText.vocabulary {
-            map[index] = vocab[String(letter)]
+        var map = [[Int]](repeating: [], count: ForcedAlignmentText.vocabularySize)
+        map[CTCForcedAlignment.blank].append(blank)
+        if let separator, let separatorIndex = vocab[separator], separatorIndex != blank {
+            map[CTCForcedAlignment.blank].append(separatorIndex)
         }
-        return (map, separator.flatMap { vocab[$0] })
+        for (token, id) in vocab where token != "<blank>" && token != separator {
+            let folded = ForcedAlignmentText.foldedLatin(token)
+            guard folded.count == 1, let letter = folded.first, let index = ForcedAlignmentText.vocabulary[letter] else {
+                continue
+            }
+            map[index].append(id)
+        }
+        for index in map.indices {
+            map[index].sort()
+        }
+        return map
     }
 
-    /// Re-expresses each frame in the aligner's letters; the word separator counts as blank.
+    /// Re-expresses each frame in the aligner's letters; grouped model tokens combine by log-sum-exp.
     static func mappedToAlignerTokens(
-        _ values: [Float], frameCount: Int, sourceWidth: Int, tokenMap: [Int?], separator: Int?
+        _ values: [Float], frameCount: Int, sourceWidth: Int, tokenMap: [[Int]]
     ) -> [Float] {
         let width = tokenMap.count
         var mapped = [Float](repeating: -50, count: frameCount * width)
         for frame in 0..<frameCount {
             let row = frame * sourceWidth
-            for (index, source) in tokenMap.enumerated() {
-                if let source { mapped[frame * width + index] = values[row + source] }
-            }
-            if let separator {
-                let blank = frame * width + CTCForcedAlignment.blank
-                let separatorValue = values[row + separator]
-                let high = max(mapped[blank], separatorValue)
-                mapped[blank] = high + log(exp(mapped[blank] - high) + exp(separatorValue - high))
+            let outRow = frame * width
+            for (index, group) in tokenMap.enumerated() {
+                switch group.count {
+                case 0:
+                    continue
+                case 1:
+                    mapped[outRow + index] = values[row + group[0]]
+                default:
+                    var high = values[row + group[0]]
+                    for source in group.dropFirst() {
+                        let value = values[row + source]
+                        if value > high { high = value }
+                    }
+                    guard high > -.infinity else {
+                        mapped[outRow + index] = -.infinity
+                        continue
+                    }
+                    var sum: Float = 0
+                    for source in group {
+                        sum += exp(values[row + source] - high)
+                    }
+                    mapped[outRow + index] = high + log(sum)
+                }
             }
         }
         return mapped
@@ -2528,7 +2554,7 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         let values = try sourceLogProbabilities(window: window)
         guard let tokenMap else { return values }
         return Self.mappedToAlignerTokens(
-            values, frameCount: frameCount, sourceWidth: sourceVocabSize, tokenMap: tokenMap, separator: separatorToken
+            values, frameCount: frameCount, sourceWidth: sourceVocabSize, tokenMap: tokenMap
         )
     }
 
