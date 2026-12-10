@@ -323,8 +323,10 @@ enum ForcedAlignmentText {
     }
 
     /// The MMS forced-aligner's letters (`<blank>` is 0; `<pad>`, `</s>`, `<unk>` are unused).
-    static let vocabulary: [Character: Int] = Dictionary(uniqueKeysWithValues: Array("aienoutsrmkldghybpwcvjzf'qx")
-        .enumerated().map { ($1, $0 + 4) })
+    static let vocabulary: [Character: Int] = Dictionary(
+        uniqueKeysWithValues: Array("aienoutsrmkldghybpwcvjzf'qx")
+        .enumerated().map { ($1, $0 + 4) }
+    )
     /// The blank, the three unused specials and the letters.
     static let vocabularySize = 4 + vocabulary.count
 

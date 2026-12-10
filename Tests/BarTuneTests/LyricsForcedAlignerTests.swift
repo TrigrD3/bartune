@@ -3254,8 +3254,10 @@ final class LyricsForcedAlignerTests: XCTestCase {
             438: l, 439: a,
         ]]
         model
-            .logProbabilityByFrame = Dictionary(uniqueKeysWithValues: [400, 401, 408, 409, 416, 417, 424, 425, 438, 439]
-            .map { ($0, -2.5) }) // conf ≈ 0.082 < lockConfidence
+            .logProbabilityByFrame = Dictionary(
+                uniqueKeysWithValues: [400, 401, 408, 409, 416, 417, 424, 425, 438, 439]
+            .map { ($0, -2.5) }
+            ) // conf ≈ 0.082 < lockConfidence
         let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 103.0, text: "ka fi mu ta la")], model: model)
         let fullChunk = AudioSyncManager.AudioChunkRequest(
             samples: (0..<(24 * 16000)).map { Float($0 % 7 + 1) / 8 },

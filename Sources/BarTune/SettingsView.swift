@@ -1043,9 +1043,11 @@ struct SettingsView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Older Model")
-                    Text(installedAlignerVariants.isEmpty
+                    Text(
+                        installedAlignerVariants.isEmpty
                         ? "A more accurate model is available above. This one keeps working until you download it."
-                        : "No longer used; you can remove it.")
+                        : "No longer used; you can remove it."
+                    )
                         .font(.caption)
                         .foregroundStyle(installedAlignerVariants.isEmpty ? Color.orange : Color.secondary)
                 }
@@ -1639,9 +1641,11 @@ struct SettingsView: View {
                 Button("Open Release") {
                     NSWorkspace.shared.open(release.htmlURL)
                 }
-                .help(release.dmgAsset == nil
+                .help(
+                    release.dmgAsset == nil
                     ? "This release has no BarTune installer for this version."
-                    : "This release has no checksum, so BarTune can't verify a download.")
+                    : "This release has no checksum, so BarTune can't verify a download."
+                )
             }
         case let .downloaded(_, fileURL):
             if updater.installBlocker == nil {
