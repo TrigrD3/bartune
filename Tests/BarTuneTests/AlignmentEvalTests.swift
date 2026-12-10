@@ -136,8 +136,10 @@ final class AlignmentEvalTests: XCTestCase {
             lockedLines += progress.lockedLines
             totalLines += progress.totalLines
             let perPlay = plays.map { String($0.locked.count) }.joined(separator: "+")
-            print("EVAL \(stem): aligned \(aligned)/\(song.lines.count), locked \(progress.lockedLines)/\(progress.totalLines) "
-                + "over \(plays.count) plays (\(perPlay))\(synced ? ", synced" : progress.isFinished ? ", settled" : "")")
+            print(
+                "EVAL \(stem): aligned \(aligned)/\(song.lines.count), locked \(progress.lockedLines)/\(progress.totalLines) "
+                + "over \(plays.count) plays (\(perPlay))\(synced ? ", synced" : progress.isFinished ? ", settled" : "")"
+            )
             print("EVAL   LRC only    \(lrc.summary)")
             print("EVAL   first play  \(firstPlay.summary)")
             print("EVAL   replay      \(replay.summary)")
@@ -149,8 +151,10 @@ final class AlignmentEvalTests: XCTestCase {
         case .wordTimedCorrupted: " (word-timed)"
         case .wordTimedExact: " (word-timed-exact)"
         }
-        print("EVAL ALL \(stems.count) songs\(modeLabel): aligned \(alignedLines)/\(totalLines) lines, locked \(lockedLines), "
-            + "\(syncedSongs) synced, plays \(playsByLock.map(String.init).joined(separator: " "))")
+        print(
+            "EVAL ALL \(stems.count) songs\(modeLabel): aligned \(alignedLines)/\(totalLines) lines, locked \(lockedLines), "
+            + "\(syncedSongs) synced, plays \(playsByLock.map(String.init).joined(separator: " "))"
+        )
         print("EVAL   LRC only    \(totals.lrc.summary)")
         print("EVAL   first play  \(totals.firstPlay.summary)")
         print("EVAL   replay      \(totals.replay.summary)")

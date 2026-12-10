@@ -192,9 +192,11 @@ struct AppInstaller: Sendable {
             throw NSError(
                 domain: "BarTune.AppInstaller",
                 code: Int(process.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: message.isEmpty
+                userInfo: [
+                    NSLocalizedDescriptionKey: message.isEmpty
                     ? "\((executable as NSString).lastPathComponent) exited with status \(process.terminationStatus)"
-                    : message]
+                    : message
+                ]
             )
         }
     }

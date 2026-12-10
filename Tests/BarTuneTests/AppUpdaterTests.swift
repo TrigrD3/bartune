@@ -914,8 +914,10 @@ final class AppUpdaterTests: XCTestCase {
     func testTrustedDownloadURLRestrictsGitHubUserContentSubdomains() throws {
         XCTAssertTrue(try AppReleaseURLValidator.isTrustedDownloadURL(XCTUnwrap(URL(string: "https://objects.githubusercontent.com/bar/BarTune.dmg"))))
         XCTAssertTrue(try AppReleaseURLValidator.isTrustedDownloadURL(XCTUnwrap(URL(string: "https://release-assets.githubusercontent.com/bar/BarTune.dmg"))))
-        XCTAssertFalse(try AppReleaseURLValidator
-            .isTrustedDownloadURL(XCTUnwrap(URL(string: "https://raw.githubusercontent.com/attacker/repo/main/BarTune.dmg"))))
+        XCTAssertFalse(
+            try AppReleaseURLValidator
+            .isTrustedDownloadURL(XCTUnwrap(URL(string: "https://raw.githubusercontent.com/attacker/repo/main/BarTune.dmg")))
+        )
         XCTAssertFalse(try AppReleaseURLValidator.isTrustedDownloadURL(XCTUnwrap(URL(string: "https://gist.githubusercontent.com/attacker/BarTune.dmg"))))
     }
 }
