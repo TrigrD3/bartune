@@ -254,6 +254,93 @@ final class LyricsFetcherTests: XCTestCase {
         XCTAssertTrue(secondRequests.all().isEmpty)
     }
 
+    func testNetEaseOutageOnFirstLookupAsksNetEaseAgainOnLaterPlay() async throws {
+        let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
+        let netEaseDown = LockedFlag(true)
+        let fetcher = LyricsFetcher(diskCache: diskCache) { request in
+            let url = try XCTUnwrap(request.url)
+            var body: String?
+            switch (url.host, url.path) {
+            case ("music.163.com", _) where netEaseDown.value:
+                throw URLError(.timedOut)
+            case ("music.163.com", "/api/search/get"):
+                body = #"{"result":{"songs":[{"id":42,"name":"Dawn","duration":200000,"artists":[{"name":"Iris"}]}]}}"#
+            case ("music.163.com", "/api/song/lyric/v1"):
+                body = #"{"yrc":{"lyric":"[1000,2000](1000,1000,0)Re(2000,1000,0)tried"}}"#
+            case ("lrclib.net", "/api/get"):
+                body = #"{"syncedLyrics":"[00:01.00]Line only","trackName":"Dawn","artistName":"Iris","duration":200}"#
+            default:
+                break
+            }
+            let response = try XCTUnwrap(
+                HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)
+            )
+            return (Data((body ?? "").utf8), response)
+        }
+
+        let firstPlay = await fetcher.lookupLyrics(for: sampleTrack)
+        XCTAssertEqual(firstPlay?.map(\.text), ["Line only"])
+        XCTAssertEqual(diskCache.loadEntry(trackId: sampleTrack.id)?.lines.map(\.text), ["Line only"])
+
+        netEaseDown.value = false
+        let laterPlay = await fetcher.fetchLyrics(for: sampleTrack)
+        XCTAssertEqual(laterPlay.first?.words.map(\.text), ["Re", "tried"])
+        let savedEntry = try XCTUnwrap(diskCache.loadEntry(trackId: sampleTrack.id))
+        XCTAssertEqual(savedEntry.cacheVersion, CachedLyricsEntry.currentCacheVersion)
+        XCTAssertEqual(savedEntry.lines.first?.words.map(\.text), ["Re", "tried"])
+    }
+
+    func testNetEaseAnswerWithoutYRCCachesLinesWithoutLaterRefetch() async {
+        // NetEase finds the song but has no YRC; LRCLIB's exact lookup may also fail transiently.
+        for lrclibExactDown in [false, true] {
+            let diskCache = LyricsDiskCache(
+                directory: tempDir.appendingPathComponent(lrclibExactDown ? "exact-down" : "exact-up", isDirectory: true),
+                maxEntries: 10
+            )
+            let synced = "[00:01.00]Line only"
+            let fetcher = LyricsFetcher(diskCache: diskCache) { request in
+                let url = try XCTUnwrap(request.url)
+                var status = 200
+                var body: String?
+                switch (url.host, url.path) {
+                case ("music.163.com", "/api/search/get"):
+                    body = #"{"result":{"songs":[{"id":42,"name":"Dawn","duration":200000,"artists":[{"name":"Iris"}]}]}}"#
+                case ("music.163.com", "/api/song/lyric/v1"):
+                    body = #"{"lrc":{"lyric":"[00:01.00]Line only"}}"#
+                case ("lrclib.net", "/api/get"):
+                    if lrclibExactDown {
+                        status = 503
+                    } else {
+                        body = #"{"syncedLyrics":"\#(synced)","trackName":"Dawn","artistName":"Iris","duration":200}"#
+                    }
+                case ("lrclib.net", "/api/search"):
+                    body = #"[{"syncedLyrics":"\#(synced)","trackName":"Dawn","artistName":"Iris","duration":200}]"#
+                default:
+                    status = 404
+                }
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+                return (Data((body ?? "").utf8), response)
+            }
+
+            let lines = await fetcher.fetchLyrics(for: sampleTrack)
+            XCTAssertEqual(lines.map(\.text), ["Line only"], "lrclibExactDown: \(lrclibExactDown)")
+            XCTAssertEqual(
+                diskCache.loadEntry(trackId: sampleTrack.id)?.cacheVersion,
+                CachedLyricsEntry.currentCacheVersion,
+                "lrclibExactDown: \(lrclibExactDown)"
+            )
+
+            let laterRequests = LockedRequests()
+            let laterFetcher = LyricsFetcher(diskCache: diskCache) { request in
+                laterRequests.append(request)
+                throw URLError(.notConnectedToInternet)
+            }
+            let cachedAgain = await laterFetcher.fetchLyrics(for: sampleTrack)
+            XCTAssertEqual(cachedAgain.map(\.text), ["Line only"], "lrclibExactDown: \(lrclibExactDown)")
+            XCTAssertTrue(laterRequests.all().isEmpty, "lrclibExactDown: \(lrclibExactDown)")
+        }
+    }
+
     func testConfirmedEmptyMissIsCachedInMemory() async {
         let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
         let requests = LockedRequests()
@@ -297,6 +384,28 @@ private final class LockedRequests: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return requests
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag: Bool
+
+    init(_ flag: Bool) {
+        self.flag = flag
+    }
+
+    var value: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return flag
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            flag = newValue
+        }
     }
 }
 
