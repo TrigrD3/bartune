@@ -944,6 +944,8 @@ final class AudioSyncManager {
     private var baseLines: [LyricLine] = []
     /// Lines matched by the partial cached record this session started from; weaker live results don't replace it.
     private var cachedAlignedLineCount = 0
+    /// Set when a Lyrics Alignment session starts: it fills in a sync saved by an earlier play.
+    private var sessionResumesSavedSync = false
     /// Words heard on earlier plays of a partially synced track.
     private var priorHeardWords: [RecognizedAudioWord] = []
     /// Lyrics Alignment lines locked on an earlier play, by line ID: kept as they are, never realigned.
@@ -1857,7 +1859,13 @@ final class AudioSyncManager {
             pendingSeekPos: nil,
             resetFinalChunk: true
         )
-        state.audioSyncStatus = .syncing(engine: .lyricsAlignment, alignedLines: anchoredLines.count, totalLines: lines.count)
+        sessionResumesSavedSync = !anchoredLines.isEmpty || cachedAlignedLineCount > 0
+        state.audioSyncStatus = .syncing(
+            engine: .lyricsAlignment,
+            alignedLines: anchoredLines.count,
+            totalLines: lines.count,
+            resumesSavedSync: sessionResumesSavedSync
+        )
 
         let anchors = anchoredLines.compactMapValues(Self.sungSpan)
         let priorLines = priorUnlockedLines
@@ -2090,7 +2098,8 @@ final class AudioSyncManager {
         state.audioSyncStatus = .syncing(
             engine: .lyricsAlignment,
             alignedLines: max(acceptedSessionLines.count, cachedAlignedLineCount),
-            totalLines: baseLines.count
+            totalLines: baseLines.count,
+            resumesSavedSync: sessionResumesSavedSync
         )
     }
 
@@ -3821,7 +3830,12 @@ final class AudioSyncManager {
             }
             diagnostics.note("Released provisional lyric timing after consecutive missed lines")
             state.applyAudioSyncedLines(lines)
-            state.audioSyncStatus = .syncing(engine: .lyricsAlignment, alignedLines: 0, totalLines: lines.count)
+            state.audioSyncStatus = .syncing(
+                engine: .lyricsAlignment,
+                alignedLines: 0,
+                totalLines: lines.count,
+                resumesSavedSync: sessionResumesSavedSync
+            )
         case .unsupportedScript:
             diagnostics.update {
                 $0.waveformRefinement = update.refinementStats
@@ -3880,7 +3894,8 @@ final class AudioSyncManager {
                 state.audioSyncStatus = .syncing(
                     engine: .lyricsAlignment,
                     alignedLines: max(result.matchedLineCount, cachedAlignedLineCount),
-                    totalLines: baseLines.count
+                    totalLines: baseLines.count,
+                    resumesSavedSync: sessionResumesSavedSync
                 )
             }
         }
