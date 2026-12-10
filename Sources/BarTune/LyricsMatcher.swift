@@ -21,6 +21,13 @@ enum LyricsMatcher {
         "翻自", "伴奏", "纯音乐", "翻唱", "现场", "カバー", "オフボーカル",
     ]
 
+    private static let instrumentalRegex = unwantedASCIIKeywordRegexes.first { $0.keyword == "instrumental" }?.regex
+    private static let singAlongRegex = try! NSRegularExpression(
+        // オフボーカル sits outside the ASCII word boundaries: Japanese titles run it straight into letters.
+        pattern: "(?:(?<![A-Za-z0-9])(?:karaoke|off[ -]?vocal|sing[ -]?along)(?![A-Za-z0-9])|オフボーカル)",
+        options: .caseInsensitive
+    )
+
     private static let artistSplitRegex = try! NSRegularExpression(
         pattern: #"(?:[,&/、·×]|\b(?:feat\.?|ft\.?|featuring)\b)"#,
         options: .caseInsensitive
@@ -104,6 +111,14 @@ enum LyricsMatcher {
             return true
         }
         return false
+    }
+
+    /// Instrumental versions get no lyrics; karaoke, off-vocal and sing-along versions keep the original's for singing along.
+    static func isInstrumentalVersion(title: String, lrclibInstrumental: Bool = false) -> Bool {
+        let text = title.precomposedStringWithCompatibilityMapping
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        guard singAlongRegex.firstMatch(in: text, range: range) == nil else { return false }
+        return lrclibInstrumental || instrumentalRegex?.firstMatch(in: text, range: range) != nil
     }
 
     private static let titleBracketRegex = try! NSRegularExpression(

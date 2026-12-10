@@ -70,7 +70,7 @@ build.sh                   # Release .app packager (--install for /Applications,
 Spotify / Apple Music (AppleScript + distributed notifications)
   ↳ Fallback when idle: BrowserMediaMonitor (Chrome, Arc, Brave, Edge, Safari — Web Media Session + <video>/<audio>)
   → SpotifyMonitor (track metadata, position, AppleScript latency compensation, interpolation timer)
-  → LyricsFetcher (NetEase YRC word-level sync → LRCLIB enhanced/standard LRC fallback; LRCLIB rows NetEase's LRC times within 0.15 s are marked corroborated, and unlocked alignment guesses on them yield to that timing)
+  → LyricsFetcher (NetEase YRC word-level sync → LRCLIB enhanced/standard LRC fallback; LRCLIB rows NetEase's LRC times within 0.15 s are marked corroborated, and unlocked alignment guesses on them yield to that timing; an instrumental version, marked by the title word or LRCLIB's `instrumental` flag on the exact match, gets no lyrics, while karaoke and off-vocal versions keep the original's)
   → Models (LRCParser / YRC) + Romanizer (CFStringTokenizer) + AlbumArtColorExtractor
   ↳ Audio sync (optional): Core Audio Process Taps (macOS 14.2+) / ScreenCaptureKit (macOS 13–14.1) stereo capture → optional Open-Unmix vocal isolation (full-mix fallback) → Lyrics Alignment words + VocalWaveform loudness + VocalPitch harmonicity + AudioChroma profiles → word refinement → LyricsAudioAligner → vocal onset locking & repeat timing recovery
   → LyricsState (observable state, timing offset, hover/theme/precision/browser prefs)

@@ -362,3 +362,81 @@ extension LyricsFetcherTests {
         XCTAssertEqual(try JSONDecoder().decode(LyricLine.self, from: JSONEncoder().encode(flagged)), flagged)
     }
 }
+
+// MARK: - Instrumental versions
+
+extension LyricsFetcherTests {
+    private static let vocalOriginalBodies = [
+        "/api/search/get": #"{"result":{"songs":[{"id":42,"name":"Dawn","duration":200000,"artists":[{"name":"Iris"}]}]}}"#,
+        "/api/song/lyric/v1": #"{"yrc":{"lyric":"[1000,2000](1000,1000,0)Hel(2000,1000,0)lo"}}"#,
+        "/api/search": #"[{"syncedLyrics":"[00:01.00]Hello","trackName":"Dawn","artistName":"Iris","duration":200}]"#,
+    ]
+
+    /// Answers each provider path with its body, or 404.
+    private func stubbedFetcher(cacheName: String, bodies: [String: String], requests: LockedRequests) -> LyricsFetcher {
+        let diskCache = LyricsDiskCache(directory: tempDir.appendingPathComponent(cacheName, isDirectory: true), maxEntries: 10)
+        return LyricsFetcher(diskCache: diskCache) { request in
+            requests.append(request)
+            let url = try XCTUnwrap(request.url)
+            let body = bodies[url.path]
+            let response = try XCTUnwrap(
+                HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)
+            )
+            return (Data((body ?? "").utf8), response)
+        }
+    }
+
+    private func dawnTrack(title: String) -> TrackInfo {
+        TrackInfo(id: "spotify:track:\(title)", title: title, artist: "Iris", album: "Daybreak", duration: 200.0, artworkURL: nil)
+    }
+
+    func testInstrumentalTitleGetsNoLyricsEvenWhenTheVocalOriginalHasThem() async {
+        for (index, title) in ["Dawn (Instrumental)", "Dawn - Instrumental", "Dawn [Instrumental Version]"].enumerated() {
+            let requests = LockedRequests()
+            let fetcher = stubbedFetcher(cacheName: "instrumental-\(index)", bodies: Self.vocalOriginalBodies, requests: requests)
+
+            let lookup = await fetcher.lookupLyrics(for: dawnTrack(title: title))
+
+            // Empty, not nil: nil would make AppDelegate retry.
+            XCTAssertEqual(lookup, [], title)
+            XCTAssertTrue(requests.all().isEmpty, "\(title) must not look lyrics up")
+        }
+    }
+
+    func testKaraokeAndOffVocalTitlesStillGetTheOriginalsLyrics() async {
+        for (index, title) in ["Dawn (Karaoke Version)", "Dawn (Off Vocal)"].enumerated() {
+            let fetcher = stubbedFetcher(cacheName: "sing-along-\(index)", bodies: Self.vocalOriginalBodies, requests: LockedRequests())
+
+            let lines = await fetcher.fetchLyrics(for: dawnTrack(title: title))
+
+            XCTAssertEqual(lines.map(\.text), ["Hello"], title)
+        }
+    }
+
+    func testLRCLibExactMatchFlaggedInstrumentalGetsNoLyricsUnlessKaraokeOrOffVocal() async {
+        var bodies = Self.vocalOriginalBodies
+        bodies["/api/song/lyric/v1"] = #"{"lrc":{"lyric":"[00:01.00]Hello"}}"#
+        bodies["/api/get"] = #"{"instrumental":true,"syncedLyrics":null,"plainLyrics":null,"trackName":"Dawn","artistName":"Iris","duration":200}"#
+
+        let requests = LockedRequests()
+        let fetcher = stubbedFetcher(cacheName: "flagged", bodies: bodies, requests: requests)
+        let first = await fetcher.lookupLyrics(for: sampleTrack)
+        XCTAssertEqual(first, [], "LRCLIB search and NetEase line lyrics must not replace an instrumental exact match")
+        // Count only the exact-match request, which the lookup awaits; the cancelled search can still land late.
+        func exactRequests() -> Int {
+            requests.all().filter { $0.url?.path == "/api/get" }.count
+        }
+        let requestCount = exactRequests()
+        let second = await fetcher.lookupLyrics(for: sampleTrack)
+        XCTAssertEqual(second, [])
+        XCTAssertEqual(exactRequests(), requestCount, "No lyrics for an instrumental is cached")
+
+        for (index, title) in ["Dawn (Karaoke Version)", "Dawn (Off Vocal)"].enumerated() {
+            let fetcher = stubbedFetcher(cacheName: "flagged-sing-along-\(index)", bodies: bodies, requests: LockedRequests())
+
+            let lines = await fetcher.fetchLyrics(for: dawnTrack(title: title))
+
+            XCTAssertEqual(lines.map(\.text), ["Hello"], title)
+        }
+    }
+}

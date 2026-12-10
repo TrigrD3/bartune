@@ -9,6 +9,8 @@ actor LyricsFetcher {
         let trackName: String?
         let artistName: String?
         let duration: Double?
+        // swiftlint:disable:next discouraged_optional_boolean
+        var instrumental: Bool?
     }
 
     private struct NetEaseArtist: Decodable {
@@ -114,6 +116,10 @@ actor LyricsFetcher {
         if let cached = cache[track.id] {
             return cached
         }
+        if LyricsMatcher.isInstrumentalVersion(title: track.title) {
+            cache[track.id] = []
+            return []
+        }
 
         var diskFallback: [LyricLine]?
         var needsYRCUpgrade = false
@@ -162,10 +168,10 @@ actor LyricsFetcher {
                 let result = try await self.fetchNetEase(track: track, transientFailure: &failed)
                 return (result.yrc, result.lrc, failed)
             }
-            let exactTask = Task { () throws -> (lines: [LyricLine]?, transientFailure: Bool) in
+            let exactTask = Task { () throws -> (record: LRCLibRecord?, transientFailure: Bool) in
                 var failed = false
-                let lines = try await self.fetchLRCLibExact(track: track, transientFailure: &failed)
-                return (lines, failed)
+                let record = try await self.fetchLRCLibExact(track: track, transientFailure: &failed)
+                return (record, failed)
             }
             let searchTask = Task { () throws -> (lines: [LyricLine]?, transientFailure: Bool) in
                 var failed = false
@@ -189,7 +195,12 @@ actor LyricsFetcher {
 
                 let exact = try await exactTask.value
                 transientFailure = transientFailure || exact.transientFailure
-                if let exactLines = accept(exact.lines) {
+                if LyricsMatcher.isInstrumentalVersion(title: track.title, lrclibInstrumental: exact.record?.instrumental == true) {
+                    searchTask.cancel()
+                    // Empty is a definitive "no lyrics", cached like a confirmed miss.
+                    return []
+                }
+                if let exactLines = accept(exact.record?.syncedLyrics.map(LRCParser.parse)) {
                     searchTask.cancel()
                     return Self.corroboratingTimings(of: exactLines, with: netEase.lrc)
                 }
@@ -434,7 +445,7 @@ actor LyricsFetcher {
         }
     }
 
-    private func fetchLRCLibExact(track: TrackInfo, transientFailure: inout Bool) async throws -> [LyricLine]? {
+    private func fetchLRCLibExact(track: TrackInfo, transientFailure: inout Bool) async throws -> LRCLibRecord? {
         try Task.checkCancellation()
         guard track.duration.isFinite,
               track.duration > 0,
@@ -457,9 +468,7 @@ actor LyricsFetcher {
             guard let data = try await send(request, transientFailure: &transientFailure) else {
                 return nil
             }
-            let record = try JSONDecoder().decode(LRCLibRecord.self, from: data)
-            guard let synced = record.syncedLyrics, !synced.isEmpty else { return nil }
-            return LRCParser.parse(synced)
+            return try JSONDecoder().decode(LRCLibRecord.self, from: data)
         } catch {
             if Self.isCancellationError(error) {
                 throw CancellationError()

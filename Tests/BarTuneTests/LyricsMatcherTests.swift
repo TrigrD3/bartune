@@ -183,4 +183,26 @@ final class LyricsMatcherTests: XCTestCase {
         XCTAssertTrue(LyricsMatcher.artistMatches(candidateArtists: ["V"], expectedArtist: "V"))
         XCTAssertTrue(LyricsMatcher.artistMatches(candidateArtists: ["IU, SUGA"], expectedArtist: "IU"))
     }
+
+    func testInstrumentalVersionIsMarkedByTheWholeWordOrLRCLibFlagButNotForKaraokeOrOffVocal() {
+        for title in ["Dawn (Instrumental)", "Dawn - Instrumental", "Dawn [Instrumental Version]", "DAWN (INSTRUMENTAL)"] {
+            XCTAssertTrue(LyricsMatcher.isInstrumentalVersion(title: title), title)
+        }
+        for title in ["Dawn", "Instrumentalist", "The Instrumentality Project", "Dawn (Karaoke Version)", "Dawn (Off Vocal)"] {
+            XCTAssertFalse(LyricsMatcher.isInstrumentalVersion(title: title), title)
+        }
+        XCTAssertFalse(LyricsMatcher.isInstrumentalVersion(title: "Dawn (Instrumental Karaoke Version)"))
+
+        XCTAssertTrue(LyricsMatcher.isInstrumentalVersion(title: "Dawn", lrclibInstrumental: true))
+        XCTAssertFalse(LyricsMatcher.isInstrumentalVersion(title: "Dawn (Karaoke Version)", lrclibInstrumental: true))
+        XCTAssertFalse(LyricsMatcher.isInstrumentalVersion(title: "Dawn - Off-Vocal Ver.", lrclibInstrumental: true))
+    }
+
+    func testSingAlongAndJapaneseOffVocalTitlesKeepLyrics() {
+        for title in ["Dawn (Instrumental Sing-Along)", "Dawn (Instrumental Singalong Version)", "Dawn (Instrumental / オフボーカルVer.)"] {
+            XCTAssertFalse(LyricsMatcher.isInstrumentalVersion(title: title), title)
+        }
+        XCTAssertFalse(LyricsMatcher.isInstrumentalVersion(title: "Dawnオフボーカル", lrclibInstrumental: true))
+        XCTAssertFalse(LyricsMatcher.isInstrumentalVersion(title: "Dawn (Sing Along)", lrclibInstrumental: true))
+    }
 }
