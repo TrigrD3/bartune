@@ -158,6 +158,13 @@ jobs:
           name: BarTune-${{ needs.build.outputs.version }}.dmg
           path: dist
 
+      # Signed here, never in build: that job runs PR code and must not see the key.
+      - name: Sign DMG for the in-app updater
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: node .github/scripts/sign-release.mjs "dist/BarTune-$VERSION.dmg"
+
       - name: Generate release notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -180,6 +187,7 @@ jobs:
           files: |
             dist/BarTune-${{ needs.build.outputs.version }}.dmg
             dist/BarTune-${{ needs.build.outputs.version }}.dmg.sha256
+            dist/BarTune-${{ needs.build.outputs.version }}.dmg.sig
 
       - name: Update Homebrew tap (TrigrD3/homebrew-tap)
         if: env.TAP_TOKEN != ''
@@ -211,10 +219,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@v8
         with:
           name: BarTune-${{ needs.build.outputs.version }}.dmg
           path: dist
+
+      - name: Sign DMG for the in-app updater
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: node .github/scripts/sign-release.mjs "dist/BarTune-$VERSION.dmg"
 
       - name: Update the Latest (main) pre-release
         env:
@@ -255,13 +273,16 @@ jobs:
           # Upload first so the release always carries a DMG, then drop older builds. A rerun of the
           # current build keeps its assets: --clobber would delete them before the replacement uploads.
           ASSETS="$(gh release view dev --repo "$REPO" --json assets --jq '.assets[].name')"
-          if [[ "$CURRENT" == "$GITHUB_SHA" ]] && grep -qxF "$DMG" <<< "$ASSETS" && grep -qxF "$DMG.sha256" <<< "$ASSETS"; then
+          if [[ "$CURRENT" == "$GITHUB_SHA" ]] && grep -qxF "$DMG" <<< "$ASSETS" && grep -qxF "$DMG.sha256" <<< "$ASSETS" \
+            && grep -qxF "$DMG.sig" <<< "$ASSETS"; then
             echo "::notice::$DMG is already published for $GITHUB_SHA."
           else
-            gh release upload dev --repo "$REPO" --clobber "dist/$DMG" "dist/$DMG.sha256"
+            # Checksum and signature first: the updater picks up a DMG as soon as it lands.
+            gh release upload dev --repo "$REPO" --clobber "dist/$DMG.sha256" "dist/$DMG.sig"
+            gh release upload dev --repo "$REPO" --clobber "dist/$DMG"
           fi
           gh release view dev --repo "$REPO" --json assets --jq '.assets[].name' | while read -r NAME; do
-            if [[ "$NAME" != "$DMG" && "$NAME" != "$DMG.sha256" ]]; then
+            if [[ "$NAME" != "$DMG" && "$NAME" != "$DMG.sha256" && "$NAME" != "$DMG.sig" ]]; then
               gh release delete-asset dev "$NAME" --repo "$REPO" --yes
             fi
           done

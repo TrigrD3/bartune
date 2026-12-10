@@ -14,7 +14,7 @@ final class AppInstallerTests: XCTestCase {
 
         let installer = AppInstaller(installedAppURL: installed, bundleIdentifier: bundleID, caskroomDirectories: [])
         XCTAssertNil(installer.installBlocker())
-        try installer.install(dmgURL: dmg)
+        try installer.install(dmgURL: dmg, expectedVersion: XCTUnwrap(AppVersion("0.5.15")))
 
         XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.15")
         XCTAssertEqual(
@@ -32,11 +32,26 @@ final class AppInstallerTests: XCTestCase {
         let dmg = try makeTestDiskImage(in: root, identifier: "com.example.Other", version: "9.0.0")
 
         let installer = AppInstaller(installedAppURL: installed, bundleIdentifier: bundleID, caskroomDirectories: [])
-        XCTAssertThrowsError(try installer.install(dmgURL: dmg)) { error in
+        XCTAssertThrowsError(try installer.install(dmgURL: dmg, expectedVersion: XCTUnwrap(AppVersion("9.0.0")))) { error in
             XCTAssertEqual(
                 error as? AppInstallError,
                 .bundleIdentifierMismatch(expected: bundleID, found: "com.example.Other")
             )
+        }
+        XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.2")
+    }
+
+    /// A signed older DMG re-posted under a newer release tag must not downgrade the app.
+    func testInstallRejectsDiskImageWhoseAppIsNotTheOfferedVersion() throws {
+        let root = makeInstallerTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let applications = root.appendingPathComponent("Applications", isDirectory: true)
+        let installed = try makeTestAppBundle(in: applications, identifier: bundleID, version: "0.5.2")
+        let dmg = try makeTestDiskImage(in: root, identifier: bundleID, version: "0.4.0")
+
+        let installer = AppInstaller(installedAppURL: installed, bundleIdentifier: bundleID, caskroomDirectories: [])
+        XCTAssertThrowsError(try installer.install(dmgURL: dmg, expectedVersion: XCTUnwrap(AppVersion("9.0.0")))) { error in
+            XCTAssertEqual(error as? AppInstallError, .versionMismatch(expected: "9.0.0", found: "0.4.0"))
         }
         XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.2")
     }
@@ -115,7 +130,7 @@ final class AppInstallerTests: XCTestCase {
             }
         )
 
-        XCTAssertThrowsError(try failingInstaller.install(dmgURL: dmg)) { error in
+        XCTAssertThrowsError(try failingInstaller.install(dmgURL: dmg, expectedVersion: XCTUnwrap(AppVersion("0.5.15")))) { error in
             XCTAssertEqual(error as? AppInstallError, .codeSignatureInvalid("invalid signature"))
         }
         XCTAssertTrue(invokedCommands.contains { $0.0 == "/usr/bin/codesign" && $0.1.contains("--verify") })
