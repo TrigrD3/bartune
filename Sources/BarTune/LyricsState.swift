@@ -608,6 +608,9 @@ final class LyricsState: ObservableObject {
             userDefaults.set(trackOffsets, forKey: Keys.trackOffsets)
         }
     }
+    @Published private(set) var showsCustomLyrics: Bool = false
+    /// Custom lines were timed by ear, so only fetched lyrics take the per-track offset.
+    var activeOffsetSeconds: Double { showsCustomLyrics ? 0.0 : offsetSeconds }
     @Published var compensateOutputLatency: Bool {
         didSet {
             userDefaults.set(compensateOutputLatency, forKey: Keys.compensateOutputLatency)
@@ -1149,7 +1152,7 @@ final class LyricsState: ObservableObject {
         userDefaults.set(trackLyricSources, forKey: Keys.trackLyricSources)
     }
 
-    /// Current playback position in track seconds, used for manual stamping.
+    /// Current player position in track seconds; the timing editor stamps it less the output latency.
     func currentPlaybackPosition(at date: Date = Date()) -> Double {
         let elapsed = isPlaying ? max(0.0, date.timeIntervalSince(playbackAnchorDate)) : 0.0
         return max(0.0, playbackAnchorPosition + elapsed * playbackRate)
@@ -1161,7 +1164,7 @@ final class LyricsState: ObservableObject {
     }
 
     func displayPosition(for playbackPosition: Double) -> Double {
-        playbackPosition + offsetSeconds - activeOutputLatencyCompensation * playbackRate
+        playbackPosition + activeOffsetSeconds - activeOutputLatencyCompensation * playbackRate
     }
 
     static func displayPosition(
@@ -1173,7 +1176,7 @@ final class LyricsState: ObservableObject {
         clock.position(at: date) + offsetSeconds - outputLatencyCompensation * clock.rate
     }
 
-    func setTrack(_ track: TrackInfo?, lyrics: [LyricLine]) {
+    func setTrack(_ track: TrackInfo?, lyrics: [LyricLine], isCustom: Bool = false) {
         let previousTrackId = currentTrackId
         currentTrack = track
         currentTrackId = track?.id
@@ -1182,6 +1185,7 @@ final class LyricsState: ObservableObject {
             offsetSeconds = currentTrackId.flatMap { trackOffsets[$0] } ?? 0.0
             isRestoringOffset = false
         }
+        showsCustomLyrics = isCustom
 
         rawLines = lyrics
         rawLinesAreSortedByTimestamp = Self.areTimestampsNonDecreasing(lyrics)

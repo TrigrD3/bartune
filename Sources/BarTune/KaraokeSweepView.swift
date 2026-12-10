@@ -91,7 +91,7 @@ struct KaraokeSweepView: NSViewRepresentable {
             anchorPosition: state.playbackAnchorPosition,
             anchorDate: state.playbackAnchorDate,
             playbackRate: state.playbackRate,
-            offsetSeconds: state.offsetSeconds,
+            offsetSeconds: state.activeOffsetSeconds,
             outputLatencyCompensation: state.activeOutputLatencyCompensation,
             clockRevision: state.playbackClockRevision,
             measureFont: measureFont,

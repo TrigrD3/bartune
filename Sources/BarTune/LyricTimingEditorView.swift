@@ -191,7 +191,8 @@ final class LyricTimingEditorModel: ObservableObject {
         loopTimer = MainModeScheduling.scheduledTimer(timeInterval: desiredInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.checkLoop(at: self.currentEditorPlaybackPosition())
+                // Unclamped, so checkLoop can add the lag back and get the player position exactly.
+                self.checkLoop(at: self.currentPlayerPosition() - self.heardAudioLag)
             }
         }
     }
@@ -493,7 +494,12 @@ final class LyricTimingEditorModel: ObservableObject {
         }
     }
 
+    /// Track time of the audio heard now, so taps stamp what the listener hears.
     func currentEditorPlaybackPosition(at now: Date = Date()) -> Double {
+        max(0.0, currentPlayerPosition(at: now) - heardAudioLag)
+    }
+
+    private func currentPlayerPosition(at now: Date = Date()) -> Double {
         if let scrubPreviewPosition {
             return scrubPreviewPosition
         }
@@ -501,6 +507,12 @@ final class LyricTimingEditorModel: ObservableObject {
             return state.currentPlaybackPosition(at: now)
         }
         return pausedPlaybackPosition
+    }
+
+    /// Track seconds the heard audio trails the live player by; seeks stay in player time.
+    private var heardAudioLag: Double {
+        guard scrubPreviewPosition == nil, isPlaying, state.currentTrack?.id == activeTrack?.id else { return 0.0 }
+        return state.activeOutputLatencyCompensation * state.playbackRate
     }
 
     /// Clamps seeks that would cross past the end of the active track/chapter so dragging past the
@@ -916,8 +928,8 @@ final class LyricTimingEditorModel: ObservableObject {
               scrubPreviewPosition == nil,
               let range = activeLoopRange()
         else { return }
-        let pos = currentEditorPlaybackPosition()
-        if pos < range.lowerBound || pos >= range.upperBound {
+        let playerPosition = currentPlayerPosition()
+        if playerPosition < range.lowerBound || playerPosition - heardAudioLag >= range.upperBound {
             issueLoopSeek(to: range.lowerBound, now: Date())
         }
     }
@@ -926,6 +938,12 @@ final class LyricTimingEditorModel: ObservableObject {
     /// the player advances even at elevated browser playback rates (up to 4x).
     private func trackEndSafetyMargin() -> Double {
         0.6 * max(1, loopPlaybackRate)
+    }
+
+    /// Player time the loop must seek back before; the heard position trails it by the output latency.
+    private func playerLoopCeiling() -> Double? {
+        guard let duration = activeTrack?.duration, duration.isFinite, duration > 1.0 else { return nil }
+        return duration - trackEndSafetyMargin()
     }
 
     func activeLoopRange() -> ClosedRange<Double>? {
@@ -966,7 +984,10 @@ final class LyricTimingEditorModel: ObservableObject {
               scrubPreviewPosition == nil,
               let range = activeLoopRange()
         else { return }
-        let outOfRange = (loopMode == .line && position < range.lowerBound - 0.5) || position >= range.upperBound
+        // Right after a loop seek the line start is still in the output path, so compare the start in player time.
+        let playerPosition = position + heardAudioLag
+        let pastTrackEnd = playerLoopCeiling().map { playerPosition >= $0 } ?? false
+        let outOfRange = (loopMode == .line && playerPosition < range.lowerBound - 0.5) || position >= range.upperBound || pastTrackEnd
         if let inFlight = inFlightLoopSeek {
             let anchorInRange = state.playbackAnchorPosition < range.upperBound
                 && (loopMode != .line || state.playbackAnchorPosition >= range.lowerBound - 0.5)
@@ -1083,7 +1104,7 @@ final class LyricTimingEditorModel: ObservableObject {
     }
 
     func nudgePlayback(by delta: Double) {
-        seek(to: max(0.0, currentEditorPlaybackPosition() + delta))
+        seek(to: max(0.0, currentPlayerPosition() + delta))
     }
 
     func stampNow() {

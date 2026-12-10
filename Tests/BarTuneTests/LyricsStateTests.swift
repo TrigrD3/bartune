@@ -165,6 +165,61 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(state.currentPlaybackPosition(at: duringWord), 2.5, accuracy: 1e-5)
     }
 
+    func testOffsetMenuHeaderReadsOffInsteadOfTheStoredOffsetForCustomLyrics() {
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.5, showsCustomLyrics: false), "Sync Offset: +0.5s")
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: -1.0, showsCustomLyrics: false), "Sync Offset: -1.0s")
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.5, showsCustomLyrics: true), "Sync Offset: Off for Custom Lyrics")
+    }
+
+    func testTimingOffsetShiftsFetchedLyricsButNeverCustomLyrics() async throws {
+        let (state, _) = makeIsolatedState()
+        state.audioSyncEngine = .off
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("offset-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let lyricsCache = LyricsDiskCache(directory: directory.appendingPathComponent("lyrics", isDirectory: true))
+        let track = TrackInfo(id: "spotify:track:offset", title: "Offset", artist: "Band", album: "", duration: 200, artworkURL: nil)
+        lyricsCache.save(trackId: track.id, lines: [LyricLine(id: 0, timestamp: 10, text: "Fetched line")])
+        let appDelegate = AppDelegate(
+            state: state,
+            lyricsFetcher: LyricsFetcher(diskCache: lyricsCache),
+            audioSyncCache: AudioSyncedLyricsCache(directory: directory.appendingPathComponent("sync", isDirectory: true)),
+            customLyricsStore: CustomLyricsStore(directory: directory.appendingPathComponent("custom", isDirectory: true))
+        )
+        let offsetItems = ["nudgeEarlier", "nudgeLater", "resetOffset"].map { name in
+            let item = NSMenuItem(title: name, action: NSSelectorFromString(name), keyEquivalent: "")
+            item.target = appDelegate
+            return item
+        }
+        let lineView = KaraokeLineView(
+            text: "", state: state, font: .body, unsungColor: .gray, sungColor: .white,
+            karaokeEnabled: true, isPlaying: true, lowCPUMode: false
+        )
+        // The overlay builds the sweep, then refreshes its clock from state on each frame.
+        func sweepOffsets() -> [Double] {
+            let sweep = lineView.sweepView(for: CGSize(width: 200, height: 24))
+            return [sweep.offsetSeconds, sweep.refreshingClock(from: state).offsetSeconds]
+        }
+
+        appDelegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 12))
+        await appDelegate.waitForPendingFetch()
+        state.offsetSeconds = 0.6
+        XCTAssertEqual(state.displayPosition(for: 12), 12.6, accuracy: 1e-9)
+        XCTAssertEqual(sweepOffsets(), [0.6, 0.6])
+        XCTAssertTrue(offsetItems.allSatisfy(appDelegate.validateMenuItem))
+
+        let customLines = [LyricLine(id: 0, timestamp: 10.4, duration: 4, text: "Hand-timed line")]
+        try appDelegate.saveCustomLyrics(customLines, for: track)
+        XCTAssertEqual(state.displayPosition(for: 12), 12, accuracy: 1e-9, "Custom lines were timed by ear")
+        XCTAssertEqual(sweepOffsets(), [0, 0])
+        XCTAssertEqual(state.offsetSeconds, 0.6, accuracy: 1e-9, "The stored offset is kept")
+        XCTAssertFalse(offsetItems.contains(where: appDelegate.validateMenuItem))
+
+        appDelegate.selectLyricSource(.defaultSource, for: track, customLines: customLines)
+        XCTAssertEqual(state.displayPosition(for: 12), 12.6, accuracy: 1e-9)
+        XCTAssertEqual(sweepOffsets(), [0.6, 0.6])
+        XCTAssertTrue(offsetItems.allSatisfy(appDelegate.validateMenuItem))
+    }
+
     func testLyricReplacementUsesCompensatedDisplayPosition() {
         let (state, ud) = makeIsolatedState()
 

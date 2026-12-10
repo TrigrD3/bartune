@@ -108,6 +108,71 @@ final class TimingEditorInteractionTests: XCTestCase {
         XCTAssertEqual(model.session.nextLineIndex, 1)
     }
 
+    @MainActor
+    func testTapsStampTheHeardAudioWhileSeeksStartFromThePlayer() async {
+        var seeks: [Double] = []
+        let (state, model, _) = await makeEditor(onSeek: { _, seconds in seeks.append(seconds) })
+        state.outputLatencySeconds = 0.18
+        // A sample time in the future holds the player clock at 30 s.
+        state.updatePlayback(isPlaying: true, position: 30, playbackRate: 1, sampledAt: Date(timeIntervalSinceNow: 60))
+        await deliverEditorUpdates()
+
+        XCTAssertEqual(model.currentEditorPlaybackPosition(), 29.82, accuracy: 1e-9)
+        model.session.beginLinePass()
+        model.stampNow()
+        XCTAssertEqual(model.session.lines.first?.timestamp ?? -1, 29.82, accuracy: 1e-9)
+
+        model.nudgePlayback(by: 5)
+        XCTAssertEqual(seeks, [35])
+    }
+
+    @MainActor
+    func testLineLoopDoesNotSeekAgainWhileItsStartIsStillInTheOutputPath() async {
+        var seeks: [Double] = []
+        let (state, model, _) = await makeEditor(onSeek: { _, seconds in seeks.append(seconds) })
+        // Longer than the loop's 0.5 s grace before the line start, as on AirPlay.
+        state.outputLatencySeconds = 0.8
+        state.updatePlayback(isPlaying: true, position: 3, sampledAt: Date(timeIntervalSinceNow: 60))
+        await deliverEditorUpdates()
+        XCTAssertEqual(model.currentEditorPlaybackPosition(), 2.2, accuracy: 1e-9)
+
+        model.loopMode = .line
+        XCTAssertEqual(seeks, [], "The player already sits at the line start")
+        model.checkLoop(at: model.currentEditorPlaybackPosition(), now: Date().addingTimeInterval(1))
+        XCTAssertEqual(seeks, [], "The line start has not reached the speakers yet")
+        model.loopMode = .off
+    }
+
+    @MainActor
+    func testSongLoopSeeksBackBeforeThePlayerReachesTheTrackEndOnHighLatencyOutput() async {
+        var seeks: [Double] = []
+        let (state, model, _) = await makeEditor(onSeek: { _, seconds in seeks.append(seconds) })
+        state.outputLatencySeconds = 0.8
+        // Past the 0.6 s track-end margin in player time, while the heard audio is still before it.
+        state.updatePlayback(isPlaying: true, position: 119.5, sampledAt: Date(timeIntervalSinceNow: 60))
+        await deliverEditorUpdates()
+
+        model.loopMode = .song
+        model.checkLoop(at: model.currentEditorPlaybackPosition(), now: Date().addingTimeInterval(1))
+        XCTAssertEqual(seeks, [0])
+        model.loopMode = .off
+    }
+
+    @MainActor
+    func testLineLoopSeeksToAnEarlyLineWhileThePlayerIsStillBeforeIt() async {
+        var seeks: [Double] = []
+        let (state, model, _) = await makeEditor(onSeek: { _, seconds in seeks.append(seconds) })
+        state.outputLatencySeconds = 0.8
+        model.session.setLineTimestamp(at: 0, to: 0.6)
+        // The heard position clamps to 0 here, so adding the lag back would place the player at 0.8.
+        state.updatePlayback(isPlaying: true, position: 0, sampledAt: Date(timeIntervalSinceNow: 60))
+        await deliverEditorUpdates()
+
+        model.loopMode = .line
+        XCTAssertEqual(seeks, [0.6])
+        model.loopMode = .off
+    }
+
     func testTranslateAndNudgeLineBoundDeltaByEarliestTimedWord() {
         let initialWords = [
             EditableWord(text: "early ", timestamp: 0.25),
@@ -154,7 +219,10 @@ final class TimingEditorInteractionTests: XCTestCase {
     }
 
     @MainActor
-    private func makeEditor(engine: AudioSyncEngine = .off) async -> (LyricsState, LyricTimingEditorModel, TrackInfo) {
+    private func makeEditor(
+        engine: AudioSyncEngine = .off,
+        onSeek: @escaping (String, Double) -> Void = { _, _ in }
+    ) async -> (LyricsState, LyricTimingEditorModel, TrackInfo) {
         let defaults = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = engine
@@ -164,7 +232,7 @@ final class TimingEditorInteractionTests: XCTestCase {
         let model = LyricTimingEditorModel(
             state: state,
             customLyricsStore: CustomLyricsStore(directory: directory),
-            onSeek: { _, _ in },
+            onSeek: onSeek,
             onTogglePlayPause: { _ in },
             onSelectSource: { _, _, _ in [] },
             onSaveCustom: { _, _, _ in },

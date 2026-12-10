@@ -19,11 +19,11 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   LyricsFetcher.swift      # NetEase YRC & LRCLIB lyrics fetching and caching
   CustomLyricsStore.swift  # Application Support persistence for user-timed Custom lyrics & per-song source resolution
   LyricTimingSession.swift # Pure tap-stamping, word-splitting, nudging & duration-derivation model for the timing editor
-  LyricTimingEditorView.swift # Manual Lyric Timing Editor window (tap-to-time lines/words, fine-tune, per-song source picker)
+  LyricTimingEditorView.swift # Manual Lyric Timing Editor window (tap-to-time lines/words on the heard clock, player position − output latency, while seeks stay in player time; fine-tune, per-song source picker)
   LyricsForcedAligner.swift # Lyrics Alignment engine: CTC Viterbi of romanized lyrics over a Core ML acoustic model (Neural Engine by default; a model's `bartune.*` metadata can map its own vocabulary onto the aligner's letters and set an onset shift and spike allowance); syllable splits (Hangul, hanzi, Latin vowel groups) for Syllable Timing
   AudioChroma.swift        # Bounded 12-bin chroma profiles for Lyrics Alignment audio chunks; recovers timing for repeated passages against same-lyric locked lines
   AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`)
-  AudioOutputLatency.swift  # CoreAudio default-output latency monitoring for the overlay clock
+  AudioOutputLatency.swift  # CoreAudio default-output latency monitoring for the overlay and timing editor clocks
   ProcessTapAudioCapture.swift # macOS 14.2+ Core Audio Process Tap capture backend (resamples to target rate mid/side, tracks dynamic processes & HAL route changes)
   VocalSeparator.swift     # Optional Open-Unmix UMX-HQ isolation, shared stereo gain and spectral masks, resampling, and download-time Core ML compilation
   VocalWaveform.swift      # Voice-band vocal envelope (stereo centre-weighted) and word timing refinement for silence gating and held notes
@@ -74,7 +74,7 @@ Spotify / Apple Music (AppleScript + distributed notifications)
   → LyricsFetcher (NetEase YRC word-level sync → LRCLIB enhanced/standard LRC fallback; LRCLIB rows NetEase's LRC times within 0.15 s are marked corroborated, and unlocked alignment guesses on them yield to that timing; an instrumental version, marked by the title word or LRCLIB's `instrumental` flag on the exact match, gets no lyrics, while karaoke and off-vocal versions keep the original's)
   → Models (LRCParser / YRC) + Romanizer (CFStringTokenizer) + AlbumArtColorExtractor
   ↳ Audio sync (optional): Core Audio Process Taps (macOS 14.2+) / ScreenCaptureKit (macOS 13–14.1) stereo capture → optional Open-Unmix vocal isolation (full-mix fallback) → Lyrics Alignment words + VocalWaveform loudness + VocalPitch harmonicity + AudioChroma profiles → word refinement → LyricsAudioAligner → vocal onset locking & repeat timing recovery
-  → LyricsState (observable state, timing offset, hover/theme/precision/browser prefs)
+  → LyricsState (observable state, timing offset (fetched lyrics only; Custom lyrics are never shifted), hover/theme/precision/browser prefs)
   → OverlayWindowController + LyricsOverlayView (left-of-notch menu bar karaoke sweep)
 ```
 
