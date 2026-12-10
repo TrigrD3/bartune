@@ -755,6 +755,8 @@ struct AudioSampleBuffer: Sendable {
     private var sideStorage: [Float] = []
     private var sideHead: Int = 0
     private(set) var spans: [Span] = []
+    /// A gap mark kept while no span holds it; the next appended span takes it.
+    private var nextSpanFollowsDrop = false
 
     var count: Int { storage.count - sampleBufferHead }
     var sideCount: Int { sideStorage.count - sideHead }
@@ -780,12 +782,21 @@ struct AudioSampleBuffer: Sendable {
     }
 
     mutating func appendSpan(time: Double, followsDrop: Bool) {
-        spans.append(Span(offset: count, time: time, followsDrop: followsDrop))
+        spans.append(Span(offset: count, time: time, followsDrop: followsDrop || nextSpanFollowsDrop))
+        nextSpanFollowsDrop = false
     }
 
     mutating func clearFirstSpanDropFlag() {
         if !spans.isEmpty {
             spans[0].followsDrop = false
+        }
+    }
+
+    mutating func markFirstSpanDropFlag() {
+        if spans.isEmpty {
+            nextSpanFollowsDrop = true
+        } else {
+            spans[0].followsDrop = true
         }
     }
 
@@ -841,6 +852,7 @@ struct AudioSampleBuffer: Sendable {
         sideStorage.removeAll(keepingCapacity: keepingCapacity)
         sideHead = 0
         spans.removeAll(keepingCapacity: keepingCapacity)
+        nextSpanFollowsDrop = false
     }
 }
 
@@ -2245,9 +2257,15 @@ final class AudioSyncManager {
                 isFinal: isFinal,
                 startsNewSpan: startsNewSpan
             )
-            var words: [RecognizedAudioWord]
+            var words: [RecognizedAudioWord] = []
             do {
-                words = request.samples.isEmpty ? [] : try await engine.transcribe(request)
+                if startsNewSpan {
+                    // Finish the previous run before `transcribe` resets the aligner for the post-gap span.
+                    words += try engine.finishRun(continuesAfterGap: true)
+                }
+                if !request.samples.isEmpty {
+                    words += try await engine.transcribe(request)
+                }
                 if flushesRun {
                     words += try engine.finishRun(continuesAfterGap: true)
                 }
@@ -4976,9 +4994,15 @@ final class AudioSyncManager {
 
                 let requestPlaybackRate = chunkPlaybackRate
                 let chunkEnd = chunkStart + Double(frameCount) / sampleRate * requestPlaybackRate
+                let followsDrop = sampleBuffer.spans.first?.followsDrop == true
                 if !isFinal, !flushesRun, let reporter = chunkEngine as? LineAttemptReporting, !reporter.needsAudio(from: chunkStart, to: chunkEnd) {
                     sampleBuffer.removePrefix(frameCount, sampleRate: sampleRate, rate: chunkPlaybackRate)
-                    if frameCount != dropOffset { sampleBuffer.clearFirstSpanDropFlag() }
+                    if followsDrop {
+                        // The aligner never sees this audio, so the next chunk it gets still starts a new span.
+                        sampleBuffer.markFirstSpanDropFlag()
+                    } else if frameCount != dropOffset {
+                        sampleBuffer.clearFirstSpanDropFlag()
+                    }
                     if isFinal { sentFinalChunk = true }
                     batchSequence &+= 1
                     continue

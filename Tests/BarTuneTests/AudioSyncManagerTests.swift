@@ -6479,6 +6479,160 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertEqual(manager.bufferedSampleCount, 500)
     }
 
+    @MainActor
+    func testShortPauseResumeFinishesHeldRunBeforePostGapChunk() async {
+        let track = sampleTrack()
+        let source = threeLines()
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        cache.save(twoLockedRecord(trackId: track.id, source: source))
+
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 19.0
+        state.playbackAnchorDate = Date()
+
+        let requests = LockedBox<[AudioSyncManager.AudioChunkRequest]>([])
+        let engine = FakeChunkEngine(
+            confident: [2],
+            finishRun: { Self.words(for: source[2], at: 20.7) },
+            transcribe: { request in
+                requests.withLock { $0.append(request) }
+                return []
+            }
+        )
+        let fakeCapture = FakeAudioCapture()
+        var deps = makeDependencies(capture: fakeCapture, launchAligner: { _, _ in engine }, chunkDurationSeconds: 1.0)
+        deps.pausedTailFlushDelay = .seconds(10)
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: track, rawLines: source)
+        let started = await waitUntil { manager.isLiveSyncActive && fakeCapture.startCount == 1 }
+        XCTAssertTrue(started)
+
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 100), sampleRate: 100)
+        let chunked = await waitUntil { engine.callLog == ["chunk"] && !manager.isChunkProcessing && manager.bufferedSampleCount == 0 }
+        XCTAssertTrue(chunked, "calls \(engine.callLog)")
+        XCTAssertTrue(engine.hasHeldAudio)
+
+        state.updatePlayback(isPlaying: false, position: 21.0)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 21.0)
+        state.updatePlayback(isPlaying: true, position: 21.0)
+        manager.handlePlaybackStateChanged(isPlaying: true, position: 21.0)
+        let resumed = await waitUntil { fakeCapture.startCount == 2 }
+        XCTAssertTrue(resumed)
+
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 100), sampleRate: 100, startsNewSpan: true)
+        let postGapDone = await waitUntil { requests.withLock(\.count) == 2 && !manager.isChunkProcessing }
+        XCTAssertTrue(postGapDone, "calls \(engine.callLog)")
+        await manager.flushCacheOperations()
+
+        XCTAssertEqual(engine.callLog, ["chunk", "finishRunBeforeGap", "chunk"])
+        XCTAssertEqual(requests.withLock { $0.map(\.startsNewSpan) }, [false, true])
+        let persisted = cache.load(trackId: track.id)
+        XCTAssertEqual(persisted?.lockedLineIDs, [0, 1, 2])
+        XCTAssertEqual(persisted?.lines[2].timestamp ?? 0, 20.7, accuracy: 0.01)
+        XCTAssertEqual(persisted?.lines[2].words.map(\.text), ["Epsilon ", "zeta"])
+    }
+
+    @MainActor
+    func testPostGapSkippedChunkStillFinishesHeldRunBeforeNextNeededChunk() async {
+        await assertPostGapSkippedChunkFinishesHeldRun(splitDelivery: false)
+    }
+
+    /// The skipped chunk is all the audio buffered, so the gap mark has no span left to sit on.
+    @MainActor
+    func testPostGapSkippedChunkThatEmptiesTheBufferStillFinishesHeldRun() async {
+        await assertPostGapSkippedChunkFinishesHeldRun(splitDelivery: true)
+    }
+
+    @MainActor
+    private func assertPostGapSkippedChunkFinishesHeldRun(splitDelivery: Bool) async {
+        let track = sampleTrack()
+        let source = threeLines() + [LyricLine(id: 3, timestamp: 22.5, text: "Eta theta")]
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        let locked = twoLockedRecord(trackId: track.id, source: Array(source.prefix(3)))
+        let record = AudioSyncedLyricsRecord(
+            trackId: track.id,
+            engine: .lyricsAlignment,
+            syncedAt: locked.syncedAt,
+            medianOffset: locked.medianOffset,
+            alignedLineCount: locked.alignedLineCount,
+            sourceLineCount: source.count,
+            lines: locked.lines + [source[3]],
+            lockedLineIDs: locked.lockedLineIDs,
+            attemptedLineIDs: [],
+            lockedAtPlayStart: locked.lockedAtPlayStart,
+            newlyLockedLineIDs: []
+        )
+        cache.save(record)
+
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 19.0
+        state.playbackAnchorDate = Date()
+
+        let requests = LockedBox<[AudioSyncManager.AudioChunkRequest]>([])
+        let askedStarts = LockedBox<[Double]>([])
+        let engine = FakeChunkEngine(
+            confident: [2],
+            needsAudio: { start, _ in
+                askedStarts.withLock { $0.append(start) }
+                return start < 20.5 || start >= 21.5
+            },
+            finishRun: { Self.words(for: source[2], at: 20.7) },
+            transcribe: { request in
+                requests.withLock { $0.append(request) }
+                return []
+            }
+        )
+        let fakeCapture = FakeAudioCapture()
+        var deps = makeDependencies(capture: fakeCapture, launchAligner: { _, _ in engine }, chunkDurationSeconds: 1.0)
+        deps.pausedTailFlushDelay = .seconds(10)
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: track, rawLines: source)
+        let started = await waitUntil { manager.isLiveSyncActive && fakeCapture.startCount == 1 }
+        XCTAssertTrue(started)
+
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 100), sampleRate: 100)
+        let chunked = await waitUntil { engine.callLog == ["chunk"] && !manager.isChunkProcessing && manager.bufferedSampleCount == 0 }
+        XCTAssertTrue(chunked, "calls \(engine.callLog)")
+
+        state.updatePlayback(isPlaying: false, position: 21.0)
+        manager.handlePlaybackStateChanged(isPlaying: false, position: 21.0)
+        state.updatePlayback(isPlaying: true, position: 21.0)
+        manager.handlePlaybackStateChanged(isPlaying: true, position: 21.0)
+        let resumed = await waitUntil { fakeCapture.startCount == 2 }
+        XCTAssertTrue(resumed)
+
+        // First post-gap chunk (21.0-22.0) is skipped by needsAudio; the following chunk (22.0-23.0) runs.
+        if splitDelivery {
+            fakeCapture.emit(samples: [Float](repeating: 0.2, count: 100), sampleRate: 100, startsNewSpan: true)
+            let skipped = await waitUntil {
+                askedStarts.withLock { $0.contains { abs($0 - 21.0) < 0.05 } } && manager.bufferedSampleCount == 0
+            }
+            XCTAssertTrue(skipped, "asked \(askedStarts.withLock { $0 })")
+            // A second of playback later, the next audio arrives with nothing buffered before it.
+            state.updatePlayback(isPlaying: true, position: 22.0)
+            fakeCapture.emit(samples: [Float](repeating: 0.2, count: 100), sampleRate: 100)
+        } else {
+            fakeCapture.emit(samples: [Float](repeating: 0.2, count: 200), sampleRate: 100, startsNewSpan: true)
+        }
+        let postGapDone = await waitUntil { requests.withLock(\.count) == 2 && !manager.isChunkProcessing }
+        XCTAssertTrue(postGapDone, "calls \(engine.callLog)")
+        await manager.flushCacheOperations()
+
+        XCTAssertEqual(engine.callLog, ["chunk", "finishRunBeforeGap", "chunk"])
+        XCTAssertEqual(requests.withLock { $0.map(\.startsNewSpan) }, [false, true])
+        XCTAssertEqual(requests.withLock { $0.last?.chunkStartTime ?? 0 }, 22.0, accuracy: 0.05)
+        let persisted = cache.load(trackId: track.id)
+        XCTAssertEqual(persisted?.lockedLineIDs, [0, 1, 2])
+    }
+
     func testRawMixOutlierLineIDsFlagsOnlyLinesOffTheNeighbourOffset() {
         let lines = (0..<5).map { LyricLine(id: $0, timestamp: 20.0 + Double($0) * 5, text: "line \($0)") }
         func word(_ id: Int, at start: Double) -> RecognizedAudioWord {
