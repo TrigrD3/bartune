@@ -511,10 +511,17 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(listeningBadge?.isSynced, false)
         XCTAssertEqual(listeningBadge?.isAnimating, true)
 
-        let syncingBadge = AudioSyncStatus.syncing(engine: .lyricsAlignment, alignedLines: 3, totalLines: 10).overlayBadge
+        // A first play reads Listening even once lines align; only a play filling in a saved sync reads Syncing.
+        let firstPlay = AudioSyncStatus.syncing(engine: .lyricsAlignment, alignedLines: 3, totalLines: 10)
+        XCTAssertEqual(firstPlay.overlayBadge?.text, "Listening")
+        XCTAssertEqual(firstPlay.label, "Listening via \(AudioSyncEngine.lyricsAlignment.title) (3/10 lines)…")
+
+        let resumed = AudioSyncStatus.syncing(engine: .lyricsAlignment, alignedLines: 3, totalLines: 10, resumesSavedSync: true)
+        let syncingBadge = resumed.overlayBadge
         XCTAssertEqual(syncingBadge?.text, "Syncing")
         XCTAssertEqual(syncingBadge?.isSynced, false)
         XCTAssertEqual(syncingBadge?.isAnimating, true)
+        XCTAssertEqual(resumed.label, "Syncing via \(AudioSyncEngine.lyricsAlignment.title) (3/10 lines)…")
     }
 
     func testSettledLineIDsOnlyReopensLinesNearNewlyLockedAnchors() {

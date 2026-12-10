@@ -35,7 +35,9 @@ struct OverlaySyncBadge: Equatable, Sendable {
 enum AudioSyncStatus: Equatable, Sendable {
     case idle
     case cached(AudioSyncEngine)
-    case syncing(engine: AudioSyncEngine, alignedLines: Int, totalLines: Int)
+    /// `resumesSavedSync`: this play fills in a sync saved by an earlier play. The label is set when the
+    /// play starts, so a first play reads Listening throughout and never flips to Syncing mid-song.
+    case syncing(engine: AudioSyncEngine, alignedLines: Int, totalLines: Int, resumesSavedSync: Bool = false)
     /// Lyrics Alignment stopped listening: another play would hear the same audio, so it can't lock more lines.
     case settled(engine: AudioSyncEngine, lockedLines: Int, totalLines: Int)
     case permissionRequired(String)
@@ -66,10 +68,10 @@ enum AudioSyncStatus: Equatable, Sendable {
             return OverlaySyncBadge(symbolName: "checkmark.circle.fill", text: "Synced", isSynced: true, isAnimating: false)
         case let .settled(_, locked, total):
             return OverlaySyncBadge(symbolName: "checkmark.circle", text: "Synced \(locked)/\(total)", isSynced: false, isAnimating: false)
-        case let .syncing(_, aligned, _):
+        case let .syncing(_, _, _, resumesSavedSync):
             return OverlaySyncBadge(
                 symbolName: "waveform",
-                text: aligned > 0 ? "Syncing" : "Listening",
+                text: resumesSavedSync ? "Syncing" : "Listening",
                 isSynced: false,
                 isAnimating: true
             )
@@ -86,11 +88,12 @@ enum AudioSyncStatus: Equatable, Sendable {
             return "Cached (\(engine.title))"
         case let .settled(engine, locked, total):
             return "Cached (\(engine.title), \(locked)/\(total) lines locked)"
-        case let .syncing(engine, aligned, total):
+        case let .syncing(engine, aligned, total, resumesSavedSync):
+            let verb = resumesSavedSync ? "Syncing" : "Listening"
             if aligned > 0 {
-                return "Syncing via \(engine.title) (\(aligned)/\(total) lines)…"
+                return "\(verb) via \(engine.title) (\(aligned)/\(total) lines)…"
             }
-            return "Listening via \(engine.title)…"
+            return "\(verb) via \(engine.title)…"
         case let .permissionRequired(detail):
             return detail
         case let .unavailable(detail):

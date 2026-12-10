@@ -408,6 +408,7 @@ final class AudioSyncManagerTests: XCTestCase {
 
         XCTAssertTrue(synced)
         XCTAssertEqual(state.audioSyncStatus, .syncing(engine: .lyricsAlignment, alignedLines: 1, totalLines: 2))
+        XCTAssertEqual(state.audioSyncStatus.overlayBadge?.text, "Listening", "a first play keeps Listening after its first line aligns")
         XCTAssertEqual(state.rawLyricLines.first?.timestamp ?? 0, 11.0, accuracy: 0.01)
     }
 
@@ -2612,7 +2613,7 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertTrue(fiveHeard)
         await manager.flushCacheOperations()
         XCTAssertEqual(cache.load(trackId: sampleTrack().id)?.alignedLineCount, 5)
-        XCTAssertEqual(state.audioSyncStatus, .syncing(engine: .lyricsAlignment, alignedLines: 5, totalLines: 10))
+        XCTAssertEqual(state.audioSyncStatus, .syncing(engine: .lyricsAlignment, alignedLines: 5, totalLines: 10, resumesSavedSync: true))
 
         // Chunk 2 hears garbled speech overlapping prior line 0; accepted session lines must remain preserved.
         let garbledLine0 = [
@@ -2632,7 +2633,7 @@ final class AudioSyncManagerTests: XCTestCase {
 
         await manager.flushCacheOperations()
         XCTAssertEqual(cache.load(trackId: sampleTrack().id)?.alignedLineCount, 5, "a weaker later revision must not overwrite the 5-line cache")
-        XCTAssertEqual(state.audioSyncStatus, .syncing(engine: .lyricsAlignment, alignedLines: 5, totalLines: 10))
+        XCTAssertEqual(state.audioSyncStatus, .syncing(engine: .lyricsAlignment, alignedLines: 5, totalLines: 10, resumesSavedSync: true))
     }
 
     // MARK: - #113: Unrelated speech around a single common word stays absent from displayed & cached lyrics
