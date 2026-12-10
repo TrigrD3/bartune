@@ -218,3 +218,14 @@ test('release.yml publish-stable builds descriptive release notes with PR read p
   assert.match(publishJob, /node \.github\/scripts\/build-release-notes\.mjs/);
   assert.match(publishJob, /body_path:\s*release-notes\.md/);
 });
+
+test('release.yml signs DMGs only in the publish jobs, never in the build job that runs PR code (#328)', () => {
+  const release = readWorkflow('release.yml');
+  assert.doesNotMatch(extractJobBlock(release, 'build'), /UPDATE_SIGNING_KEY|sign-release/);
+  for (const job of ['publish-stable', 'publish-main']) {
+    const block = extractJobBlock(release, job);
+    assert.match(block, /UPDATE_SIGNING_KEY:\s*\$\{\{\s*secrets\.UPDATE_SIGNING_KEY\s*\}\}/, `${job} must pass the signing key`);
+    assert.match(block, /node \.github\/scripts\/sign-release\.mjs/, `${job} must sign the DMG`);
+    assert.match(block, /(\.dmg|\$DMG)\.sig\b/, `${job} must publish the .sig`);
+  }
+});

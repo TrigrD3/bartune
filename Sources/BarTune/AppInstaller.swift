@@ -8,6 +8,7 @@ enum AppInstallError: LocalizedError, Equatable {
     case mountFailed(String)
     case appNotFoundInImage
     case bundleIdentifierMismatch(expected: String, found: String?)
+    case versionMismatch(expected: String, found: String?)
     case codeSignatureInvalid(String)
     case replaceFailed(String)
 
@@ -25,6 +26,8 @@ enum AppInstallError: LocalizedError, Equatable {
             return "The downloaded disk image doesn't contain BarTune.app."
         case let .bundleIdentifierMismatch(expected, found):
             return "The app in the disk image is \(found ?? "unidentified"), not \(expected)."
+        case let .versionMismatch(expected, found):
+            return "The app in the disk image is version \(found ?? "unknown"), not \(expected), so it wasn't installed."
         case let .codeSignatureInvalid(detail):
             return "The downloaded app failed code signature verification: \(detail)"
         case let .replaceFailed(detail):
@@ -86,7 +89,8 @@ struct AppInstaller: Sendable {
     }
 
     /// Mounts a verified DMG, then swaps its BarTune.app in for the installed one.
-    func install(dmgURL: URL) throws {
+    /// `expectedVersion` is the release offered: the signature covers only the DMG, not the tag it was posted under.
+    func install(dmgURL: URL, expectedVersion: AppVersion) throws {
         if let blocker = installBlocker() {
             throw blocker
         }
@@ -118,6 +122,10 @@ struct AppInstaller: Sendable {
         let foundIdentifier = info?["CFBundleIdentifier"] as? String
         guard foundIdentifier == bundleIdentifier else {
             throw AppInstallError.bundleIdentifierMismatch(expected: bundleIdentifier, found: foundIdentifier)
+        }
+        let foundVersion = info?["CFBundleShortVersionString"] as? String
+        guard foundVersion.flatMap(AppVersion.init) == expectedVersion else {
+            throw AppInstallError.versionMismatch(expected: expectedVersion.formatted, found: foundVersion)
         }
         if verifyCodeSignature {
             do {

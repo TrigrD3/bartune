@@ -185,6 +185,7 @@ struct AppReleaseInfo: Equatable, Sendable {
     let htmlURL: URL
     let dmgAsset: AppReleaseAsset?
     let checksumAssetURL: URL?
+    let signatureAssetURL: URL?
 
     /// The installer can only be downloaded when it has a checksum to verify against.
     var canDownload: Bool {
@@ -203,6 +204,7 @@ enum AppUpdateError: LocalizedError, Equatable, Sendable {
     case invalidChecksumFile
     case missingChecksum
     case checksumMismatch
+    case unsignedUpdate
     case unsupportedArchitecture
 
     var errorDescription: String? {
@@ -228,6 +230,8 @@ enum AppUpdateError: LocalizedError, Equatable, Sendable {
             return "The release has no SHA-256 checksum, so the installer was not downloaded."
         case .checksumMismatch:
             return "Downloaded installer failed SHA-256 verification and was discarded."
+        case .unsignedUpdate:
+            return "This update isn't signed by BarTune, so it wasn't installed."
         case .unsupportedArchitecture:
             return "BarTune releases are built for Apple Silicon only. Build from source to update on an Intel Mac."
         }
@@ -368,16 +372,10 @@ enum AppReleaseParser {
         let preferredDMG = validDMGs.first { $0.name == expectedDMGName }
 
         var checksumAssetURL: URL?
+        var signatureAssetURL: URL?
         if let dmg = preferredDMG {
-            let expectedChecksumName = "\(dmg.name).sha256"
-            if let checksumDTO = assets.first(where: {
-                AppReleaseURLValidator.isSafeFilename($0.name)
-                    && $0.name == expectedChecksumName
-            }),
-                let url = URL(string: checksumDTO.browserDownloadURL),
-                AppReleaseURLValidator.isTrustedDownloadURL(url) {
-                checksumAssetURL = url
-            }
+            checksumAssetURL = trustedAssetURL(named: "\(dmg.name).sha256", in: assets)
+            signatureAssetURL = trustedAssetURL(named: "\(dmg.name).sig", in: assets)
         }
 
         let trimmedName = dto.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -389,8 +387,20 @@ enum AppReleaseParser {
             name: releaseName,
             htmlURL: htmlURL,
             dmgAsset: preferredDMG,
-            checksumAssetURL: checksumAssetURL
+            checksumAssetURL: checksumAssetURL,
+            signatureAssetURL: signatureAssetURL
         )
+    }
+
+    private static func trustedAssetURL(named name: String, in assets: [GitHubReleaseAssetDTO]) -> URL? {
+        guard let asset = assets.first(where: {
+            AppReleaseURLValidator.isSafeFilename($0.name)
+                && $0.name == name
+        }),
+            let url = URL(string: asset.browserDownloadURL),
+            AppReleaseURLValidator.isTrustedDownloadURL(url)
+        else { return nil }
+        return url
     }
 
     private static func releaseVersion(fromDMGName name: String) -> AppVersion? {
@@ -462,11 +472,16 @@ struct AppUpdateService: Sendable {
     static let mainChannelReleaseURLString = "https://api.github.com/repos/TrigrD3/bartune/releases/tags/\(mainChannelTag)"
     static let repositoryURLString = "https://github.com/TrigrD3/bartune"
     static let releasesPageURLString = "https://github.com/TrigrD3/bartune/releases"
+    /// Public half of the `UPDATE_SIGNING_KEY` secret that release.yml signs every published DMG with.
+    static let releasePublicKey = try! Curve25519.Signing.PublicKey(
+        rawRepresentation: Data(base64Encoded: "lNxdUDo9mMv+M/UN15fvP0OK6nYdhRrV01kAqLKJrmo=")! // swiftlint:disable:this force_unwrapping
+    )
 
     private let dataLoader: DataLoader
-    private let checksumDataLoader: DataLoader
+    private let assetDataLoader: DataLoader
     private let fileDownloader: FileDownloader
     private let destinationDirectory: DestinationProvider
+    private let publicKey: Curve25519.Signing.PublicKey
 
     private final class TrustedDownloadDelegate: NSObject, URLSessionTaskDelegate, Sendable {
         // swiftlint:disable unneeded_escaping
@@ -496,12 +511,14 @@ struct AppUpdateService: Sendable {
     init(
         dataLoader: DataLoader? = nil,
         fileDownloader: @escaping FileDownloader = { try await AppUpdateService.trustedDownloadSession.download(for: $0) },
-        destinationDirectory: @escaping DestinationProvider = { AppUpdateService.defaultDownloadsDirectory() }
+        destinationDirectory: @escaping DestinationProvider = { AppUpdateService.defaultDownloadsDirectory() },
+        publicKey: Curve25519.Signing.PublicKey = AppUpdateService.releasePublicKey
     ) {
         self.dataLoader = dataLoader ?? { try await URLSession.shared.data(for: $0) }
-        self.checksumDataLoader = dataLoader ?? { try await AppUpdateService.trustedDownloadSession.data(for: $0) }
+        self.assetDataLoader = dataLoader ?? { try await AppUpdateService.trustedDownloadSession.data(for: $0) }
         self.fileDownloader = fileDownloader
         self.destinationDirectory = destinationDirectory
+        self.publicKey = publicKey
     }
 
     static func defaultDownloadsDirectory() -> URL {
@@ -552,16 +569,21 @@ struct AppUpdateService: Sendable {
             checksumAssetURL: release.checksumAssetURL,
             userAgentVersion: userAgentVersion
         )
+        guard let signatureAssetURL = release.signatureAssetURL else {
+            throw AppUpdateError.unsignedUpdate
+        }
+        let signatureFile = try await fetchReleaseFile(at: signatureAssetURL, userAgentVersion: userAgentVersion)
 
         let destDir = destinationDirectory()
         try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
 
         let existingURL = destDir.appendingPathComponent(asset.name)
         if FileManager.default.fileExists(atPath: existingURL.path) {
-            let existingHash = try? await Task.detached(priority: .utility) {
-                try Self.sha256Hex(ofFileAt: existingURL)
+            let existingDigest = try? await Task.detached(priority: .utility) {
+                try Self.sha256Digest(ofFileAt: existingURL)
             }.value
-            if existingHash == expectedSHA256 {
+            if let existingDigest, Self.hexString(existingDigest) == expectedSHA256 {
+                try verifySignature(signatureFile, of: existingDigest)
                 return existingURL
             }
         }
@@ -590,12 +612,13 @@ struct AppUpdateService: Sendable {
             }
         }
 
-        let actualSHA256 = try await Task.detached(priority: .utility) {
-            try Self.sha256Hex(ofFileAt: tempURL)
+        let actualDigest = try await Task.detached(priority: .utility) {
+            try Self.sha256Digest(ofFileAt: tempURL)
         }.value
-        guard actualSHA256 == expectedSHA256 else {
+        guard Self.hexString(actualDigest) == expectedSHA256 else {
             throw AppUpdateError.checksumMismatch
         }
+        try verifySignature(signatureFile, of: actualDigest)
 
         let finalURL = Self.uniqueDestinationURL(in: destDir, preferredName: asset.name)
         try FileManager.default.moveItem(at: tempURL, to: finalURL)
@@ -615,14 +638,25 @@ struct AppUpdateService: Sendable {
         guard let checksumAssetURL else {
             throw AppUpdateError.missingChecksum
         }
-        guard AppReleaseURLValidator.isTrustedDownloadURL(checksumAssetURL) else {
-            throw AppUpdateError.untrustedURL(checksumAssetURL.absoluteString)
+
+        let data = try await fetchReleaseFile(at: checksumAssetURL, userAgentVersion: userAgentVersion)
+        guard let text = String(data: data, encoding: .utf8),
+              let parsed = AppReleaseParser.parseSHA256File(text, expectedFilename: asset.name)
+        else {
+            throw AppUpdateError.invalidChecksumFile
+        }
+        return parsed
+    }
+
+    private func fetchReleaseFile(at url: URL, userAgentVersion: String) async throws -> Data {
+        guard AppReleaseURLValidator.isTrustedDownloadURL(url) else {
+            throw AppUpdateError.untrustedURL(url.absoluteString)
         }
 
-        var request = URLRequest(url: checksumAssetURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("BarTune/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await checksumDataLoader(request)
+        let (data, response) = try await assetDataLoader(request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             if (300...399).contains(http.statusCode),
                let location = http.value(forHTTPHeaderField: "Location") {
@@ -633,16 +667,24 @@ struct AppUpdateService: Sendable {
         if let finalResponseURL = response.url, !AppReleaseURLValidator.isTrustedDownloadURL(finalResponseURL) {
             throw AppUpdateError.untrustedURL(finalResponseURL.absoluteString)
         }
+        return data
+    }
 
-        guard let text = String(data: data, encoding: .utf8),
-              let parsed = AppReleaseParser.parseSHA256File(text, expectedFilename: asset.name)
+    /// The `.sig` file is one line of base64: an Ed25519 signature over the DMG's 32-byte SHA-256 digest.
+    private func verifySignature(_ signatureFile: Data, of digest: SHA256.Digest) throws {
+        guard let text = String(data: signatureFile, encoding: .utf8),
+              let signature = Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              publicKey.isValidSignature(signature, for: Data(digest))
         else {
-            throw AppUpdateError.invalidChecksumFile
+            throw AppUpdateError.unsignedUpdate
         }
-        return parsed
     }
 
     static func sha256Hex(ofFileAt url: URL) throws -> String {
+        try hexString(sha256Digest(ofFileAt: url))
+    }
+
+    static func sha256Digest(ofFileAt url: URL) throws -> SHA256.Digest {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
 
@@ -650,7 +692,11 @@ struct AppUpdateService: Sendable {
         while let chunk = try handle.read(upToCount: 65536), !chunk.isEmpty {
             hasher.update(data: chunk)
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return hasher.finalize()
+    }
+
+    private static func hexString(_ digest: SHA256.Digest) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
     }
 
     static func uniqueDestinationURL(in directory: URL, preferredName: String) -> URL {
@@ -866,6 +912,10 @@ final class AppUpdaterModel: ObservableObject {
                 guard id == operationID else { return }
                 // Retrying would fetch the same unreadable checksum file.
                 state = .failed(message: AppUpdateError.invalidChecksumFile.localizedDescription, release: nil)
+            } catch AppUpdateError.unsignedUpdate {
+                guard id == operationID else { return }
+                // Retrying would fetch the same missing or invalid signature.
+                state = .failed(message: AppUpdateError.unsignedUpdate.localizedDescription, release: nil)
             } catch AppUpdateError.httpError(404) where channel == .main {
                 guard id == operationID else { return }
                 // A newer push replaced this build's assets; retrying the same URL can't succeed.
@@ -890,7 +940,7 @@ final class AppUpdaterModel: ObservableObject {
         return Task {
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try installer.install(dmgURL: fileURL)
+                    try installer.install(dmgURL: fileURL, expectedVersion: release.version)
                 }.value
             } catch {
                 guard id == operationID else { return }

@@ -4,6 +4,9 @@ import Foundation
 import XCTest
 
 final class AppUpdaterTests: XCTestCase {
+    /// Throwaway release key; services under test trust its public half instead of the built-in key.
+    private let signingKey = Curve25519.Signing.PrivateKey()
+
     func testParsesAndComparesSemanticVersions() throws {
         let v040 = try XCTUnwrap(AppVersion("0.4.0"))
         let v040Tag = try XCTUnwrap(AppVersion("v0.4.0"))
@@ -99,6 +102,11 @@ final class AppUpdaterTests: XCTestCase {
               "name": "BarTune-0.4.0.dmg.sha256",
               "browser_download_url": "https://github.com/TrigrD3/bartune/releases/download/v0.4.0/BarTune-0.4.0.dmg.sha256",
               "size": 84
+            },
+            {
+              "name": "BarTune-0.4.0.dmg.sig",
+              "browser_download_url": "https://github.com/TrigrD3/bartune/releases/download/v0.4.0/BarTune-0.4.0.dmg.sig",
+              "size": 89
             }
           ]
         }
@@ -116,6 +124,16 @@ final class AppUpdaterTests: XCTestCase {
             release.checksumAssetURL?.absoluteString,
             "https://github.com/TrigrD3/bartune/releases/download/v0.4.0/BarTune-0.4.0.dmg.sha256"
         )
+        XCTAssertEqual(
+            release.signatureAssetURL?.absoluteString,
+            "https://github.com/TrigrD3/bartune/releases/download/v0.4.0/BarTune-0.4.0.dmg.sig"
+        )
+
+        let untrustedSignature = json.replacingOccurrences(
+            of: "https://github.com/TrigrD3/bartune/releases/download/v0.4.0/BarTune-0.4.0.dmg.sig",
+            with: "https://evil.example.com/BarTune-0.4.0.dmg.sig"
+        )
+        XCTAssertNil(try AppReleaseParser.parseLatestRelease(data: Data(untrustedSignature.utf8)).signatureAssetURL)
     }
 
     func testIgnoresDMGsThatAreNotTheVersionedBarTuneInstaller() throws {
@@ -240,11 +258,16 @@ final class AppUpdaterTests: XCTestCase {
         let hashA = sha256Hex(payloadA)
         let destA = tempRoot.appendingPathComponent("dest-a", isDirectory: true)
         let releaseA = try makeSampleRelease(sha256Digest: hashA, checksumAssetURL: nil)
+        let signatureA = try signatureFile(for: payloadA)
 
         let serviceA = AppUpdateService(
-            dataLoader: { _ in
-                XCTFail("Unexpected dataLoader call when inline digest is present")
-                throw AppUpdateError.invalidResponse
+            dataLoader: { request in
+                let url = try XCTUnwrap(request.url)
+                guard url.pathExtension == "sig" else {
+                    XCTFail("Unexpected checksum request when inline digest is present")
+                    throw AppUpdateError.invalidResponse
+                }
+                return try (signatureA, self.httpResponse(url: url, statusCode: 200))
             },
             fileDownloader: { request in
                 let tempFile = tempRoot.appendingPathComponent("download-a-\(UUID().uuidString).tmp")
@@ -252,7 +275,8 @@ final class AppUpdaterTests: XCTestCase {
                 let response = try self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200)
                 return (tempFile, response)
             },
-            destinationDirectory: { destA }
+            destinationDirectory: { destA },
+            publicKey: signingKey.publicKey
         )
 
         let resultA = try await serviceA.downloadUpdate(for: releaseA)
@@ -266,11 +290,13 @@ final class AppUpdaterTests: XCTestCase {
             URL(string: "https://github.com/TrigrD3/bartune/releases/download/v0.4.0/BarTune-0.4.0.dmg.sha256")
         )
         let releaseB = try makeSampleRelease(sha256Digest: nil, checksumAssetURL: checksumURL)
+        let signatureB = try signatureFile(for: payloadB)
 
         let serviceB = AppUpdateService(
             dataLoader: { request in
-                let response = try self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200)
-                return (Data("\(hashB)  BarTune-0.4.0.dmg\n".utf8), response)
+                let url = try XCTUnwrap(request.url)
+                let body = url.pathExtension == "sig" ? signatureB : Data("\(hashB)  BarTune-0.4.0.dmg\n".utf8)
+                return try (body, self.httpResponse(url: url, statusCode: 200))
             },
             fileDownloader: { request in
                 let tempFile = tempRoot.appendingPathComponent("download-b-\(UUID().uuidString).tmp")
@@ -278,7 +304,8 @@ final class AppUpdaterTests: XCTestCase {
                 let response = try self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200)
                 return (tempFile, response)
             },
-            destinationDirectory: { destB }
+            destinationDirectory: { destB },
+            publicKey: signingKey.publicKey
         )
 
         let resultB = try await serviceB.downloadUpdate(for: releaseB)
@@ -340,14 +367,19 @@ final class AppUpdaterTests: XCTestCase {
         let expectedHash = sha256Hex(Data("expected-dmg".utf8))
         let release = try makeSampleRelease(sha256Digest: expectedHash, checksumAssetURL: nil)
         let tempFileURL = tempRoot.appendingPathComponent("corrupt.tmp")
+        let signature = try signatureFile(for: Data("expected-dmg".utf8))
 
         let service = AppUpdateService(
+            dataLoader: { request in
+                try (signature, self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200))
+            },
             fileDownloader: { request in
                 try Data("corrupted-bytes".utf8).write(to: tempFileURL)
                 let response = try self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200)
                 return (tempFileURL, response)
             },
-            destinationDirectory: { destDir }
+            destinationDirectory: { destDir },
+            publicKey: signingKey.publicKey
         )
 
         do {
@@ -375,16 +407,22 @@ final class AppUpdaterTests: XCTestCase {
 
         let existingFile = destDir.appendingPathComponent("BarTune-0.4.0.dmg")
         try expectedPayload.write(to: existingFile)
+        let signature = try signatureFile(for: expectedPayload)
+        let signatureLoader: AppUpdateService.DataLoader = { request in
+            try (signature, self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200))
+        }
 
         let downloadCount = LockedBox(0)
         let serviceReuse = AppUpdateService(
+            dataLoader: signatureLoader,
             fileDownloader: { request in
                 downloadCount.withLock { $0 += 1 }
                 let tmp = tempRoot.appendingPathComponent("unused.tmp")
                 try expectedPayload.write(to: tmp)
                 return try (tmp, self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200))
             },
-            destinationDirectory: { destDir }
+            destinationDirectory: { destDir },
+            publicKey: signingKey.publicKey
         )
 
         let reusedResult = try await serviceReuse.downloadUpdate(for: release)
@@ -395,13 +433,15 @@ final class AppUpdaterTests: XCTestCase {
         try differentContent.write(to: existingFile)
 
         let serviceUnique = AppUpdateService(
+            dataLoader: signatureLoader,
             fileDownloader: { request in
                 downloadCount.withLock { $0 += 1 }
                 let tmp = tempRoot.appendingPathComponent("fresh-\(UUID().uuidString).tmp")
                 try expectedPayload.write(to: tmp)
                 return try (tmp, self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200))
             },
-            destinationDirectory: { destDir }
+            destinationDirectory: { destDir },
+            publicKey: signingKey.publicKey
         )
 
         let uniqueResult = try await serviceUnique.downloadUpdate(for: release)
@@ -411,8 +451,103 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertEqual(downloadCount.withLock { $0 }, 1)
     }
 
+    func testDownloadUpdateRefusesInstallerWithoutAValidReleaseSignature() async throws {
+        let tempRoot = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let destDir = tempRoot.appendingPathComponent("downloads", isDirectory: true)
+        let payload = Data("bartune-0.4.0-dmg".utf8)
+        let release = try makeSampleRelease(sha256Digest: sha256Hex(payload), checksumAssetURL: nil)
+        let downloadCount = LockedBox(0)
+
+        func download(_ release: AppReleaseInfo, signature: Data, trusting publicKey: Curve25519.Signing.PublicKey) async throws -> URL {
+            let service = AppUpdateService(
+                dataLoader: { request in
+                    try (signature, self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200))
+                },
+                fileDownloader: { request in
+                    downloadCount.withLock { $0 += 1 }
+                    let tmp = tempRoot.appendingPathComponent("download-\(UUID().uuidString).tmp")
+                    try payload.write(to: tmp)
+                    return try (tmp, self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200))
+                },
+                destinationDirectory: { destDir },
+                publicKey: publicKey
+            )
+            return try await service.downloadUpdate(for: release)
+        }
+
+        let refused: [(String, AppReleaseInfo, Data, Curve25519.Signing.PublicKey)] = try [
+            ("no .sig asset", makeSampleRelease(sha256Digest: sha256Hex(payload), checksumAssetURL: nil, signed: false), Data(), signingKey.publicKey),
+            ("signed by another key", release, signatureFile(for: payload), AppUpdateService.releasePublicKey),
+            ("signature over a different digest", release, signatureFile(for: Data("other-dmg".utf8)), signingKey.publicKey),
+            ("not base64", release, Data("not a signature".utf8), signingKey.publicKey),
+        ]
+        for (label, candidate, signature, publicKey) in refused {
+            do {
+                _ = try await download(candidate, signature: signature, trusting: publicKey)
+                XCTFail("Expected \(label) to be refused")
+            } catch {
+                XCTAssertEqual(error as? AppUpdateError, .unsignedUpdate, label)
+            }
+        }
+        // A release without a .sig is refused before its DMG is downloaded.
+        XCTAssertEqual(downloadCount.withLock { $0 }, 3)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destDir.path), [])
+
+        let downloaded = try await download(release, signature: signatureFile(for: payload), trusting: signingKey.publicKey)
+        XCTAssertEqual(try Data(contentsOf: downloaded), payload)
+
+        // The matching copy now in Downloads isn't reused under an invalid signature either.
+        do {
+            _ = try await download(release, signature: signatureFile(for: Data("other-dmg".utf8)), trusting: signingKey.publicKey)
+            XCTFail("Expected the existing download to be refused")
+        } catch {
+            XCTAssertEqual(error as? AppUpdateError, .unsignedUpdate)
+        }
+        XCTAssertEqual(downloadCount.withLock { $0 }, 4)
+    }
+
     @MainActor
-    func testUpdaterModelTransitionsForAvailableUpToDateDevBuildAndRetry() async {
+    func testUpdaterRefusesAReleaseSignedByAnotherKey() async throws {
+        let tempRoot = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let defaults = InMemoryUserDefaults()
+
+        // The issue's attack: a replaced DMG with a matching SHA-256, signed by a key that isn't BarTune's.
+        let payload = Data("replacement-dmg".utf8)
+        let json = makeReleaseJSON(version: "v0.5.0", sha256Digest: sha256Hex(payload))
+        let signature = try signatureFile(for: payload)
+        let destDir = tempRoot.appendingPathComponent("downloads", isDirectory: true)
+        let service = AppUpdateService(
+            dataLoader: { request in
+                let url = try XCTUnwrap(request.url)
+                let body = url.pathExtension == "sig" ? signature : Data(json.utf8)
+                return try (body, self.httpResponse(url: url, statusCode: 200))
+            },
+            fileDownloader: { request in
+                let tmp = tempRoot.appendingPathComponent("download-\(UUID().uuidString).tmp")
+                try payload.write(to: tmp)
+                return try (tmp, self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200))
+            },
+            destinationDirectory: { destDir }
+        )
+        let model = AppUpdaterModel(
+            currentVersion: AppVersionInfo(shortVersion: "0.4.0", buildNumber: "1"),
+            service: service,
+            isAppleSilicon: true,
+            defaults: defaults
+        )
+
+        await model.checkForUpdates()?.value
+        await model.downloadLatestUpdate()?.value
+
+        XCTAssertEqual(model.state, .failed(message: "This update isn't signed by BarTune, so it wasn't installed.", release: nil))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destDir.path), [])
+    }
+
+    @MainActor
+    func testUpdaterModelTransitionsForAvailableUpToDateDevBuildAndRetry() async throws {
         let tempRoot = makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
         let defaults = InMemoryUserDefaults()
@@ -420,14 +555,16 @@ final class AppUpdaterTests: XCTestCase {
         let payload = Data("bar-tune-0.4.0-dmg".utf8)
         let digest = sha256Hex(payload)
         let releaseJSON = makeReleaseJSON(version: "v0.4.0", sha256Digest: digest)
+        let signature = try signatureFile(for: payload)
         let capturedHeaders = LockedBox<[String: String]>([:])
         let shouldFailDownload = LockedBox(true)
 
         let service = AppUpdateService(
             dataLoader: { request in
                 capturedHeaders.withLock { $0 = request.allHTTPHeaderFields ?? [:] }
-                let response = try self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200)
-                return (Data(releaseJSON.utf8), response)
+                let url = try XCTUnwrap(request.url)
+                let response = try self.httpResponse(url: url, statusCode: 200)
+                return (url.pathExtension == "sig" ? signature : Data(releaseJSON.utf8), response)
             },
             fileDownloader: { request in
                 if shouldFailDownload.withLock({ $0 }) {
@@ -438,7 +575,8 @@ final class AppUpdaterTests: XCTestCase {
                 let response = try self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200)
                 return (tmp, response)
             },
-            destinationDirectory: { tempRoot.appendingPathComponent("downloads", isDirectory: true) }
+            destinationDirectory: { tempRoot.appendingPathComponent("downloads", isDirectory: true) },
+            publicKey: signingKey.publicKey
         )
 
         let outdatedModel = AppUpdaterModel(
@@ -745,17 +883,21 @@ final class AppUpdaterTests: XCTestCase {
         let installed = try makeTestAppBundle(in: applications, identifier: bundleID, version: "0.4.0")
         let dmg = try makeTestDiskImage(in: tempRoot, identifier: bundleID, version: "0.5.0")
         let json = try makeReleaseJSON(version: "v0.5.0", sha256Digest: AppUpdateService.sha256Hex(ofFileAt: dmg))
+        let signature = try signatureFile(for: Data(contentsOf: dmg))
 
         let service = AppUpdateService(
             dataLoader: { request in
-                try (Data(json.utf8), self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200))
+                let url = try XCTUnwrap(request.url)
+                let body = url.pathExtension == "sig" ? signature : Data(json.utf8)
+                return try (body, self.httpResponse(url: url, statusCode: 200))
             },
             fileDownloader: { request in
                 let tmp = tempRoot.appendingPathComponent("download-\(UUID().uuidString).tmp")
                 try FileManager.default.copyItem(at: dmg, to: tmp)
                 return try (tmp, self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200))
             },
-            destinationDirectory: { tempRoot.appendingPathComponent("downloads", isDirectory: true) }
+            destinationDirectory: { tempRoot.appendingPathComponent("downloads", isDirectory: true) },
+            publicKey: signingKey.publicKey
         )
         var relaunchedURL: URL?
         let model = AppUpdaterModel(
@@ -792,17 +934,21 @@ final class AppUpdaterTests: XCTestCase {
         let installed = try makeTestAppBundle(in: tempRoot.appendingPathComponent("Applications"), identifier: "com.bartune.tests.app", version: "0.4.0")
         let payload = Data("dmg".utf8)
         let json = makeReleaseJSON(version: "v0.5.0", sha256Digest: SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined())
+        let signature = try signatureFile(for: payload)
 
         let service = AppUpdateService(
             dataLoader: { request in
-                try (Data(json.utf8), self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200))
+                let url = try XCTUnwrap(request.url)
+                let body = url.pathExtension == "sig" ? signature : Data(json.utf8)
+                return try (body, self.httpResponse(url: url, statusCode: 200))
             },
             fileDownloader: { request in
                 let tmp = tempRoot.appendingPathComponent("download-\(UUID().uuidString).tmp")
                 try payload.write(to: tmp)
                 return try (tmp, self.httpResponse(url: XCTUnwrap(request.url), statusCode: 200))
             },
-            destinationDirectory: { tempRoot.appendingPathComponent("downloads", isDirectory: true) }
+            destinationDirectory: { tempRoot.appendingPathComponent("downloads", isDirectory: true) },
+            publicKey: signingKey.publicKey
         )
         var relaunched = false
         let model = AppUpdaterModel(
@@ -844,9 +990,18 @@ final class AppUpdaterTests: XCTestCase {
         try XCTUnwrap(HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil))
     }
 
-    private func makeSampleRelease(sha256Digest: String?, checksumAssetURL: URL?) throws -> AppReleaseInfo {
+    /// A `.sig` file as release.yml writes it: base64 Ed25519 over the 32-byte SHA-256 digest of `payload`.
+    private func signatureFile(for payload: Data) throws -> Data {
+        let signature = try signingKey.signature(for: Data(SHA256.hash(data: payload)))
+        return Data("\(signature.base64EncodedString())\n".utf8)
+    }
+
+    private func makeSampleRelease(sha256Digest: String?, checksumAssetURL: URL?, signed: Bool = true) throws -> AppReleaseInfo {
         let dmgURL = try XCTUnwrap(
             URL(string: "https://github.com/TrigrD3/bartune/releases/download/v0.4.0/BarTune-0.4.0.dmg")
+        )
+        let signatureURL = try XCTUnwrap(
+            URL(string: "https://github.com/TrigrD3/bartune/releases/download/v0.4.0/BarTune-0.4.0.dmg.sig")
         )
         let htmlURL = try XCTUnwrap(URL(string: "https://github.com/TrigrD3/bartune/releases/tag/v0.4.0"))
         let version = try XCTUnwrap(AppVersion("0.4.0"))
@@ -861,7 +1016,8 @@ final class AppUpdaterTests: XCTestCase {
                 sizeBytes: 2_999_060,
                 sha256Digest: sha256Digest
             ),
-            checksumAssetURL: checksumAssetURL
+            checksumAssetURL: checksumAssetURL,
+            signatureAssetURL: signed ? signatureURL : nil
         )
     }
 
@@ -885,6 +1041,11 @@ final class AppUpdaterTests: XCTestCase {
               "name": "\(dmg).sha256",
               "browser_download_url": "https://github.com/TrigrD3/bartune/releases/download/dev/\(dmg).sha256",
               "size": 90
+            },
+            {
+              "name": "\(dmg).sig",
+              "browser_download_url": "https://github.com/TrigrD3/bartune/releases/download/dev/\(dmg).sig",
+              "size": 89
             }
           ]
         }
@@ -905,6 +1066,11 @@ final class AppUpdaterTests: XCTestCase {
               "browser_download_url": "https://github.com/TrigrD3/bartune/releases/download/\(version)/BarTune-\(version.dropFirst()).dmg",
               "size": 2999060,
               "digest": "sha256:\(sha256Digest)"
+            },
+            {
+              "name": "BarTune-\(version.dropFirst()).dmg.sig",
+              "browser_download_url": "https://github.com/TrigrD3/bartune/releases/download/\(version)/BarTune-\(version.dropFirst()).dmg.sig",
+              "size": 89
             }
           ]
         }
