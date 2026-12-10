@@ -688,7 +688,13 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
     }
 
     @MainActor
-    private func runRawMixFallback(fallbackLineOneStart: Double) async throws -> [LyricLine] {
+    func testRawMixFallbackSkipsAModelSwitchedToMidTrack() async throws {
+        let lines = try await runRawMixFallback(fallbackLineOneStart: 6.1, switchesModelAfterLaunch: true)
+        XCTAssertTrue(lines[1].words.isEmpty, "the other model's line is not mixed into this model's sync")
+    }
+
+    @MainActor
+    private func runRawMixFallback(fallbackLineOneStart: Double, switchesModelAfterLaunch: Bool = false) async throws -> [LyricLine] {
         final class AttenuatingSeparator: VocalIsolating, @unchecked Sendable {
             func vocals(left: [Float], right: [Float]) -> (left: [Float], right: [Float]) {
                 // Crush vocal energy to simulate wide-stereo cancellation on separated stems.
@@ -795,6 +801,12 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
                 }
                 return FallbackAwareTranscriber(isFallback: idx > 1, fallbackStart: fallbackLineOneStart)
             },
+            activeAlignmentModel: {
+                guard switchesModelAfterLaunch else { return nil }
+                // The preferred model changes once the session's aligner has launched.
+                let launched = launchCounter.withLock { launchCount } > 0
+                return launched ? AlignerModelVariant.gpu.rawValue : AlignerModelVariant.neuralEngine.rawValue
+            },
             isVocalSeparatorInstalled: { true },
             launchVocalSeparator: { AttenuatingSeparator() }
         )
@@ -834,7 +846,11 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        XCTAssertEqual(launchCounter.withLock { launchCount }, 2, "Expected primary aligner plus one raw-mix fallback pass")
+        XCTAssertEqual(
+            launchCounter.withLock { launchCount },
+            switchesModelAfterLaunch ? 1 : 2,
+            "Expected primary aligner plus one raw-mix fallback pass unless the model changed"
+        )
         manager.stop()
         let aligned = try XCTUnwrap(appliedChunk2 ? state.rawLyricLines : nil, "Expected chunk 2 to be aligned")
         XCTAssertFalse(aligned[0].words.isEmpty, "Primary isolated line #0 must remain aligned")

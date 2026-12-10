@@ -160,6 +160,8 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
     var usedVocalIsolation: Bool
     /// Alignment algorithm version that produced this record (`1` for legacy records without this field).
     let algorithmVersion: Int
+    /// The model that produced this record, as `LyricsAlignerModel.activeModelID` names it; nil for older records.
+    let alignmentModel: String?
 
     init(
         trackId: String,
@@ -177,7 +179,8 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         newlyLockedLineIDs: [Int]? = nil,
         chromaTemplates: [ChorusSelfSimilarity.CachedTemplate]? = nil,
         usedVocalIsolation: Bool = false,
-        algorithmVersion: Int = AudioSyncedLyricsRecord.currentAlgorithmVersion
+        algorithmVersion: Int = AudioSyncedLyricsRecord.currentAlgorithmVersion,
+        alignmentModel: String? = nil
     ) {
         self.trackId = trackId
         self.engine = engine
@@ -195,6 +198,7 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         self.chromaTemplates = chromaTemplates
         self.usedVocalIsolation = usedVocalIsolation
         self.algorithmVersion = algorithmVersion
+        self.alignmentModel = alignmentModel
     }
 
     init(from decoder: Decoder) throws {
@@ -215,6 +219,12 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         chromaTemplates = try container.decodeIfPresent([ChorusSelfSimilarity.CachedTemplate].self, forKey: .chromaTemplates)
         usedVocalIsolation = try container.decodeIfPresent(Bool.self, forKey: .usedVocalIsolation) ?? false
         algorithmVersion = try container.decodeIfPresent(Int.self, forKey: .algorithmVersion) ?? 1
+        alignmentModel = try container.decodeIfPresent(String.self, forKey: .alignmentModel)
+    }
+
+    /// True when an older algorithm, or another model than the known `activeModel`, produced this record.
+    func needsRefresh(activeModel: String?) -> Bool {
+        algorithmVersion < Self.currentAlgorithmVersion || (activeModel != nil && alignmentModel != activeModel)
     }
 
     /// Evaluates whether a cached alignment is trustworthy enough to skip live re-syncing.
@@ -325,7 +335,8 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
                 idMap[template.lineId].map { template.remapped(lineId: $0) }
             },
             usedVocalIsolation: usedVocalIsolation,
-            algorithmVersion: algorithmVersion
+            algorithmVersion: algorithmVersion,
+            alignmentModel: alignmentModel
         )
     }
 
