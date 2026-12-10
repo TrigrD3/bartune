@@ -182,7 +182,7 @@ final class SpotifyMonitor {
         var observeSystemNotifications: Bool = true
 
         static func live() -> Dependencies {
-            let spotifyScript = CompiledScriptBox(source: SpotifyMonitor.scriptSource)
+            let pollNativePlayers = SpotifyMonitor.nativePlayerPoller(playerBlocks: SpotifyMonitor.nativePlayerBlocks)
             let browserMonitor = BrowserMediaMonitor()
             let bundleIdsCache = RunningBundleIdsCache()
             return Dependencies(
@@ -190,7 +190,7 @@ final class SpotifyMonitor {
                     bundleIdsCache.current()
                 },
                 executeNativeScript: {
-                    spotifyScript.execute()
+                    pollNativePlayers(bundleIdsCache.current())
                 },
                 pollBrowser: { runningBundleIds, includeYouTubeVideos in
                     browserMonitor.poll(runningBundleIds: runningBundleIds, includeYouTubeVideos: includeYouTubeVideos)
@@ -286,7 +286,27 @@ final class SpotifyMonitor {
         return (["set sep to character id 31"] + blocks + ["return \"IDLE\""]).joined(separator: "\n")
     }
 
-    private nonisolated static let scriptSource = nativePlayerScriptSource(playerBlocks: [spotifyBlock, musicBlock])
+    /// One script per player: a player that isn't installed fails to compile, and that must not hide the others.
+    nonisolated static func nativePlayerPoller(
+        playerBlocks: [(bundleId: String, block: String)]
+    ) -> @Sendable (Set<String>) -> String {
+        let players = playerBlocks.map {
+            (bundleId: $0.bundleId, script: CompiledScriptBox(source: nativePlayerScriptSource(playerBlocks: [$0.block])))
+        }
+        return { runningBundleIds in
+            for player in players where runningBundleIds.contains(player.bundleId) {
+                if let raw = player.script.execute(), raw != "IDLE" {
+                    return raw
+                }
+            }
+            return "IDLE"
+        }
+    }
+
+    private nonisolated static let nativePlayerBlocks = [
+        (bundleId: "com.spotify.client", block: spotifyBlock),
+        (bundleId: "com.apple.Music", block: musicBlock),
+    ]
 
     init(dependencies: Dependencies = .live()) {
         self.dependencies = dependencies
