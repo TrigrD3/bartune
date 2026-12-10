@@ -2989,6 +2989,14 @@ enum LyricsAlignerModel {
         ([preferred] + AlignerModelVariant.allCases.filter { $0 != preferred }).first { isInstalled($0, in: directory) }
     }
 
+    static let legacyModelID = "mms"
+
+    /// Names the model `launch` loads, as saved with each audio sync: the active variant's raw value, else
+    /// `legacyModelID`; nil when no model is installed.
+    static func activeModelID(preferring preferred: AlignerModelVariant = .preferred(), in directory: URL = directory) -> String? {
+        activeVariant(preferring: preferred, in: directory)?.rawValue ?? (isLegacyInstalled(in: directory) ? legacyModelID : nil)
+    }
+
     /// Returns the compiled model, compiling a legacy `.mlpackage` once and then deleting it; call with `modelFilesLock` held.
     static func prepareCompiledModel(
         in directory: URL,

@@ -477,12 +477,15 @@ final class AudioLyricsAlignerTests: XCTestCase {
                 medianOffset: 0.4,
                 alignedLineCount: 1,
                 lines: cachedLines,
-                lockedLineIDs: [0]
+                lockedLineIDs: [0],
+                alignmentModel: AlignerModelVariant.gpu.rawValue
             )
         )
 
         state.setTrack(track, lyrics: rawLines)
-        let manager = AudioSyncManager(state: state, cache: cache)
+        var dependencies = AudioSyncManager.Dependencies.live()
+        dependencies.activeAlignmentModel = { AlignerModelVariant.gpu.rawValue }
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: dependencies)
         manager.handleTrackLoaded(track: track, rawLines: rawLines)
         await manager.flushCacheOperations()
 

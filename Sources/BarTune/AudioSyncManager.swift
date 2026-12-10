@@ -879,6 +879,8 @@ final class AudioSyncManager {
                 _ priorLines: [Int: LyricLine]
             ) async -> AudioChunkTranscribing?
         )?
+        /// The model an aligner launched now would load; nil (unknown) never re-syncs a saved sync for its model.
+        var activeAlignmentModel: @Sendable () -> String? = { nil }
         var isVocalSeparatorInstalled: @Sendable () -> Bool = {
             if #available(macOS 14, *) {
                 return VocalSeparatorModel.hasPackage()
@@ -919,7 +921,8 @@ final class AudioSyncManager {
                     requestScreenCaptureAccess: {},
                     chunkDurationSeconds: 12.0,
                     usesProcessTap: true,
-                    launchLyricsAlignerWithPriors: launchWithPriors
+                    launchLyricsAlignerWithPriors: launchWithPriors,
+                    activeAlignmentModel: { LyricsAlignerModel.activeModelID() }
                 )
             }
             return Dependencies(
@@ -928,7 +931,8 @@ final class AudioSyncManager {
                 requestScreenCaptureAccess: { CGRequestScreenCaptureAccess() },
                 chunkDurationSeconds: 12.0,
                 usesProcessTap: false,
-                launchLyricsAlignerWithPriors: launchWithPriors
+                launchLyricsAlignerWithPriors: launchWithPriors,
+                activeAlignmentModel: { LyricsAlignerModel.activeModelID() }
             )
         }
     }
@@ -962,8 +966,10 @@ final class AudioSyncManager {
     private var nearlyConfidentLineIDs: Set<Int> = []
     private var acceptedSessionLines: [Int: LyricLine] = [:]
     private var priorUnlockedLines: [Int: LyricLine] = [:]
-    /// Display-only fallback lines from an outdated `algorithmVersion` cache; never persisted into v2 records or priors.
+    /// Display-only fallback lines from an outdated `algorithmVersion` or another model's cache; never persisted into v2 records or priors.
     private var refreshDisplayFallbackLines: [Int: LyricLine] = [:]
+    /// The alignment model this session's records are saved under, read when the track loads.
+    private var sessionAlignmentModel: String?
     private var cachedChromaTemplates: [ChorusSelfSimilarity.CachedTemplate] = []
     private var activeTrackDuration: Double = 0
     private(set) var recognizedWords: [RecognizedAudioWord] = []
@@ -1327,6 +1333,7 @@ final class AudioSyncManager {
         activeSourceBundleId = track.sourceBundleId
         baseLines = rawLines
         clearSessionAlignment()
+        sessionAlignmentModel = dependencies.activeAlignmentModel()
         chromaProfile = AudioChromaProfile()
         recognitionSpanGain = nil
         rawMixBuffer = RawMixBuffer()
@@ -1382,7 +1389,9 @@ final class AudioSyncManager {
                       self.state.audioSyncEngine == engine
                 else { return }
                 self.cacheLoadTask = nil
-                let cachedRecord = removed?.matchesSource(rawLines) == true ? removed : nil
+                // As on a normal load, another model's or algorithm's lock rate says nothing about this one's.
+                let cachedRecord = removed?.matchesSource(rawLines) == true
+                    && removed?.needsRefresh(activeModel: self.sessionAlignmentModel) == false ? removed : nil
                 self.startLiveSync(for: track, lines: rawLines, engine: engine, cachedRecord: cachedRecord)
             }
             return
@@ -1426,7 +1435,7 @@ final class AudioSyncManager {
 
         if !rawLines.isEmpty, loaded?.hasLowYieldLocks == true {
             if loaded?.matchesSource(rawLines) == true,
-               (loaded?.algorithmVersion ?? 0) >= AudioSyncedLyricsRecord.currentAlgorithmVersion {
+               loaded?.needsRefresh(activeModel: sessionAlignmentModel) == false {
                 cachedRecordForIsolation = loaded
             }
             removeCachedAlignment(trackId: track.id)
@@ -1438,7 +1447,7 @@ final class AudioSyncManager {
                 || loaded.matchesSource(rawLines)
             let cached = (current && !rawLines.isEmpty) ? loaded.remapped(to: rawLines) : loaded
             let needsAlgorithmRefresh = current && !rawLines.isEmpty
-                && cached.algorithmVersion < AudioSyncedLyricsRecord.currentAlgorithmVersion
+                && cached.needsRefresh(activeModel: sessionAlignmentModel)
             if current, !needsAlgorithmRefresh {
                 cachedRecordForIsolation = loaded
             }
@@ -1652,7 +1661,12 @@ final class AudioSyncManager {
                     startCaptureForCurrentTarget(trackId: trackId, engine: state.audioSyncEngine, generation: syncGeneration)
                     dispatchChunkIfReady(trackId: trackId, generation: syncGeneration)
                 } else if alignerStartupTask == nil, state.audioSyncEngine == .lyricsAlignment {
-                    startLyricsAlignmentSync(trackId: trackId, lines: baseLines, isolateVocals: sessionUsesVocalIsolation)
+                    if dependencies.activeAlignmentModel() == sessionAlignmentModel {
+                        startLyricsAlignmentSync(trackId: trackId, lines: baseLines, isolateVocals: sessionUsesVocalIsolation)
+                    } else {
+                        // The model changed while released: reload so the new one starts over under its own name.
+                        resumeNextPassFromCache()
+                    }
                 }
             }
             armNoAudioWatchdogIfNeeded()
@@ -2197,10 +2211,11 @@ final class AudioSyncManager {
         let precomputedChromaTokens = cachedPrecomputedChromaTokens
         let snapshotObservedVocalIsolation = observedVocalIsolationInSession
         let snapshotCachedVocalIsolation = cachedRecordUsedVocalIsolation
+        let snapshotAlignmentModel = sessionAlignmentModel
         let snapshotSpanGain = startsNewSpan ? nil : recognitionSpanGain
         let snapshotRawMix = rawMixBuffer
         let snapshotRawMixRetried = rawMixRetriedLineIDs
-        let launchFallbackAligner = dependencies.launchLyricsAligner
+        let launchFallbackAligner = fallbackAlignerLauncher()
 
         // Run vocal isolation, pitch analysis, chroma extraction, normalization, Core ML inference,
         // CTC Viterbi, waveform refinement, alignment, and cache record prep at `.background` QoS so
@@ -2342,7 +2357,8 @@ final class AudioSyncManager {
                         reporter: reporter,
                         precomputedLineTokens: precomputedLineTokens,
                         precomputedChromaTokens: precomputedChromaTokens,
-                        usedVocalIsolation: usedVocalIsolation
+                        usedVocalIsolation: usedVocalIsolation,
+                        alignmentModel: snapshotAlignmentModel
                     )
                 }
                 alignmentUpdate = Self.computeLyricsAlignmentUpdate(
@@ -2566,6 +2582,16 @@ final class AudioSyncManager {
         let alreadyRetriedLineIDs: Set<Int>
         let isFinal: Bool
         let launchAligner: @Sendable ([LyricLine], [Int: ClosedRange<Double>]) async -> AudioChunkTranscribing?
+    }
+
+    /// Skips raw-mix fallbacks once a launch would load another model than the one this session saves under.
+    private func fallbackAlignerLauncher() -> @Sendable ([LyricLine], [Int: ClosedRange<Double>]) async -> AudioChunkTranscribing? {
+        let launch = dependencies.launchLyricsAligner
+        let activeModel = dependencies.activeAlignmentModel
+        let sessionModel = sessionAlignmentModel
+        return { lines, anchors in
+            activeModel() == sessionModel ? await launch(lines, anchors) : nil
+        }
     }
 
     private struct RawMixFallbackResult: Sendable {
@@ -3571,6 +3597,7 @@ final class AudioSyncManager {
         let precomputedLineTokens: [[LyricsAudioAligner.DisplayToken]]
         let precomputedChromaTokens: [[String]]
         let usedVocalIsolation: Bool
+        let alignmentModel: String?
     }
 
     private nonisolated static func computeLyricsAlignmentUpdate(_ input: AlignmentInput) -> LyricsAlignmentUpdate {
@@ -3791,7 +3818,8 @@ final class AudioSyncManager {
                 lockedAtPlayStart: anchoredLines.count,
                 newlyLockedLineIDs: lockedThisPlay.keys.sorted(),
                 chromaTemplates: templates.isEmpty ? nil : templates,
-                usedVocalIsolation: input.usedVocalIsolation
+                usedVocalIsolation: input.usedVocalIsolation,
+                alignmentModel: input.alignmentModel
             )
         }
 
@@ -3932,6 +3960,7 @@ final class AudioSyncManager {
         let snapshotLineTokens = cachedPrecomputedLineTokens
         let snapshotChromaTokens = cachedPrecomputedChromaTokens
         let snapshotUsedVocalIsolation = observedVocalIsolationInSession || cachedRecordUsedVocalIsolation
+        let snapshotAlignmentModel = sessionAlignmentModel
         let cacheQueue = dependencies.cacheQueue
         let cache = self.cache
         let cacheLimit = dependencies.audioSyncCacheLimit
@@ -3961,7 +3990,8 @@ final class AudioSyncManager {
                     reporter: nil,
                     precomputedLineTokens: snapshotLineTokens,
                     precomputedChromaTokens: snapshotChromaTokens,
-                    usedVocalIsolation: snapshotUsedVocalIsolation
+                    usedVocalIsolation: snapshotUsedVocalIsolation,
+                    alignmentModel: snapshotAlignmentModel
                 ))
                 guard case let .updated(
                     result, _, _, _, newCachedCount, newTemplates, recordToSave
@@ -4024,7 +4054,8 @@ final class AudioSyncManager {
                 sourceLineCount: sourceCount,
                 lines: aligned.lines,
                 heardWords: refinedWords,
-                usedVocalIsolation: snapshotUsedVocalIsolation
+                usedVocalIsolation: snapshotUsedVocalIsolation,
+                alignmentModel: snapshotAlignmentModel
             )
             let shouldDirectSave = await MainActor.run { [weak self] () -> Bool in
                 guard let self else { return true }
@@ -4084,7 +4115,8 @@ final class AudioSyncManager {
             lockedAtPlayStart: engine == .lyricsAlignment ? anchoredLines.count : nil,
             newlyLockedLineIDs: engine == .lyricsAlignment ? lockedThisPlay.keys.sorted() : nil,
             chromaTemplates: templates.isEmpty ? nil : templates,
-            usedVocalIsolation: observedVocalIsolationInSession || cachedRecordUsedVocalIsolation
+            usedVocalIsolation: observedVocalIsolationInSession || cachedRecordUsedVocalIsolation,
+            alignmentModel: sessionAlignmentModel
         )
         enqueueAlignmentRecordSave(record, immediate: immediate)
     }
@@ -4151,6 +4183,7 @@ final class AudioSyncManager {
         chunkProcessingTask = nil
         let separator = vocalSeparator
         let snapshotUsedVocalIsolation = observedVocalIsolationInSession || cachedRecordUsedVocalIsolation
+        let snapshotAlignmentModel = sessionAlignmentModel
         vocalSeparator = nil
         batchState.setEngines(chunkEngine: nil, vocalSeparator: nil)
 
@@ -4183,7 +4216,7 @@ final class AudioSyncManager {
         var tailRawMix = rawMixBuffer
         var tailRawMixRetried = rawMixRetriedLineIDs
         var tailSpanGain = recognitionSpanGain
-        let launchFallbackAligner = dependencies.launchLyricsAligner
+        let launchFallbackAligner = fallbackAlignerLauncher()
         let cachedChromaTemplates = cachedChromaTemplates
         let cachedAlignedLineCount = cachedAlignedLineCount
         let splitsSyllables = state.syllableTiming
@@ -4315,7 +4348,8 @@ final class AudioSyncManager {
                     reporter: reporter,
                     precomputedLineTokens: [],
                     precomputedChromaTokens: [],
-                    usedVocalIsolation: tailObservedVocalIsolation
+                    usedVocalIsolation: tailObservedVocalIsolation,
+                    alignmentModel: snapshotAlignmentModel
                 )
             }
             var update = Self.computeLyricsAlignmentUpdate(makeTailInput(recognizedWords, confidentLineIDs, nearlyConfidentLineIDs))
