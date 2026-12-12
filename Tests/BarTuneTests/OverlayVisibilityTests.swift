@@ -401,4 +401,222 @@ final class OverlayVisibilityTests: XCTestCase {
 
         XCTAssertEqual(panel.orderFrontRegardlessCount, 1)
     }
+
+    func testShouldDisplayOverlayHidesWhenMenuIsOpen() {
+        XCTAssertTrue(
+            OverlayWindowController.shouldDisplayOverlay(
+                .init(
+                    shouldShowOverlay: true,
+                    hoverMode: .spotlight,
+                    isHovered: true,
+                    isMenuLikelyOpen: false,
+                    isMenuOpen: false,
+                    isHiddenByFullscreen: false
+                )
+            )
+        )
+        XCTAssertFalse(
+            OverlayWindowController.shouldDisplayOverlay(
+                .init(
+                    shouldShowOverlay: true,
+                    hoverMode: .spotlight,
+                    isHovered: false,
+                    isMenuLikelyOpen: false,
+                    isMenuOpen: true,
+                    isHiddenByFullscreen: false
+                )
+            )
+        )
+        XCTAssertFalse(
+            OverlayWindowController.shouldDisplayOverlay(
+                .init(
+                    shouldShowOverlay: true,
+                    hoverMode: .hideAll,
+                    isHovered: true,
+                    isMenuLikelyOpen: false,
+                    isMenuOpen: false,
+                    isHiddenByFullscreen: false
+                )
+            )
+        )
+        XCTAssertFalse(
+            OverlayWindowController.shouldDisplayOverlay(
+                .init(
+                    shouldShowOverlay: true,
+                    hoverMode: .spotlight,
+                    isHovered: false,
+                    isMenuLikelyOpen: true,
+                    isMenuOpen: false,
+                    isHiddenByFullscreen: false
+                )
+            )
+        )
+        XCTAssertFalse(
+            OverlayWindowController.shouldDisplayOverlay(
+                .init(
+                    shouldShowOverlay: true,
+                    hoverMode: .spotlight,
+                    isHovered: false,
+                    isMenuLikelyOpen: false,
+                    isMenuOpen: false,
+                    isHiddenByFullscreen: true
+                )
+            )
+        )
+        XCTAssertFalse(
+            OverlayWindowController.shouldDisplayOverlay(
+                .init(
+                    shouldShowOverlay: false,
+                    hoverMode: .spotlight,
+                    isHovered: false,
+                    isMenuLikelyOpen: false,
+                    isMenuOpen: false,
+                    isHiddenByFullscreen: false
+                )
+            )
+        )
+    }
+
+    func testMenuTrackingHidesOverlayDuringEventTrackingAndRestoresOnClose() throws {
+        let state = makePlayingState(hoverMode: .spotlight, hideInFullscreen: false)
+        let menuCenter = NotificationCenter()
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: NotificationCenter(),
+            menuNotificationCenter: menuCenter
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+
+        // Opening an NSMenu runs the main run loop in .eventTracking; the panel itself must fade out and order out even while tracking.
+        menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: nil)
+        let deadline = Date().addingTimeInterval(1.0)
+        while panel.alphaValue > 0.01 || panel.isVisible, Date() < deadline {
+            RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertTrue(state.visibilityState.isOverlayHidden)
+        XCTAssertEqual(panel.alphaValue, 0, accuracy: 0.01)
+        XCTAssertFalse(panel.isVisible)
+
+        menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
+        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+        XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
+        _ = controller
+    }
+
+    func testNestedMenuTrackingBalancesAndClampsAtZero() throws {
+        let state = makePlayingState(hoverMode: .spotlight, hideInFullscreen: false)
+        let menuCenter = NotificationCenter()
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: NotificationCenter(),
+            menuNotificationCenter: menuCenter
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+
+        // An unpaired end notification must clamp at 0 so the next open still hides immediately.
+        menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
+        settle(0.05)
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+
+        // Two unbalanced begins must need two ends to restore visibility.
+        menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: nil)
+        menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: nil)
+        waitUntil { state.visibilityState.isOverlayHidden }
+        XCTAssertTrue(state.visibilityState.isOverlayHidden)
+
+        // The first of those ends must keep the overlay hidden while the second menu is still open.
+        menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
+        settle(0.05)
+        XCTAssertTrue(state.visibilityState.isOverlayHidden)
+
+        // Closing the outer menu restores visibility.
+        menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
+        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+        XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
+        _ = controller
+    }
+
+    func testUntrackedMenuLeavesOverlayVisibleWhileTrackedMenuHidesIt() throws {
+        let state = makePlayingState(hoverMode: .spotlight, hideInFullscreen: false)
+        let menuCenter = NotificationCenter()
+        let statusMenu = NSMenu()
+        let popupMenu = NSMenu()
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: NotificationCenter(),
+            menuNotificationCenter: menuCenter,
+            trackedMenu: statusMenu
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+
+        // A pop-up menu's tracking notifications must leave the overlay drawn.
+        menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: popupMenu)
+        settle(0.2)
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+        XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
+
+        // The tracked status menu still hides the overlay.
+        menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: statusMenu)
+        waitUntil { state.visibilityState.isOverlayHidden }
+        XCTAssertTrue(state.visibilityState.isOverlayHidden)
+
+        // Its end notification restores visibility.
+        menuCenter.post(name: NSMenu.didEndTrackingNotification, object: statusMenu)
+        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+        XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
+        _ = controller
+    }
+
+    func testDeinitCancelsMenuTrackingObservers() {
+        let state = makePlayingState(hoverMode: .spotlight, hideInFullscreen: false)
+        let menuCenter = NotificationCenter()
+        var controller: OverlayWindowController? = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in self.makeTestPanel(frame) },
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: NotificationCenter(),
+            menuNotificationCenter: menuCenter
+        )
+        waitUntil { !state.visibilityState.isOverlayHidden }
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+
+        controller = nil
+        _ = controller
+
+        menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: nil)
+        settle(0.05)
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+    }
 }

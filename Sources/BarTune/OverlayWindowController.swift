@@ -36,7 +36,10 @@ final class OverlayWindowController {
     private let screenMetricsProvider: (OverlayDisplayPreference) -> OverlayScreenMetrics?
     private let mouseLocationProvider: () -> NSPoint
     private let workspaceNotificationCenter: NotificationCenter
+    private let menuNotificationCenter: NotificationCenter
     private let spaceChangeRecheckDelay: TimeInterval
+    /// The only menu whose tracking hides the overlay (the status item menu); nil tracks every menu.
+    private let trackedMenu: NSMenu?
     private(set) var panel: NSPanel?
     private var hostingView: NSHostingView<LyricsOverlayView>?
     private var cancellables = Set<AnyCancellable>()
@@ -54,6 +57,8 @@ final class OverlayWindowController {
 
     private var isHovered = false
     private var isMenuLikelyOpen = false
+    private var menuTrackingDepth = 0
+    private var isMenuOpen: Bool { menuTrackingDepth > 0 }
     private var cachedHiddenByFullscreen = false
     private var requestedAlpha: CGFloat = 0
     private var unhoverWorkItem: DispatchWorkItem?
@@ -68,7 +73,9 @@ final class OverlayWindowController {
         screenMetricsProvider: ((OverlayDisplayPreference) -> OverlayScreenMetrics?)? = nil,
         mouseLocationProvider: (() -> NSPoint)? = nil,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
-        spaceChangeRecheckDelay: TimeInterval = 0.2
+        menuNotificationCenter: NotificationCenter = .default,
+        spaceChangeRecheckDelay: TimeInterval = 0.2,
+        trackedMenu: NSMenu? = nil
     ) {
         self.state = state
         self.screenMetricsProvider = screenMetricsProvider ?? { preference in
@@ -76,10 +83,13 @@ final class OverlayWindowController {
         }
         self.mouseLocationProvider = mouseLocationProvider ?? { NSEvent.mouseLocation }
         self.workspaceNotificationCenter = workspaceNotificationCenter
+        self.menuNotificationCenter = menuNotificationCenter
         self.spaceChangeRecheckDelay = spaceChangeRecheckDelay
+        self.trackedMenu = trackedMenu
         setupPanel(panelFactory: panelFactory)
         observeState()
         observeScreens()
+        observeMenus()
         updateHoverMonitoringState()
     }
 
@@ -191,6 +201,58 @@ final class OverlayWindowController {
                 self.refreshVisibility()
             }
         }
+    }
+
+    private func observeMenus() {
+        menuNotificationCenter.publisher(for: NSMenu.didBeginTrackingNotification)
+            .receive(on: MainModeScheduling.scheduler)
+            .sink { [weak self] note in
+                self?.handleMenuDidBeginTracking(object: note.object as? NSMenu)
+            }
+            .store(in: &cancellables)
+
+        menuNotificationCenter.publisher(for: NSMenu.didEndTrackingNotification)
+            .receive(on: MainModeScheduling.scheduler)
+            .sink { [weak self] note in
+                self?.handleMenuDidEndTracking(object: note.object as? NSMenu)
+            }
+            .store(in: &cancellables)
+    }
+
+    /// True when this notification comes from the tracked menu, or when no menu is tracked (track all).
+    private func isTrackedMenu(_ menu: NSMenu?) -> Bool {
+        guard let trackedMenu else { return true }
+        return menu === trackedMenu
+    }
+
+    private func handleMenuDidBeginTracking(object: NSMenu?) {
+        guard isTrackedMenu(object) else { return }
+        menuTrackingDepth += 1
+        refreshVisibility()
+    }
+
+    private func handleMenuDidEndTracking(object: NSMenu?) {
+        guard isTrackedMenu(object) else { return }
+        menuTrackingDepth = max(0, menuTrackingDepth - 1)
+        refreshVisibility()
+    }
+
+    struct VisibilityInputs {
+        let shouldShowOverlay: Bool
+        let hoverMode: HoverMode
+        let isHovered: Bool
+        let isMenuLikelyOpen: Bool
+        let isMenuOpen: Bool
+        let isHiddenByFullscreen: Bool
+    }
+
+    static func shouldDisplayOverlay(_ inputs: VisibilityInputs) -> Bool {
+        let hiddenByHover = (inputs.hoverMode == .hideAll) && inputs.isHovered
+        return inputs.shouldShowOverlay
+            && !hiddenByHover
+            && !inputs.isMenuLikelyOpen
+            && !inputs.isMenuOpen
+            && !inputs.isHiddenByFullscreen
     }
 
     static func overlayScreen(preference: OverlayDisplayPreference = .automatic) -> NSScreen? {
@@ -507,9 +569,16 @@ final class OverlayWindowController {
 
     func refreshVisibility(forceOrderFront: Bool = false) {
         guard let panel else { return }
-        let hiddenByHover = (state.hoverMode == .hideAll) && isHovered
-        let hiddenByFullscreen = cachedHiddenByFullscreen
-        let visible = state.shouldShowOverlay && !hiddenByHover && !isMenuLikelyOpen && !hiddenByFullscreen
+        let visible = Self.shouldDisplayOverlay(
+            VisibilityInputs(
+                shouldShowOverlay: state.shouldShowOverlay,
+                hoverMode: state.hoverMode,
+                isHovered: isHovered,
+                isMenuLikelyOpen: isMenuLikelyOpen,
+                isMenuOpen: isMenuOpen,
+                isHiddenByFullscreen: cachedHiddenByFullscreen
+            )
+        )
         state.setOverlayHidden(!visible)
         let targetAlpha: CGFloat = visible ? 1.0 : 0.0
 
