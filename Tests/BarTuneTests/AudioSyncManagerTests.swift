@@ -1,9 +1,6 @@
-import AVFoundation
 @testable import BarTune
 import Combine
-import CoreMedia
 import Foundation
-import ScreenCaptureKit
 import XCTest
 
 final class AudioSyncManagerTests: XCTestCase {
@@ -25,214 +22,6 @@ final class AudioSyncManagerTests: XCTestCase {
         defaults = nil
         tempDir = nil
         super.tearDown()
-    }
-
-    // MARK: - #58: Non-contiguous & unaligned CMBlockBuffer extraction
-
-    func testExtractMonoSamplesHandlesNonContiguousMultiBlockFloat32Buffer() throws {
-        let block1Values: [Float] = [0.25, -0.5, 0.75, -1.0]
-        let block2Values: [Float] = [0.125, -0.25, 0.5, 0.875]
-
-        let byteCount1 = block1Values.count * MemoryLayout<Float>.size
-        let byteCount2 = block2Values.count * MemoryLayout<Float>.size
-        let mem1 = UnsafeMutableRawPointer.allocate(byteCount: byteCount1, alignment: MemoryLayout<Float>.alignment)
-        let mem2 = UnsafeMutableRawPointer.allocate(byteCount: byteCount2, alignment: MemoryLayout<Float>.alignment)
-        defer {
-            mem1.deallocate()
-            mem2.deallocate()
-        }
-
-        block1Values.withUnsafeBytes { UnsafeMutableRawBufferPointer(start: mem1, count: byteCount1).copyMemory(from: $0) }
-        block2Values.withUnsafeBytes { UnsafeMutableRawBufferPointer(start: mem2, count: byteCount2).copyMemory(from: $0) }
-
-        var blockBuffer: CMBlockBuffer?
-        XCTAssertEqual(
-            CMBlockBufferCreateEmpty(
-                allocator: kCFAllocatorDefault,
-                capacity: 2,
-                flags: 0,
-                blockBufferOut: &blockBuffer
-            ),
-            kCMBlockBufferNoErr
-        )
-        let buffer = try XCTUnwrap(blockBuffer)
-
-        XCTAssertEqual(
-            CMBlockBufferAppendMemoryBlock(
-                buffer,
-                memoryBlock: mem1,
-                length: byteCount1,
-                blockAllocator: kCFAllocatorNull,
-                customBlockSource: nil,
-                offsetToData: 0,
-                dataLength: byteCount1,
-                flags: 0
-            ),
-            kCMBlockBufferNoErr
-        )
-        XCTAssertEqual(
-            CMBlockBufferAppendMemoryBlock(
-                buffer,
-                memoryBlock: mem2,
-                length: byteCount2,
-                blockAllocator: kCFAllocatorNull,
-                customBlockSource: nil,
-                offsetToData: 0,
-                dataLength: byteCount2,
-                flags: 0
-            ),
-            kCMBlockBufferNoErr
-        )
-
-        XCTAssertFalse(CMBlockBufferIsRangeContiguous(buffer, atOffset: 0, length: byteCount1 + byteCount2))
-
-        let asbd = AudioStreamBasicDescription(
-            mSampleRate: 16000,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 4,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 4,
-            mChannelsPerFrame: 1,
-            mBitsPerChannel: 32,
-            mReserved: 0
-        )
-
-        let extracted = AudioSampleExtractor.extractMonoSamples(from: buffer, asbd: asbd)
-        XCTAssertEqual(extracted, block1Values + block2Values)
-    }
-
-    func testExtractMonoSamplesHandlesUnalignedFloat32SubBuffer() throws {
-        let expected: [Float] = [0.2, -0.4, 0.6, -0.8]
-        let payloadBytes = expected.count * MemoryLayout<Float>.size
-        let totalAlloc = payloadBytes + 1
-        let rawMem = UnsafeMutableRawPointer.allocate(byteCount: totalAlloc, alignment: MemoryLayout<Float>.alignment)
-        defer { rawMem.deallocate() }
-
-        rawMem.storeBytes(of: UInt8(0xAA), as: UInt8.self)
-        expected.withUnsafeBytes {
-            UnsafeMutableRawBufferPointer(start: rawMem.advanced(by: 1), count: payloadBytes).copyMemory(from: $0)
-        }
-
-        var blockBuffer: CMBlockBuffer?
-        XCTAssertEqual(
-            CMBlockBufferCreateWithMemoryBlock(
-                allocator: kCFAllocatorDefault,
-                memoryBlock: rawMem,
-                blockLength: totalAlloc,
-                blockAllocator: kCFAllocatorNull,
-                customBlockSource: nil,
-                offsetToData: 1,
-                dataLength: payloadBytes,
-                flags: 0,
-                blockBufferOut: &blockBuffer
-            ),
-            kCMBlockBufferNoErr
-        )
-        let buffer = try XCTUnwrap(blockBuffer)
-
-        let asbd = AudioStreamBasicDescription(
-            mSampleRate: 16000,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 4,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 4,
-            mChannelsPerFrame: 1,
-            mBitsPerChannel: 32,
-            mReserved: 0
-        )
-
-        let extracted = AudioSampleExtractor.extractMonoSamples(from: buffer, asbd: asbd)
-        XCTAssertEqual(extracted, expected)
-    }
-
-    func testExtractMonoSamplesHandlesMultiBlockInt16InterleavedAndNonInterleaved() throws {
-        // Two frames of stereo Int16 split across two non-contiguous blocks.
-        let block1: [Int16] = [16384, -16384] // interleaved frame 0 avg = 0.0; non-interleaved ch0 = [0.5, -0.5]
-        let block2: [Int16] = [16384, 16384] // interleaved frame 1 avg = 0.5; non-interleaved ch1 = [0.5, 0.5]
-
-        let byteCount1 = block1.count * MemoryLayout<Int16>.size
-        let byteCount2 = block2.count * MemoryLayout<Int16>.size
-        let mem1 = UnsafeMutableRawPointer.allocate(byteCount: byteCount1, alignment: MemoryLayout<Int16>.alignment)
-        let mem2 = UnsafeMutableRawPointer.allocate(byteCount: byteCount2, alignment: MemoryLayout<Int16>.alignment)
-        defer {
-            mem1.deallocate()
-            mem2.deallocate()
-        }
-
-        block1.withUnsafeBytes { UnsafeMutableRawBufferPointer(start: mem1, count: byteCount1).copyMemory(from: $0) }
-        block2.withUnsafeBytes { UnsafeMutableRawBufferPointer(start: mem2, count: byteCount2).copyMemory(from: $0) }
-
-        var blockBuffer: CMBlockBuffer?
-        XCTAssertEqual(
-            CMBlockBufferCreateEmpty(
-                allocator: kCFAllocatorDefault,
-                capacity: 2,
-                flags: 0,
-                blockBufferOut: &blockBuffer
-            ),
-            kCMBlockBufferNoErr
-        )
-        let buffer = try XCTUnwrap(blockBuffer)
-        XCTAssertEqual(
-            CMBlockBufferAppendMemoryBlock(
-                buffer,
-                memoryBlock: mem1,
-                length: byteCount1,
-                blockAllocator: kCFAllocatorNull,
-                customBlockSource: nil,
-                offsetToData: 0,
-                dataLength: byteCount1,
-                flags: 0
-            ),
-            kCMBlockBufferNoErr
-        )
-        XCTAssertEqual(
-            CMBlockBufferAppendMemoryBlock(
-                buffer,
-                memoryBlock: mem2,
-                length: byteCount2,
-                blockAllocator: kCFAllocatorNull,
-                customBlockSource: nil,
-                offsetToData: 0,
-                dataLength: byteCount2,
-                flags: 0
-            ),
-            kCMBlockBufferNoErr
-        )
-
-        let interleavedASBD = AudioStreamBasicDescription(
-            mSampleRate: 16000,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 4,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 4,
-            mChannelsPerFrame: 2,
-            mBitsPerChannel: 16,
-            mReserved: 0
-        )
-        let interleaved = AudioSampleExtractor.extractMonoSamples(from: buffer, asbd: interleavedASBD)
-        XCTAssertEqual(interleaved.count, 2)
-        XCTAssertEqual(interleaved[0], 0.0, accuracy: 0.0001)
-        XCTAssertEqual(interleaved[1], 0.5, accuracy: 0.0001)
-
-        let nonInterleavedASBD = AudioStreamBasicDescription(
-            mSampleRate: 16000,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
-            mBytesPerPacket: 2,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 2,
-            mChannelsPerFrame: 2,
-            mBitsPerChannel: 16,
-            mReserved: 0
-        )
-        let nonInterleaved = AudioSampleExtractor.extractMonoSamples(from: buffer, asbd: nonInterleavedASBD)
-        XCTAssertEqual(nonInterleaved.count, 2)
-        XCTAssertEqual(nonInterleaved[0], 0.5, accuracy: 0.0001)
-        XCTAssertEqual(nonInterleaved[1], -0.5, accuracy: 0.0001)
     }
 
     // MARK: - #64: Engine lifecycle & unbounded sample buffer
@@ -389,8 +178,6 @@ final class AudioSyncManagerTests: XCTestCase {
         }
         let deps = AudioSyncManager.Dependencies(
             capture: fakeCapture,
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 1.0,
             launchLyricsAligner: { lines, _ in
                 launchedWith.withLock { $0 = lines.map(\.text) }
@@ -2651,73 +2438,9 @@ final class AudioSyncManagerTests: XCTestCase {
     // MARK: - #112: Include-only audio capture isolation & unresolved player handling
 
     @MainActor
-    func testSystemAudioCaptureExcludesNonPlayerLaunchedDuringStartup() async throws {
-        let backend = FakeSystemAudioCaptureBackend(initialApps: ["com.spotify.client", "com.apple.Finder"])
-        backend.onStartStream = {
-            // Simulate a non-player app launching mid-startup while capture starts.
-            backend.launchApp(bundleId: "us.zoom.xos")
-        }
-
-        let capture = SystemAudioCapture(backend: backend)
-        try await capture.start(targetBundleIds: ["com.spotify.client"])
-
-        XCTAssertEqual(backend.startedStreams.count, 1)
-        let activeStream = try XCTUnwrap(backend.startedStreams.last)
-        XCTAssertEqual(activeStream.capturedBundleIds, ["com.spotify.client"])
-        XCTAssertFalse(activeStream.capturedBundleIds.contains("us.zoom.xos"))
-    }
-
-    @MainActor
-    func testRetiredCaptureStreamCannotDeliverSamplesToNextSession() async throws {
-        let target: Set<String> = ["com.spotify.client"]
-        let backend = FakeSystemAudioCaptureBackend(initialApps: Array(target))
-        let capture = SystemAudioCapture(backend: backend)
-        capture.onAudioSamples = { _ in XCTFail("Retired stream delivered audio") }
-        try await capture.start(targetBundleIds: target)
-        let retired = try XCTUnwrap(backend.startedStreams.last)
-        capture.stop()
-
-        let received = LockedBox<[[Float]]>([])
-        capture.onAudioSamples = { audio in received.withLock { $0.append(audio.samples) } }
-        try await capture.start(targetBundleIds: target)
-        let current = try XCTUnwrap(backend.startedStreams.last)
-
-        // Contiguous half-batches would combine if the retired stream could still write to the new batcher.
-        retired.emit(CapturedAudio(samples: [1], sampleRate: 10, capturedAt: 100))
-        current.emit(CapturedAudio(samples: [2], sampleRate: 10, capturedAt: 100.1))
-        XCTAssertTrue(received.withLock { $0.isEmpty })
-        current.emit(CapturedAudio(samples: [3], sampleRate: 10, capturedAt: 100.2))
-        retired.emit(CapturedAudio(samples: [4], sampleRate: 10, capturedAt: 100.1))
-        XCTAssertEqual(received.withLock { $0 }, [[2, 3]])
-        capture.stop()
-    }
-
-    @MainActor
-    func testSystemAudioCaptureLeavesCaptureStoppedWhenPlayerUnresolved() async {
-        let backend = FakeSystemAudioCaptureBackend(initialApps: ["com.apple.Finder", "com.apple.Safari"])
-        let capture = SystemAudioCapture(backend: backend)
-
-        // Player absent from shareable content: must leave capture stopped and throw.
-        do {
-            try await capture.start(targetBundleIds: ["com.spotify.client"])
-            XCTFail("Expected unresolvedPlayer error when target app is not running")
-        } catch let error as SystemAudioCaptureError {
-            XCTAssertEqual(error, .unresolvedPlayer)
-        } catch {
-            XCTFail("Unexpected error: \(error)")
-        }
-        XCTAssertTrue(backend.startedStreams.isEmpty)
-
-        // Empty target bundle IDs: must leave capture stopped without falling back to all-display capture.
-        do {
-            try await capture.start(targetBundleIds: [])
-            XCTFail("Expected unresolvedPlayer error for empty targetBundleIds")
-        } catch let error as SystemAudioCaptureError {
-            XCTAssertEqual(error, .unresolvedPlayer)
-        } catch {
-            XCTFail("Unexpected error: \(error)")
-        }
-        XCTAssertTrue(backend.startedStreams.isEmpty)
+    func testUnresolvedPlayerLeavesCaptureStoppedAndAudioSyncUnavailable() async {
+        let capture = FakeAudioCapture()
+        capture.startError = SystemAudioCaptureError.unresolvedPlayer
 
         // AudioSyncManager with an unresolved track prefix must not start capture or recognition.
         let state = LyricsState(userDefaults: defaults)
@@ -2745,7 +2468,7 @@ final class AudioSyncManagerTests: XCTestCase {
         manager.handleTrackLoaded(track: unknownTrack, rawLines: sampleLines())
         await manager.flushCacheOperations()
         XCTAssertFalse(manager.isLiveSyncActive)
-        XCTAssertTrue(backend.startedStreams.isEmpty)
+        XCTAssertEqual(capture.startCount, 0)
         XCTAssertTrue(launches.withLock { $0 }.isEmpty)
         if case .unavailable = state.audioSyncStatus {
             // Expected
@@ -2761,7 +2484,7 @@ final class AudioSyncManagerTests: XCTestCase {
         }
         XCTAssertTrue(settled)
         XCTAssertFalse(manager.isLiveSyncActive)
-        XCTAssertTrue(backend.startedStreams.isEmpty)
+        XCTAssertEqual(capture.startCount, 1)
         XCTAssertEqual(launches.withLock { $0 }.first?.shutdownCount, 1)
     }
 
@@ -2968,12 +2691,6 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertEqual(AudioSyncManager.playbackPosition(20, capturedAt: 9.5, now: 10, rate: 0), 20, accuracy: 1e-9)
     }
 
-    func testCaptureDelayRejectsImplausibleTimestamps() {
-        XCTAssertEqual(AudioSampleExtractor.captureDelay(presentation: 99.88, hostNow: 100) ?? -1, 0.12, accuracy: 1e-9)
-        XCTAssertNil(AudioSampleExtractor.captureDelay(presentation: 101, hostNow: 100))
-        XCTAssertNil(AudioSampleExtractor.captureDelay(presentation: 3, hostNow: 100))
-    }
-
     func testMidSideSplitsStereoAndPassesMonoThrough() {
         let stereo = AudioSampleExtractor.midSide(channels: [[1, 0.5], [0, 0.5]])
         XCTAssertEqual(stereo.mid, [0.5, 0.5])
@@ -3005,7 +2722,7 @@ final class AudioSyncManagerTests: XCTestCase {
 
         XCTAssertEqual(engine.shutdownCount, 1, "A failed replacement capture must end the recognition session")
         XCTAssertNil(fakeCapture.onAudioSamples)
-        if case .permissionRequired = state.audioSyncStatus {} else {
+        if case .unavailable = state.audioSyncStatus {} else {
             XCTFail("Expected the capture failure to be reported, got \(state.audioSyncStatus)")
         }
     }
@@ -4064,20 +3781,6 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertNil(batcher.flush())
     }
 
-    func testStreamConfigurationMinimizesVideoFrameWork() {
-        let config = SystemAudioCapture.makeStreamConfiguration()
-        XCTAssertTrue(config.capturesAudio)
-        XCTAssertTrue(config.excludesCurrentProcessAudio)
-        XCTAssertEqual(config.sampleRate, 16000)
-        XCTAssertEqual(config.channelCount, 2)
-        XCTAssertFalse(config.showsCursor)
-        XCTAssertEqual(config.queueDepth, 3)
-        XCTAssertGreaterThanOrEqual(config.minimumFrameInterval.seconds, 60.0)
-        let isolation = SystemAudioCapture.makeStreamConfiguration(sampleRate: 48000)
-        XCTAssertEqual(isolation.sampleRate, 48000)
-        XCTAssertEqual(isolation.channelCount, 2)
-    }
-
     @MainActor
     func testVocalIsolationFeedsStemToAlignmentAndEnvelopeAndReleasesModelWhenIdle() async throws {
         let state = LyricsState(userDefaults: defaults)
@@ -4104,12 +3807,12 @@ final class AudioSyncManagerTests: XCTestCase {
         manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
         let started = await waitUntil { capture.startCount == 1 }
         XCTAssertTrue(started)
-        XCTAssertEqual(capture.lastSampleRate, 48000)
+        XCTAssertEqual(capture.lastSampleRate, 44100)
 
         // Only the left channel carries music. The fake separator uses the silent right channel as the stem.
-        let halfSecond = [Float](repeating: 0.3, count: 24000)
+        let halfSecond = [Float](repeating: 0.3, count: 22050)
         for _ in 0..<2 {
-            capture.emit(samples: halfSecond, sampleRate: 48000, side: halfSecond)
+            capture.emit(samples: halfSecond, sampleRate: 44100, side: halfSecond)
         }
         let processed = await waitForVocalIsolationChunk { manager.diagnostics.snapshot?.resultCount == 1 }
         XCTAssertTrue(processed)
@@ -4123,9 +3826,9 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertEqual(segment.maxPeaks.max(), 0)
         XCTAssertEqual(separator.priority.withLock { $0 }, .background)
         let diagnostics = try XCTUnwrap(manager.diagnostics.snapshot)
-        XCTAssertEqual(diagnostics.captureSampleRate, 48000)
+        XCTAssertEqual(diagnostics.captureSampleRate, 44100)
         XCTAssertGreaterThan(try XCTUnwrap(diagnostics.vocalSeparationSeconds), 0)
-        XCTAssertTrue(diagnostics.report().contains("Capture sample rate: 48000 Hz"))
+        XCTAssertTrue(diagnostics.report().contains("Capture sample rate: 44100 Hz"))
         XCTAssertTrue(diagnostics.report().contains("per chunk"))
 
         manager.stop()
@@ -4275,10 +3978,10 @@ final class AudioSyncManagerTests: XCTestCase {
         manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
         let started = await waitUntil { capture.startCount == 1 }
         XCTAssertTrue(started)
-        XCTAssertEqual(capture.lastSampleRate, 48000)
+        XCTAssertEqual(capture.lastSampleRate, 44100)
 
-        let audio = [Float](repeating: 0.3, count: 48000)
-        capture.emit(samples: audio, sampleRate: 48000, side: audio)
+        let audio = [Float](repeating: 0.3, count: 44100)
+        capture.emit(samples: audio, sampleRate: 44100, side: audio)
         let processed = await waitForVocalIsolationChunk { manager.diagnostics.snapshot?.resultCount == 1 }
         XCTAssertTrue(processed)
         let recognized = try XCTUnwrap(request.withLock { $0 })
@@ -4517,11 +4220,11 @@ final class AudioSyncManagerTests: XCTestCase {
         manager.handleTrackLoaded(track: track, rawLines: source)
         let started = await waitUntil { capture.startCount == 1 }
         XCTAssertTrue(started)
-        XCTAssertEqual(capture.lastSampleRate, 48000)
+        XCTAssertEqual(capture.lastSampleRate, 44100)
         XCTAssertEqual(launchCount.withLock { $0 }, 1)
 
-        let audio = [Float](repeating: 0.3, count: 48000)
-        capture.emit(samples: audio, sampleRate: 48000, side: audio)
+        let audio = [Float](repeating: 0.3, count: 44100)
+        capture.emit(samples: audio, sampleRate: 44100, side: audio)
         let processed = await waitForVocalIsolationChunk { manager.diagnostics.snapshot?.resultCount == 1 }
         XCTAssertTrue(processed)
         XCTAssertGreaterThan(try XCTUnwrap(manager.diagnostics.snapshot?.vocalSeparationSeconds), 0)
@@ -4572,7 +4275,7 @@ final class AudioSyncManagerTests: XCTestCase {
         manager.resyncCurrentTrack()
         let restarted = await waitUntil { capture.startCount == 2 }
         XCTAssertTrue(restarted)
-        XCTAssertEqual(capture.lastSampleRate, 48000)
+        XCTAssertEqual(capture.lastSampleRate, 44100)
         let launchedTwice = await waitUntil { launchCount.withLock { $0 } == 2 }
         XCTAssertTrue(launchedTwice)
         await manager.flushCacheOperations()
@@ -7296,7 +6999,6 @@ final class AudioSyncManagerTests: XCTestCase {
 
     private func makeDependencies(
         capture: AudioCaptureProviding,
-        hasScreenCaptureAccess: Bool = true,
         isVocalSeparatorInstalled: Bool = false,
         runChunk: @escaping @Sendable (AudioSyncManager.AudioChunkRequest) -> [RecognizedAudioWord] = { _ in [] },
         launchAligner: (@Sendable ([LyricLine], [Int: ClosedRange<Double>]) async -> AudioChunkTranscribing?)? = nil,
@@ -7304,8 +7006,6 @@ final class AudioSyncManagerTests: XCTestCase {
     ) -> AudioSyncManager.Dependencies {
         AudioSyncManager.Dependencies(
             capture: capture,
-            hasScreenCaptureAccess: { hasScreenCaptureAccess },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: chunkDurationSeconds,
             launchLyricsAligner: launchAligner ?? { _, _ in FakeChunkEngine(transcribe: runChunk) },
             isVocalSeparatorInstalled: { isVocalSeparatorInstalled },
@@ -7426,69 +7126,6 @@ private final class FakeChunkEngine: AudioChunkTranscribing, LineAttemptReportin
 
     func shutdown() {
         shutdowns.withLock { $0 += 1 }
-    }
-}
-
-private final class FakeSystemAudioStream: SystemAudioStreamControlling, @unchecked Sendable {
-    let capturedBundleIds: Set<String>
-    private let stopCounter = LockedBox<Int>(0)
-
-    var stopCount: Int { stopCounter.withLock { $0 } }
-
-    private let output: AudioCaptureStreamOutput
-    private let audioQueue: DispatchQueue
-
-    init(includedApplications: [CaptureApplication], output: AudioCaptureStreamOutput, audioQueue: DispatchQueue) {
-        self.output = output
-        self.audioQueue = audioQueue
-        capturedBundleIds = Set(includedApplications.map(\.bundleIdentifier))
-    }
-
-    func emit(_ audio: CapturedAudio) {
-        audioQueue.sync { output.append(audio) }
-    }
-
-    func stopCapture() async {
-        await Task.yield()
-        stopCounter.withLock { $0 += 1 }
-    }
-}
-
-private final class FakeSystemAudioCaptureBackend: SystemAudioCaptureBackend, @unchecked Sendable {
-    private let stateBox: LockedBox<(runningApps: Set<String>, streams: [FakeSystemAudioStream])>
-    var onStartStream: (() -> Void)?
-
-    var startedStreams: [FakeSystemAudioStream] {
-        stateBox.withLock { $0.streams }
-    }
-
-    init(initialApps: [String]) {
-        stateBox = LockedBox((Set(initialApps), []))
-    }
-
-    func launchApp(bundleId: String) {
-        stateBox.withLock { _ = $0.runningApps.insert(bundleId) }
-    }
-
-    func fetchShareableContent() async -> CaptureShareableSnapshot {
-        await Task.yield()
-        let apps = stateBox.withLock { $0.runningApps.sorted().map { CaptureApplication(bundleIdentifier: $0) } }
-        return CaptureShareableSnapshot(displays: [CaptureDisplay()], applications: apps)
-    }
-
-    @MainActor
-    func startStream(
-        display: CaptureDisplay,
-        includedApplications: [CaptureApplication],
-        output: AudioCaptureStreamOutput,
-        audioQueue: DispatchQueue,
-        sampleRate: Int
-    ) async -> SystemAudioStreamControlling {
-        await Task.yield()
-        onStartStream?()
-        let stream = FakeSystemAudioStream(includedApplications: includedApplications, output: output, audioQueue: audioQueue)
-        stateBox.withLock { $0.streams.append(stream) }
-        return stream
     }
 }
 

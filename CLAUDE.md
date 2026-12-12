@@ -24,13 +24,13 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   CustomLyricsStore.swift  # Application Support persistence for user-timed Custom lyrics & per-song source resolution
   LyricTimingSession.swift # Pure tap-stamping, word-splitting, nudging & duration-derivation model for the timing editor
   LyricTimingEditorView.swift # Manual Lyric Timing Editor window (tap-to-time lines/words on the heard clock, player position − output latency, while seeks stay in player time; fine-tune, per-song source picker, snapshot undo/redo ⌘Z/⇧⌘Z)
-  AudioSyncManager.swift   # Audio sync orchestrator: ScreenCaptureKit capture (macOS 13–14.1) or Process Taps, track/playback handling, 12 s chunked Lyrics Alignment runs, vocal isolation, model load/release
+  AudioSyncManager.swift   # Audio sync orchestrator: Process Tap capture, track/playback handling, 12 s chunked Lyrics Alignment runs, vocal isolation, model load/release
   AudioLyricsAligner.swift # Audio sync engine/status types, LyricsAudioAligner (recognized words → lyric line timing), AudioSyncedLyricsCache on-disk records, lyrics language detection
   LyricsForcedAligner.swift # Lyrics Alignment engine: CTC Viterbi of romanized lyrics over a Core ML acoustic model (Neural Engine by default; a model's `bartune.*` metadata can map its own vocabulary onto the aligner's letters and set an onset shift and spike allowance); syllable splits (Hangul, hanzi, Latin vowel groups) for Syllable Timing
   AudioChroma.swift        # Bounded 12-bin chroma profiles for Lyrics Alignment audio chunks; recovers timing for repeated passages against same-lyric locked lines
   AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`)
   AudioOutputLatency.swift  # CoreAudio default-output latency monitoring for the overlay and timing editor clocks
-  ProcessTapAudioCapture.swift # macOS 14.2+ Core Audio Process Tap capture backend (resamples to target rate mid/side, tracks dynamic processes & HAL route changes)
+  ProcessTapAudioCapture.swift # Core Audio Process Tap capture backend (resamples to target rate mid/side, tracks dynamic processes & HAL route changes)
   VocalSeparator.swift     # Optional Open-Unmix UMX-HQ isolation, shared stereo gain and spectral masks, resampling, and download-time Core ML compilation
   VocalWaveform.swift      # Voice-band vocal envelope (stereo centre-weighted) and word timing refinement for silence gating and held notes
   VocalPitch.swift         # Background vDSP/YIN pitch and harmonicity contour for held-note endings and vocal onset locking
@@ -84,7 +84,7 @@ Spotify / Apple Music (AppleScript + distributed notifications)
   → SpotifyMonitor (track metadata, position, AppleScript latency compensation, interpolation timer)
   → LyricsFetcher (NetEase YRC word-level sync → LRCLIB enhanced/standard LRC fallback; LRCLIB rows NetEase's LRC times within 0.15 s are marked corroborated, and unlocked alignment guesses on them yield to that timing; an instrumental version, marked by the title word or LRCLIB's `instrumental` flag on the exact match, gets no lyrics, while karaoke and off-vocal versions keep the original's)
   → Models (LRCParser / YRC) + Romanizer (CFStringTokenizer) + AlbumArtColorExtractor
-  ↳ Audio sync (optional): Core Audio Process Taps (macOS 14.2+) / ScreenCaptureKit (macOS 13–14.1) stereo capture → optional Open-Unmix vocal isolation (full-mix fallback) → Lyrics Alignment words + VocalWaveform loudness + VocalPitch harmonicity + AudioChroma profiles → word refinement → LyricsAudioAligner → vocal onset locking & repeat timing recovery
+  ↳ Audio sync (optional): Core Audio Process Taps stereo capture → optional Open-Unmix vocal isolation (full-mix fallback) → Lyrics Alignment words + VocalWaveform loudness + VocalPitch harmonicity + AudioChroma profiles → word refinement → LyricsAudioAligner → vocal onset locking & repeat timing recovery
   → LyricsState (observable state, timing offset (fetched lyrics only; Custom lyrics are never shifted), hover/theme/precision/browser prefs)
   → OverlayWindowController + LyricsOverlayView (left-of-notch menu bar karaoke sweep)
 ```
@@ -184,6 +184,6 @@ swiftformat Sources Tests
 - **Minimum OS & Swift:** `Package.swift` targets `.macOS("14.2")` with `swift-tools-version: 5.9`; `build.sh` sets `LSMinimumSystemVersion` to `14.2`. CI and release workflows run on `macos-26` (Apple Silicon).
 - **Linting:** CI runs `bash scripts/lint.sh --format-only` and `swiftlint lint`; `strict: true` in `.swiftlint.yml` makes warnings fail every run, so no `--strict` flag is needed. Run `bash scripts/lint.sh` locally before committing Swift changes. `swiftlint_version` in `.swiftlint.yml` pins SwiftLint (any other version refuses to run) and CI installs that release's checksum-verified binary, so a SwiftLint bump changes `.swiftlint.yml` and `SWIFTLINT_VERSION`/`SWIFTLINT_SHA256` in `ci.yml` together. `force_try` is on, so build regexes written in source with `NSRegularExpression.literal(pattern:options:)`, which stops with a `fatalError` on an invalid pattern.
 - **Permissions:** BarTune is an `LSUIElement` menu-bar utility that requires macOS Automation (`NSAppleEventsUsageDescription`) access to query Spotify, Apple Music, and supported browsers (browsers also need *Allow JavaScript from Apple Events* enabled).
-- **Signing keeps permissions:** macOS ties Screen & System Audio Recording and Speech grants to the signing certificate (ad hoc: to the exact binary). `build.sh` re-signs with the certificate `/Applications/BarTune.app` already carries, else Developer ID, else Apple Development; CI DMGs (and the in-app updater's main-channel builds) are ad-hoc, so installing one over a locally signed app, or the reverse, asks for those permissions again.
+- **Signing keeps permissions:** macOS ties System Audio Recording and Speech grants to the signing certificate (ad hoc: to the exact binary). `build.sh` re-signs with the certificate `/Applications/BarTune.app` already carries, else Developer ID, else Apple Development; CI DMGs (and the in-app updater's main-channel builds) are ad-hoc, so installing one over a locally signed app, or the reverse, asks for those permissions again.
 - **Locale-safe AppleScript parsing:** Playback position parsing must handle comma-decimal locales (`en_ID`, `de_DE`, `uk_UA`, etc.).
 - **Dependabot Auto-Merge:** `.github/workflows/dependabot-auto-merge.yml` enables GitHub auto-merge (`--rebase`) for patch and minor Dependabot PRs once required status checks pass.

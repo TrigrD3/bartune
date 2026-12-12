@@ -2,10 +2,7 @@ import Accelerate
 import AppKit
 import AVFoundation
 import Combine
-import CoreGraphics
-import CoreMedia
 import Foundation
-import ScreenCaptureKit
 
 enum SystemAudioCapturePermission: Equatable, Sendable {
     case unknown
@@ -247,232 +244,13 @@ enum AudioSampleExtractor {
             }
         }
     }
-
-    /// Every channel of a captured audio buffer, as Float samples; empty for unsupported formats.
-    static func extractChannels(from sampleBuffer: CMSampleBuffer, asbd: AudioStreamBasicDescription) -> [[Float]] {
-        let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
-        guard (isFloat && asbd.mBitsPerChannel == 32) || (!isFloat && asbd.mBitsPerChannel == 16) else { return [] }
-        var sizeNeeded = 0
-        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sampleBuffer,
-            bufferListSizeNeededOut: &sizeNeeded,
-            bufferListOut: nil,
-            bufferListSize: 0,
-            blockBufferAllocator: nil,
-            blockBufferMemoryAllocator: nil,
-            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-            blockBufferOut: nil
-        ) == noErr, sizeNeeded > 0 else { return [] }
-        let raw = UnsafeMutableRawPointer.allocate(byteCount: sizeNeeded, alignment: MemoryLayout<AudioBufferList>.alignment)
-        defer { raw.deallocate() }
-        let list = raw.bindMemory(to: AudioBufferList.self, capacity: 1)
-        var retained: CMBlockBuffer?
-        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sampleBuffer,
-            bufferListSizeNeededOut: nil,
-            bufferListOut: list,
-            bufferListSize: sizeNeeded,
-            blockBufferAllocator: nil,
-            blockBufferMemoryAllocator: nil,
-            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-            blockBufferOut: &retained
-        ) == noErr else { return [] }
-
-        var channels: [[Float]] = []
-        for buffer in UnsafeMutableAudioBufferListPointer(list) {
-            guard let data = buffer.mData else { continue }
-            let samples: [Float]
-            if isFloat {
-                let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-                samples = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: count))
-            } else {
-                let count = Int(buffer.mDataByteSize) / MemoryLayout<Int16>.size
-                samples = UnsafeBufferPointer(start: data.assumingMemoryBound(to: Int16.self), count: count).map { Float($0) / 32768.0 }
-            }
-            channels.append(contentsOf: deinterleave(samples, channelCount: max(1, Int(buffer.mNumberChannels))))
-        }
-        return channels
-    }
-
-    /// Seconds a buffer stamped `presentation` (host clock) is older than `hostNow`; nil when the stamp
-    /// isn't plausible for live capture.
-    static func captureDelay(presentation: Double, hostNow: Double) -> Double? {
-        let delay = hostNow - presentation
-        return (0...1).contains(delay) ? delay : nil
-    }
-
-    static func extractMonoSamples(
-        from blockBuffer: CMBlockBuffer,
-        asbd: AudioStreamBasicDescription
-    ) -> [Float] {
-        let totalLength = CMBlockBufferGetDataLength(blockBuffer)
-        guard totalLength > 0 else { return [] }
-
-        let channelCount = max(1, Int(asbd.mChannelsPerFrame))
-        let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
-        let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
-
-        if isFloat && asbd.mBitsPerChannel == 32 {
-            let totalFloats = totalLength / MemoryLayout<Float>.size
-            guard totalFloats > 0 else { return [] }
-            let byteCount = totalFloats * MemoryLayout<Float>.size
-            var rawFloats = [Float](repeating: 0, count: totalFloats)
-            let copyStatus = rawFloats.withUnsafeMutableBytes { dest -> OSStatus in
-                guard let base = dest.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
-                return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: byteCount, destination: base)
-            }
-            guard copyStatus == kCMBlockBufferNoErr else { return [] }
-
-            if channelCount == 1 {
-                return rawFloats
-            }
-            if isNonInterleaved {
-                let frameCount = totalFloats / channelCount
-                return Array(rawFloats.prefix(frameCount))
-            }
-
-            let frameCount = totalFloats / channelCount
-            var monoSamples: [Float] = []
-            monoSamples.reserveCapacity(frameCount)
-            for f in 0..<frameCount {
-                var sum: Float = 0
-                for ch in 0..<channelCount {
-                    sum += rawFloats[f * channelCount + ch]
-                }
-                monoSamples.append(sum / Float(channelCount))
-            }
-            return monoSamples
-        } else if !isFloat && asbd.mBitsPerChannel == 16 {
-            let totalInt16 = totalLength / MemoryLayout<Int16>.size
-            guard totalInt16 > 0 else { return [] }
-            let byteCount = totalInt16 * MemoryLayout<Int16>.size
-            var rawInts = [Int16](repeating: 0, count: totalInt16)
-            let copyStatus = rawInts.withUnsafeMutableBytes { dest -> OSStatus in
-                guard let base = dest.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
-                return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: byteCount, destination: base)
-            }
-            guard copyStatus == kCMBlockBufferNoErr else { return [] }
-
-            if isNonInterleaved || channelCount == 1 {
-                let frameCount = isNonInterleaved ? (totalInt16 / channelCount) : totalInt16
-                return rawInts.prefix(frameCount).map { Float($0) / 32768.0 }
-            }
-
-            let frameCount = totalInt16 / channelCount
-            var monoSamples: [Float] = []
-            monoSamples.reserveCapacity(frameCount)
-            for f in 0..<frameCount {
-                var sum: Float = 0
-                for ch in 0..<channelCount {
-                    sum += Float(rawInts[f * channelCount + ch]) / 32768.0
-                }
-                monoSamples.append(sum / Float(channelCount))
-            }
-            return monoSamples
-        }
-        return []
-    }
 }
 
 enum SystemAudioCaptureError: LocalizedError, Equatable {
-    case noDisplayAvailable
     case unresolvedPlayer
 
     var errorDescription: String? {
-        switch self {
-        case .noDisplayAvailable:
-            return "No display available for system audio capture."
-        case .unresolvedPlayer:
-            return "Could not find the active media player for isolated audio capture."
-        }
-    }
-}
-
-struct CaptureApplication: @unchecked Sendable {
-    let bundleIdentifier: String
-    fileprivate let scApplication: SCRunningApplication?
-
-    init(bundleIdentifier: String, scApplication: SCRunningApplication? = nil) {
-        self.bundleIdentifier = bundleIdentifier
-        self.scApplication = scApplication
-    }
-}
-
-struct CaptureDisplay: @unchecked Sendable {
-    fileprivate let scDisplay: SCDisplay?
-
-    init(scDisplay: SCDisplay? = nil) {
-        self.scDisplay = scDisplay
-    }
-}
-
-struct CaptureShareableSnapshot: Sendable {
-    let displays: [CaptureDisplay]
-    let applications: [CaptureApplication]
-}
-
-protocol SystemAudioStreamControlling: AnyObject, Sendable {
-    func stopCapture() async
-}
-
-protocol SystemAudioCaptureBackend: Sendable {
-    func fetchShareableContent() async throws -> CaptureShareableSnapshot
-    @MainActor
-    func startStream(
-        display: CaptureDisplay,
-        includedApplications: [CaptureApplication],
-        output: AudioCaptureStreamOutput,
-        audioQueue: DispatchQueue,
-        sampleRate: Int
-    ) async throws -> SystemAudioStreamControlling
-}
-
-private final class LiveSCStreamHandle: SystemAudioStreamControlling, @unchecked Sendable {
-    private let stream: SCStream
-
-    init(stream: SCStream) {
-        self.stream = stream
-    }
-
-    func stopCapture() async {
-        try? await stream.stopCapture()
-    }
-}
-
-private struct LiveSystemAudioCaptureBackend: SystemAudioCaptureBackend {
-    func fetchShareableContent() async throws -> CaptureShareableSnapshot {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        return CaptureShareableSnapshot(
-            displays: content.displays.map { CaptureDisplay(scDisplay: $0) },
-            applications: content.applications.map {
-                CaptureApplication(bundleIdentifier: $0.bundleIdentifier, scApplication: $0)
-            }
-        )
-    }
-
-    @MainActor
-    func startStream(
-        display: CaptureDisplay,
-        includedApplications: [CaptureApplication],
-        output: AudioCaptureStreamOutput,
-        audioQueue: DispatchQueue,
-        sampleRate: Int
-    ) async throws -> SystemAudioStreamControlling {
-        guard let scDisplay = display.scDisplay else {
-            throw SystemAudioCaptureError.noDisplayAvailable
-        }
-        let scApps = includedApplications.compactMap(\.scApplication)
-        guard !scApps.isEmpty else {
-            throw SystemAudioCaptureError.unresolvedPlayer
-        }
-
-        let scFilter = SCContentFilter(display: scDisplay, including: scApps, exceptingWindows: [])
-        let config = SystemAudioCapture.makeStreamConfiguration(sampleRate: sampleRate)
-
-        let newStream = SCStream(filter: scFilter, configuration: config, delegate: nil)
-        try newStream.addStreamOutput(output, type: .audio, sampleHandlerQueue: audioQueue)
-        try await newStream.startCapture()
-        return LiveSCStreamHandle(stream: newStream)
+        "Could not find the active media player for isolated audio capture."
     }
 }
 
@@ -553,174 +331,6 @@ struct AudioCaptureBatcher {
         hasSide = false
         startsNewSpan = false
         return out
-    }
-}
-
-final class SystemAudioCapture: AudioCaptureProviding, @unchecked Sendable {
-    private let callbackLock = NSLock()
-    private var _onAudioSamples: (@Sendable (CapturedAudio) -> Void)?
-    var onAudioSamples: (@Sendable (CapturedAudio) -> Void)? {
-        get {
-            callbackLock.lock()
-            defer { callbackLock.unlock() }
-            return _onAudioSamples
-        }
-        set {
-            callbackLock.lock()
-            defer { callbackLock.unlock() }
-            _onAudioSamples = newValue
-        }
-    }
-
-    private let backend: SystemAudioCaptureBackend
-    @MainActor private var stream: SystemAudioStreamControlling?
-    @MainActor private var sessionID: UInt64 = 0
-    private let audioQueue = DispatchQueue(label: "com.arya.bartune.audiocapture", qos: .utility)
-    @MainActor private var streamOutput: AudioCaptureStreamOutput?
-
-    static func makeStreamConfiguration(sampleRate: Int = 16000) -> SCStreamConfiguration {
-        let config = SCStreamConfiguration()
-        config.capturesAudio = true
-        config.excludesCurrentProcessAudio = true
-        config.sampleRate = sampleRate
-        // Stereo lets the vocal envelope weigh the centre of the mix; recognition gets the mono mix.
-        config.channelCount = 2
-        // Minimal video footprint since we only consume audio buffers; a long frame interval avoids
-        // waking WindowServer/replayd for 1 FPS video readbacks.
-        config.width = 2
-        config.height = 2
-        config.showsCursor = false
-        config.queueDepth = 3
-        config.minimumFrameInterval = CMTime(value: 600, timescale: 1)
-        return config
-    }
-
-    init(backend: SystemAudioCaptureBackend = LiveSystemAudioCaptureBackend()) {
-        self.backend = backend
-    }
-
-    static func resolveTargetApplications(
-        in snapshot: CaptureShareableSnapshot,
-        targetBundleIds: Set<String>
-    ) -> [CaptureApplication] {
-        guard !targetBundleIds.isEmpty else { return [] }
-        return snapshot.applications.filter { targetBundleIds.contains($0.bundleIdentifier) }
-    }
-
-    @MainActor
-    func start(targetBundleIds: Set<String> = [], sampleRate: Int = 16000) async throws {
-        stop()
-        sessionID &+= 1
-        let currentSession = sessionID
-
-        guard !targetBundleIds.isEmpty else {
-            throw SystemAudioCaptureError.unresolvedPlayer
-        }
-
-        let content = try await backend.fetchShareableContent()
-        guard sessionID == currentSession else { return }
-        guard let display = content.displays.first else {
-            throw SystemAudioCaptureError.noDisplayAvailable
-        }
-
-        let includedApps = Self.resolveTargetApplications(in: content, targetBundleIds: targetBundleIds)
-        guard !includedApps.isEmpty else {
-            throw SystemAudioCaptureError.unresolvedPlayer
-        }
-
-        let output = AudioCaptureStreamOutput(onAudioSamples: onAudioSamples)
-        streamOutput = output
-        let newStream: SystemAudioStreamControlling
-        do {
-            newStream = try await backend.startStream(
-                display: display,
-                includedApplications: includedApps,
-                output: output,
-                audioQueue: audioQueue,
-                sampleRate: sampleRate
-            )
-        } catch {
-            if streamOutput === output {
-                streamOutput = nil
-            }
-            audioQueue.async { output.retire() }
-            throw error
-        }
-
-        guard sessionID == currentSession else {
-            await newStream.stopCapture()
-            return
-        }
-
-        stream = newStream
-    }
-
-    @MainActor
-    func stop() {
-        sessionID &+= 1
-        if let output = streamOutput {
-            streamOutput = nil
-            audioQueue.async { output.retire() }
-        }
-        guard let activeStream = stream else { return }
-        stream = nil
-        Task {
-            await activeStream.stopCapture()
-        }
-    }
-}
-
-/// One output per stream. All callbacks and retirement run on the serial audio queue.
-final class AudioCaptureStreamOutput: NSObject, SCStreamOutput, @unchecked Sendable {
-    private var batcher = AudioCaptureBatcher()
-    private var onAudioSamples: (@Sendable (CapturedAudio) -> Void)?
-
-    init(onAudioSamples: (@Sendable (CapturedAudio) -> Void)?) {
-        self.onAudioSamples = onAudioSamples
-    }
-
-    func retire() {
-        onAudioSamples = nil
-        _ = batcher.flush()
-    }
-
-    func stream(
-        _ stream: SCStream,
-        didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
-        of type: SCStreamOutputType
-    ) {
-        guard onAudioSamples != nil, type == .audio, sampleBuffer.isValid else { return }
-        guard let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
-              let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)
-        else { return }
-
-        let asbd = asbdPtr.pointee
-        let sampleRate = asbd.mSampleRate > 0 ? asbd.mSampleRate : 16000.0
-        let uptimeNow = ProcessInfo.processInfo.systemUptime
-        let hostNow = CMClockGetTime(CMClockGetHostTimeClock()).seconds
-        let presentation = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        let delay = presentation.isNumeric
-            ? AudioSampleExtractor.captureDelay(presentation: presentation.seconds, hostNow: hostNow)
-            : nil
-        let capturedAt = uptimeNow - (delay ?? 0)
-
-        var (mid, side) = AudioSampleExtractor.midSide(
-            channels: AudioSampleExtractor.extractChannels(from: sampleBuffer, asbd: asbd)
-        )
-        if mid.isEmpty, let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) {
-            mid = AudioSampleExtractor.extractMonoSamples(from: blockBuffer, asbd: asbd)
-            side = []
-        }
-        guard !mid.isEmpty else { return }
-        let captured = CapturedAudio(samples: mid, side: side, sampleRate: sampleRate, captureDelay: delay, capturedAt: capturedAt)
-        append(captured)
-    }
-
-    func append(_ captured: CapturedAudio) {
-        guard let onAudioSamples else { return }
-        for batch in batcher.append(captured) {
-            onAudioSamples(batch)
-        }
     }
 }
 
@@ -861,10 +471,7 @@ final class AudioSyncManager {
     struct Dependencies {
         var capture: AudioCaptureProviding
         var cacheQueue = DispatchQueue(label: "com.arya.bartune.audiosynccache", qos: .utility)
-        var hasScreenCaptureAccess: () -> Bool
-        var requestScreenCaptureAccess: () -> Void
         var chunkDurationSeconds: Double
-        var usesProcessTap: Bool = false
         var sustainedSilenceThreshold: Double = 6.0
         var launchLyricsAligner: @Sendable (
             _ lines: [LyricLine],
@@ -909,23 +516,9 @@ final class AudioSyncManager {
             let launchWithPriors: @Sendable ([LyricLine], [Int: ClosedRange<Double>], [Int: LyricLine]) async -> AudioChunkTranscribing? = {
                 await LyricsAlignerModel.launch(lines: $0, anchors: $1, priorLines: $2)
             }
-            if #available(macOS 14.2, *) {
-                return Dependencies(
-                    capture: ProcessTapAudioCapture(),
-                    hasScreenCaptureAccess: { true },
-                    requestScreenCaptureAccess: {},
-                    chunkDurationSeconds: 12.0,
-                    usesProcessTap: true,
-                    launchLyricsAlignerWithPriors: launchWithPriors,
-                    activeAlignmentModel: { LyricsAlignerModel.activeModelID() }
-                )
-            }
             return Dependencies(
-                capture: SystemAudioCapture(),
-                hasScreenCaptureAccess: { CGPreflightScreenCaptureAccess() },
-                requestScreenCaptureAccess: { CGRequestScreenCaptureAccess() },
+                capture: ProcessTapAudioCapture(),
                 chunkDurationSeconds: 12.0,
-                usesProcessTap: false,
                 launchLyricsAlignerWithPriors: launchWithPriors,
                 activeAlignmentModel: { LyricsAlignerModel.activeModelID() }
             )
@@ -1575,13 +1168,8 @@ final class AudioSyncManager {
             }
         }
         let targetBundles = Self.targetBundleIdentifiers(for: trackId, sourceBundleId: activeSourceBundleId)
-        let usesProcessTap: Bool = if #available(macOS 14.2, *) {
-            capture is ProcessTapAudioCapture
-        } else {
-            false
-        }
-        // Process Taps support 44.1 kHz directly (Open-Unmix's native rate); ScreenCaptureKit uses 48 kHz.
-        let sampleRate = sessionUsesVocalIsolation ? (usesProcessTap ? 44100 : 48000) : 16000
+        // Open-Unmix runs at its native 44.1 kHz; recognition alone needs 16 kHz.
+        let sampleRate = sessionUsesVocalIsolation ? 44100 : 16000
         Task { [weak self] in
             guard let self,
                   self.syncGeneration == generation,
@@ -1612,13 +1200,12 @@ final class AudioSyncManager {
         }
     }
 
-    /// Maps a BarTune track to the exact media player bundle ID(s) for isolated ScreenCaptureKit audio capture.
+    /// Maps a BarTune track to the exact media player bundle ID(s) for isolated audio capture.
     nonisolated static func targetBundleIdentifiers(for track: TrackInfo) -> Set<String> {
         targetBundleIdentifiers(for: track.id, sourceBundleId: track.sourceBundleId)
     }
 
-    /// Maps a BarTune track ID prefix (and optional originating browser bundle ID) to the exact media player bundle ID(s) for isolated ScreenCaptureKit audio
-    /// capture.
+    /// Maps a BarTune track ID prefix (and optional originating browser bundle ID) to the exact media player bundle ID(s) for isolated audio capture.
     nonisolated static func targetBundleIdentifiers(for trackId: String, sourceBundleId: String? = nil) -> Set<String> {
         if trackId.hasPrefix("spotify:") {
             return ["com.spotify.client"]
@@ -1817,11 +1404,6 @@ final class AudioSyncManager {
             state.audioSyncStatus = .unavailable("Could not identify media player for audio capture")
             return
         }
-        guard dependencies.hasScreenCaptureAccess() else {
-            dependencies.requestScreenCaptureAccess()
-            state.audioSyncStatus = .permissionRequired("Screen & System Audio Recording permission required")
-            return
-        }
 
         diagnostics.begin(engine: engine, track: track, totalLines: lines.count)
         switch engine {
@@ -1840,17 +1422,11 @@ final class AudioSyncManager {
         guard syncGeneration == generation, captureTargetGeneration == captureGeneration else { return }
         persistCurrentAlignmentIfReady()
         stopActiveSession()
-        if dependencies.usesProcessTap {
-            if let captureError = error as? ProcessTapCaptureError, captureError.isPermissionError {
-                state.systemAudioCapturePermission = .denied
-                state.audioSyncStatus = .permissionRequired(error.localizedDescription)
-            } else {
-                state.audioSyncStatus = .unavailable(error.localizedDescription)
-            }
-        } else if let captureError = error as? SystemAudioCaptureError, captureError == .unresolvedPlayer {
-            state.audioSyncStatus = .unavailable(error.localizedDescription)
+        if let captureError = error as? ProcessTapCaptureError, captureError.isPermissionError {
+            state.systemAudioCapturePermission = .denied
+            state.audioSyncStatus = .permissionRequired(error.localizedDescription)
         } else {
-            state.audioSyncStatus = .permissionRequired("Audio capture failed: \(error.localizedDescription)")
+            state.audioSyncStatus = .unavailable(error.localizedDescription)
         }
     }
 
@@ -1950,8 +1526,7 @@ final class AudioSyncManager {
     /// Surfaces the no-audio warning if playback continues without any audible buffer (including zero callbacks
     /// while waiting for a late player process to open an audio stream).
     private func armNoAudioWatchdogIfNeeded() {
-        guard dependencies.usesProcessTap,
-              captureStartAccepted,
+        guard captureStartAccepted,
               isLiveSyncActive,
               state.isPlaying,
               !batchState.hasReceivedAudibleAudio,
@@ -1984,7 +1559,6 @@ final class AudioSyncManager {
             trackId: trackId,
             generation: generation,
             captureGeneration: captureGeneration,
-            usesProcessTap: dependencies.usesProcessTap,
             sustainedSilenceThreshold: dependencies.sustainedSilenceThreshold,
             chunkDurationSeconds: dependencies.chunkDurationSeconds
         )
@@ -2122,7 +1696,6 @@ final class AudioSyncManager {
               state.audioSyncEngine == .lyricsAlignment,
               chunkProcessingTask == nil
         else { return }
-        let usesProcessTap = dependencies.usesProcessTap
         let chunkDuration = chunkDurationSeconds
         let fallbackPosition = currentPlaybackPosition()
         audioBatchQueue.async { [weak self] in
@@ -2130,7 +1703,6 @@ final class AudioSyncManager {
             guard let dispatch = self.batchState.extractNextChunk(
                 trackId: trackId,
                 generation: generation,
-                usesProcessTap: usesProcessTap,
                 chunkDurationSeconds: chunkDuration,
                 fallbackPosition: fallbackPosition,
                 flushingPartial: flushingPartial
@@ -4163,7 +3735,6 @@ final class AudioSyncManager {
               let engine = chunkEngine
         else { return }
         let tailSnapshot = batchState.snapshotForTailFinalization(
-            usesProcessTap: dependencies.usesProcessTap,
             fallbackPosition: currentPlaybackPosition()
         )
         let hasRemainingAudio = tailSnapshot.hasRemainingAudio
@@ -4481,7 +4052,6 @@ final class AudioSyncManager {
             let trackId: String
             let generation: UInt64
             let captureGeneration: UInt64
-            let usesProcessTap: Bool
             let sustainedSilenceThreshold: Double
             let chunkDurationSeconds: Double
         }
@@ -4770,7 +4340,7 @@ final class AudioSyncManager {
             return true
         }
 
-        func snapshotForTailFinalization(usesProcessTap: Bool, fallbackPosition: Double) -> TailSnapshot {
+        func snapshotForTailFinalization(fallbackPosition: Double) -> TailSnapshot {
             lock.lock()
             defer { lock.unlock() }
             // A chunk cut but not yet started on the main actor would otherwise never be aligned.
@@ -4778,7 +4348,7 @@ final class AudioSyncManager {
             dispatchedChunk = nil
             let hasBufferedAudio = !sentFinalChunk
                 && !sampleBuffer.isEmpty
-                && (!usesProcessTap || _hasReceivedAudibleAudio)
+                && _hasReceivedAudibleAudio
             let head = pending.map { (mid: $0.rawChunk, side: $0.sideChunk, spans: $0.spans) } ?? (mid: [], side: [], spans: [])
             let rest = hasBufferedAudio ? sampleBuffer.allSamples() : (mid: [], side: [], spans: [])
             let hasFullSide = head.side.count == head.mid.count && rest.side.count == rest.mid.count
@@ -4800,7 +4370,6 @@ final class AudioSyncManager {
         func extractNextChunk(
             trackId: String,
             generation: UInt64,
-            usesProcessTap: Bool,
             chunkDurationSeconds: Double,
             fallbackPosition: Double,
             flushingPartial: Bool = false
@@ -4811,7 +4380,6 @@ final class AudioSyncManager {
             let chunk = extractNextChunkLocked(
                 trackId: trackId,
                 generation: generation,
-                usesProcessTap: usesProcessTap,
                 chunkDurationSeconds: chunkDurationSeconds,
                 fallbackPosition: fallbackPosition,
                 flushingPartial: flushingPartial
@@ -4842,7 +4410,7 @@ final class AudioSyncManager {
                       activeTrackId == config.trackId,
                       engine == .lyricsAlignment
                 else { return nil }
-                return (seekBoundary, config.usesProcessTap && !_hasReceivedAudibleAudio)
+                return (seekBoundary, !_hasReceivedAudibleAudio)
             }()
             guard let preflight else { return nil }
 
@@ -4872,7 +4440,7 @@ final class AudioSyncManager {
                       !retrimmed.samples.isEmpty
                 else { return nil }
                 audio = retrimmed
-                hasSignal = (config.usesProcessTap && !_hasReceivedAudibleAudio)
+                hasSignal = !_hasReceivedAudibleAudio
                     ? (retrimmed.samples.contains { abs($0) > 0.00001 } || retrimmed.side.contains { abs($0) > 0.00001 })
                     : preScannedSignal
             } else {
@@ -4886,7 +4454,7 @@ final class AudioSyncManager {
 
             var becameAudible = false
             var triggerNoAudioWarning = false
-            if config.usesProcessTap, !_hasReceivedAudibleAudio {
+            if !_hasReceivedAudibleAudio {
                 if hasSignal {
                     _hasReceivedAudibleAudio = true
                     becameAudible = true
@@ -4907,7 +4475,7 @@ final class AudioSyncManager {
             var hadPreviousEnvelopeFrames = false
             var readyChunk: ExtractedChunk?
 
-            if !config.usesProcessTap || _hasReceivedAudibleAudio {
+            if _hasReceivedAudibleAudio {
                 if !sampleBuffer.isEmpty, sampleRate != activeSampleRate {
                     sampleBuffer.discard(keepingCapacity: true)
                     _bufferGeneration &+= 1
@@ -4971,7 +4539,6 @@ final class AudioSyncManager {
                 readyChunk = extractNextChunkLocked(
                     trackId: config.trackId,
                     generation: config.generation,
-                    usesProcessTap: config.usesProcessTap,
                     chunkDurationSeconds: config.chunkDurationSeconds,
                     fallbackPosition: playbackClock.position()
                 )
@@ -5000,7 +4567,6 @@ final class AudioSyncManager {
         private func extractNextChunkLocked(
             trackId: String,
             generation: UInt64,
-            usesProcessTap: Bool,
             chunkDurationSeconds: Double,
             fallbackPosition: Double,
             flushingPartial: Bool = false
@@ -5009,7 +4575,7 @@ final class AudioSyncManager {
                   isLiveSyncActive,
                   activeTrackId == trackId,
                   engine == .lyricsAlignment,
-                  !usesProcessTap || _hasReceivedAudibleAudio,
+                  _hasReceivedAudibleAudio,
                   !chunkProcessingInFlight,
                   let chunkEngine
             else { return nil }

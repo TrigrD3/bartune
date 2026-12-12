@@ -453,8 +453,6 @@ final class SpotifyMonitorTests: XCTestCase {
         let fakeCapture = MonitorFakeAudioCapture()
         let syncDeps = AudioSyncManager.Dependencies(
             capture: fakeCapture,
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 12.0,
             launchLyricsAligner: { _, _ in MonitorFakeAlignerEngine() }
         )
@@ -534,8 +532,6 @@ final class SpotifyMonitorTests: XCTestCase {
         let fakeCapture = MonitorFakeAudioCapture()
         let syncDeps = AudioSyncManager.Dependencies(
             capture: fakeCapture,
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 12.0,
             launchLyricsAligner: { _, _ in MonitorFakeAlignerEngine() }
         )

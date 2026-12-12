@@ -164,10 +164,7 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         let deps = AudioSyncManager.Dependencies(
             capture: capture,
             cacheQueue: cacheQueue,
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 1.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in transcriber }
         )
 
@@ -209,10 +206,7 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         let deps2 = AudioSyncManager.Dependencies(
             capture: capture2,
             cacheQueue: DispatchQueue(label: "test.algorefresh.cache2"),
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 1.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in transcriber }
         )
         let manager2 = AudioSyncManager(state: state, cache: cache, dependencies: deps2)
@@ -276,10 +270,7 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         let deps = AudioSyncManager.Dependencies(
             capture: capture,
             cacheQueue: DispatchQueue(label: "test.algorefresh.cache3"),
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 12.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in RefreshTranscriber(words: [], attempted: [], confident: []) },
             isVocalSeparatorInstalled: { true },
             launchVocalSeparator: {
@@ -363,10 +354,7 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         let deps = AudioSyncManager.Dependencies(
             capture: capture,
             cacheQueue: cacheQueue,
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 1.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in partialTranscriber }
         )
 
@@ -410,10 +398,7 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         let deps2 = AudioSyncManager.Dependencies(
             capture: capture2,
             cacheQueue: DispatchQueue(label: "test.algorefresh.interrupted.cache2"),
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 1.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in partialTranscriber }
         )
         let manager2 = AudioSyncManager(state: state, cache: cache, dependencies: deps2)
@@ -515,10 +500,7 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
             dependencies: AudioSyncManager.Dependencies(
                 capture: capture,
                 cacheQueue: fixture.cacheQueue,
-                hasScreenCaptureAccess: { true },
-                requestScreenCaptureAccess: {},
                 chunkDurationSeconds: 1.0,
-                usesProcessTap: false,
                 launchLyricsAligner: { _, _ in transcriber },
                 activeAlignmentModel: { activeModel }
             )
@@ -636,10 +618,7 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         var dependencies = AudioSyncManager.Dependencies(
             capture: capture,
             cacheQueue: fixture.cacheQueue,
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 1.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in activeModel.withLock { $0 } == neuralEngine ? first : second },
             activeAlignmentModel: { activeModel.withLock { $0 } }
         )
@@ -678,11 +657,11 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         let otherModelRate = await forcedResyncCaptureRate(recordSavedBy: AlignerModelVariant.neuralEngine.rawValue)
         XCTAssertEqual(otherModelRate, 16000, "another model's poor lock rate does not isolate vocals for this one")
         let sameModelRate = await forcedResyncCaptureRate(recordSavedBy: AlignerModelVariant.gpu.rawValue)
-        XCTAssertEqual(sameModelRate, 48000)
+        XCTAssertEqual(sameModelRate, 44100)
     }
 
     /// Force re-syncs a track whose record locked 2 of 12 lines (low enough for Automatic isolation) with the GPU
-    /// model active, and returns the rate capture starts at: 48 kHz when vocals are isolated, else 16 kHz.
+    /// model active, and returns the rate capture starts at: 44.1 kHz when vocals are isolated, else 16 kHz.
     @MainActor
     private func forcedResyncCaptureRate(recordSavedBy alignmentModel: String) async -> Int? {
         let directory = FileManager.default.temporaryDirectory
@@ -726,10 +705,7 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
             dependencies: AudioSyncManager.Dependencies(
                 capture: capture,
                 cacheQueue: DispatchQueue(label: "test.modelisolation.cache"),
-                hasScreenCaptureAccess: { true },
-                requestScreenCaptureAccess: {},
                 chunkDurationSeconds: 12.0,
-                usesProcessTap: false,
                 launchLyricsAligner: { _, _ in RefreshTranscriber(words: [], attempted: [], confident: []) },
                 activeAlignmentModel: { AlignerModelVariant.gpu.rawValue },
                 isVocalSeparatorInstalled: { true },
