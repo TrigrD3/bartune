@@ -847,8 +847,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         lyricTimingEditorController?.show()
     }
 
+    /// Shows the Settings window; tests replace it.
+    lazy var showSettings: () -> Void = { [weak self] in
+        self?.settingsController?.show()
+    }
+
     @objc private func openSettings() {
-        settingsController?.show()
+        showSettings()
+    }
+
+    /// Opening BarTune again (Finder, Spotlight, `open -a`) shows Settings, since the app has no Dock icon.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettings()
+        return false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
