@@ -70,6 +70,9 @@ build.sh                   # Release .app packager (--install for /Applications,
   scripts/sign-release.mjs # Writes <dmg>.sig, an Ed25519 signature of the DMG's SHA-256 digest, with the UPDATE_SIGNING_KEY secret (tested with node --test)
   scripts/ci-workflows.test.mjs # Workflow permission & coverage-export checks (node --test, not run in CI)
 .codecov.yml               # Soft-gated Codecov coverage reporting config
+.claude/
+  settings.json            # Project Claude Code hooks (PostToolUse/Stop Swift lint)
+  hooks/swift-lint.sh      # Runs lint.sh --files on edited/changed Swift files for Claude Code hooks
 ```
 
 ## Pipeline
