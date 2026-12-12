@@ -42,7 +42,7 @@ final class EditMenuShortcutTests: XCTestCase {
             app.delegate = previousDelegate
         }
 
-        AppDelegate.installEditMenu(in: app)
+        app.mainMenu = AppDelegate.makeMainMenu()
         let mainMenu = try XCTUnwrap(app.mainMenu, "no main menu, so AppKit has nowhere to route editing shortcuts")
 
         let shortcuts: [(key: String, keyCode: UInt16, flags: NSEvent.ModifierFlags, action: String)] = [
