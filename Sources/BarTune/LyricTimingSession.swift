@@ -301,7 +301,12 @@ struct LyricTimingSession: Equatable, Sendable {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .map { EditableLine(text: $0) }
-        lines = parsed
+        restoreLines(parsed)
+    }
+
+    /// Replaces the draft lines with a previously captured snapshot and ends any active stamping pass.
+    mutating func restoreLines(_ restoredLines: [EditableLine]) {
+        lines = restoredLines
         stampingMode = .off
         nextLineIndex = 0
         nextWordIndex = 0
