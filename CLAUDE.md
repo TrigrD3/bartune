@@ -56,7 +56,7 @@ build.sh                   # Release .app packager (--install for /Applications,
   PULL_REQUEST_TEMPLATE.md # PR body sections every PR fills in (see Git Workflow)
   release.yml              # GitHub release-notes category configuration
   filters.yml              # Shared dorny/paths-filter config (skips macOS jobs on docs-only PRs)
-  dependabot.yml           # Weekly dependency updates for github-actions & swift
+  dependabot.yml           # Weekly dependency updates for github-actions (Package.swift has no dependencies)
   workflows/ci.yml         # CI: changes -> lint + test + codecov + .app bundle verification (macos-26)
   workflows/release.yml    # Release: changes -> read-only DMG build; v* tags publish GitHub Release + Homebrew tap, pushes to main refresh the "Latest (main)" pre-release
   workflows/codeql.yml     # CodeQL security analysis for Swift & GitHub Actions
