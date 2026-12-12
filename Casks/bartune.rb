@@ -7,7 +7,7 @@ cask "bartune" do
   desc "Real-time karaoke lyrics in the macOS menu bar left of the MacBook notch"
   homepage "https://github.com/TrigrD3/bartune"
 
-  depends_on macos: ">= :ventura"
+  depends_on macos: ">= :sonoma"
   depends_on arch: :arm64
 
   app "BarTune.app"

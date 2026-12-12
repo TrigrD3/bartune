@@ -732,7 +732,6 @@ final class SpectralVocalSeparator: VocalIsolating {
     }
 }
 
-@available(macOS 14, *)
 final class CoreMLVocalMaskModel: VocalMaskPredicting, @unchecked Sendable {
     private let model: MLModel
     private let input: MLMultiArray
@@ -883,13 +882,11 @@ enum VocalSeparatorModel {
 
     /// Loads the installed separator, compiling on demand for existing packages without a compiled cache.
     static func launch(directory: URL = directory) async -> VocalIsolating? {
-        guard #available(macOS 14, *) else { return nil }
         return await Task.detached(priority: .utility) {
             modelFilesLock.withLock { load(in: directory) }
         }.value
     }
 
-    @available(macOS 14, *)
     private static func load(in directory: URL) -> VocalIsolating? {
         let compiled = directory.appendingPathComponent(compiledName)
         let package = directory.appendingPathComponent(packageName)

@@ -398,14 +398,8 @@ final class OverlayWindowController {
     }
 
     private nonisolated static func runOnMainActor(_ work: @MainActor @Sendable @escaping () -> Void) {
-        if #available(macOS 14, *) {
-            MainActor.assumeIsolated {
-                work()
-            }
-        } else {
-            Task { @MainActor in
-                work()
-            }
+        MainActor.assumeIsolated {
+            work()
         }
     }
 

@@ -4,7 +4,7 @@ Thank you for contributing to **BarTune**!
 
 ## Prerequisites
 
-- **macOS 13.0 (Ventura)+** to run the app
+- **macOS 14.2 (Sonoma)+** to run the app
 - **Swift 5.9+** (Xcode or Xcode Command Line Tools) to build from source (`Package.swift` declares `swift-tools-version: 5.9`)
 - For local linting (`bash scripts/lint.sh`), install SwiftLint and SwiftFormat:
   ```bash

@@ -1170,7 +1170,7 @@ struct SettingsView: View {
         )
         .help(
             "Off aligns against the full mix. Automatic separates lead vocals on tracks that lock poorly. "
-                + "On always separates vocals first. Requires the optional model on macOS 14 or later."
+                + "On always separates vocals first. Requires the optional model."
         )
 
         Text(vocalIsolationDescription)
@@ -1184,7 +1184,7 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(installed ? Color.secondary : Color.orange)
         }
-        .help("Optional model for macOS 14 or later. Download it first to choose Automatic or On for Isolate Vocals.")
+        .help("Optional model. Download it first to choose Automatic or On for Isolate Vocals.")
 
         if vocalSeparatorStatus.status != .missing {
             Button("Remove Model", role: .destructive) {
@@ -1213,13 +1213,8 @@ struct SettingsView: View {
                     Button("Download Model (\(VocalSeparatorModel.downloadSizeDescription))") {
                         downloadVocalSeparator()
                     }
-                    .disabled(!supportsVocalSeparator || isRemovingVocalSeparator || vocalSeparatorStatus.isRefreshing)
+                    .disabled(isRemovingVocalSeparator || vocalSeparatorStatus.isRefreshing)
                 }
-            }
-            if !supportsVocalSeparator {
-                Text("Update to macOS 14 or later to download this model.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
 
@@ -1821,11 +1816,6 @@ struct SettingsView: View {
                 alignerError = "Removal failed. \(error.localizedDescription)"
             }
         }
-    }
-
-    private var supportsVocalSeparator: Bool {
-        if #available(macOS 14, *) { return true }
-        return false
     }
 
     private func refreshVocalSeparatorStatus() {
