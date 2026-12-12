@@ -2846,6 +2846,182 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(mapped[e], log(Float(0.2)), accuracy: 1e-5)
     }
 
+    // MARK: - Native script alignment
+
+    func testModelVocabularyAlphabetTakesEverySingleTokenLetter() throws {
+        let alphabet = try XCTUnwrap(AlignerAlphabet.model(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "<unk>": 2, "あ": 3, "ᄂ": 4, "ᅡ": 5, "一": 6, "a": 7}"#,
+            separator: "|"
+        ))
+        XCTAssertTrue(alphabet.isModelVocabulary)
+        XCTAssertEqual(alphabet.ids["あ"], 3)
+        XCTAssertEqual(alphabet.ids["ᄂ"], 4)
+        XCTAssertEqual(alphabet.ids["一"], 6)
+        XCTAssertNil(alphabet.ids["|"], "the separator joins blank, not a letter")
+        XCTAssertNil(alphabet.ids["<"], "multi-token specials like <unk> stay out")
+        XCTAssertEqual(alphabet.size, 8)
+        XCTAssertNil(AlignerAlphabet.model(vocabularyJSON: nil, separator: "|"))
+        XCTAssertNil(AlignerAlphabet.model(vocabularyJSON: #"{"a": 1}"#, separator: nil), "no <blank>")
+    }
+
+    func testModelVocabularyAlphabetRejectsVocabulariesThatWouldMisalign() throws {
+        // Viterbi reads <blank> from row 0: a letter sharing row 0, a negative index, or a
+        // negative <blank> would silently misalign, so the alphabet is nil and the caller falls
+        // back to the MMS letters.
+        XCTAssertNil(
+            AlignerAlphabet.model(vocabularyJSON: #"{"<blank>": 0, "a": 0}"#, separator: nil),
+            "a letter sharing the blank row"
+        )
+        XCTAssertNil(
+            AlignerAlphabet.model(vocabularyJSON: #"{"<blank>": -1, "a": 1}"#, separator: nil),
+            "a negative <blank> index"
+        )
+        XCTAssertNil(
+            AlignerAlphabet.model(vocabularyJSON: #"{"<blank>": 2, "a": -1}"#, separator: nil),
+            "a negative letter index"
+        )
+        // A <blank> elsewhere is fine: row 0 stays the blank row and letters keep their own rows.
+        let alphabet = try XCTUnwrap(
+            AlignerAlphabet.model(vocabularyJSON: #"{"<blank>": 2, "|": 0, "a": 1}"#, separator: "|")
+        )
+        XCTAssertEqual(alphabet.ids["a"], 1)
+        XCTAssertEqual(alphabet.size, 3)
+    }
+
+    func testNativeAlphabetPrecomposesCombiningMarksIntoTheirBaseLetters() throws {
+        let alphabet = try XCTUnwrap(AlignerAlphabet.model(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "c": 2, "a": 3, "f": 4, "e": 5, "é": 6, "か": 7, "が": 8}"#,
+            separator: "|"
+        ))
+        // NFD input: the combining marks must precompose into the letters the model knows
+        // ("café", "が") instead of being dropped as scalars of their own.
+        let latin = ForcedAlignmentText.words(for: "cafe\u{0301}", script: .latin, alphabet: alphabet)
+        XCTAssertEqual(latin.first?.reading, "café")
+        XCTAssertEqual(latin.first?.tokenIDs, [2, 3, 4, 6])
+        let kana = ForcedAlignmentText.words(for: "か\u{3099}", script: .japanese, alphabet: alphabet)
+        XCTAssertEqual(kana.first?.reading, "が")
+        XCTAssertEqual(kana.first?.tokenIDs, [8])
+    }
+
+    func testTokenMappingWithModelVocabularyAlphabetIsIdentityPlusSeparator() throws {
+        let json = #"{"<blank>": 0, "|": 1, "あ": 2, "ᄀ": 3, "<unk>": 4}"#
+        let alphabet = try XCTUnwrap(AlignerAlphabet.model(vocabularyJSON: json, separator: "|"))
+        let mapping = try XCTUnwrap(
+            CoreMLAcousticModel.tokenMapping(vocabularyJSON: json, separator: "|", alphabet: alphabet)
+        )
+        XCTAssertEqual(mapping.count, alphabet.size)
+        XCTAssertEqual(mapping[CTCForcedAlignment.blank], [0, 1])
+        XCTAssertEqual(mapping[2], [2], "a letter the model knows maps to its own token")
+        XCTAssertEqual(mapping[3], [3])
+    }
+
+    func testNativeAlphabetReadsHangulAsDecomposedJamo() throws {
+        let alphabet = try XCTUnwrap(AlignerAlphabet.model(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "ᄂ": 2, "ᅡ": 3, "ᄋ": 4}"#,
+            separator: "|"
+        ))
+        // 나 = ㄴㅏ and 아 = ㅇㅏ: the syllables decompose to the jamo tokens the model reads.
+        let words = ForcedAlignmentText.words(for: "나아", script: .korean, alphabet: alphabet)
+        XCTAssertEqual(words.count, 1)
+        XCTAssertEqual(words.first?.reading, "나아")
+        XCTAssertEqual(words.first?.tokenIDs, [2, 3, 4, 3])
+    }
+
+    func testNativeAlphabetFallsBackToKanaForKanjiItDoesNotKnow() throws {
+        let alphabet = try XCTUnwrap(AlignerAlphabet.model(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "夢": 2, "あ": 3, "う": 4, "つ": 5}"#,
+            separator: "|"
+        ))
+        let words = ForcedAlignmentText.words(for: "夢 鬱", script: .japanese, alphabet: alphabet)
+        XCTAssertEqual(words.count, 2)
+        XCTAssertEqual(words.first?.reading, "夢", "a Han character the model knows passes through")
+        XCTAssertEqual(words.last?.reading, "うつ", "鬱 is not in the vocabulary: its kana reading")
+        XCTAssertEqual(words.last?.tokenIDs, [4, 5])
+    }
+
+    func testNativeAlphabetFallsBackToPinyinForChineseHanItDoesNotKnow() throws {
+        let alphabet = try XCTUnwrap(AlignerAlphabet.model(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "y": 2, "i": 3, "n": 4, "m": 5, "e": 6, "g": 7}"#,
+            separator: "|"
+        ))
+        // 银 is not in the vocabulary: its pinyin reading in Latin letters the model reads.
+        let words = ForcedAlignmentText.words(for: "银 梦", script: .chinese, alphabet: alphabet)
+        XCTAssertEqual(words.count, 2)
+        XCTAssertEqual(words.first?.reading, "yin")
+        XCTAssertEqual(words.last?.reading, "meng")
+    }
+
+    func testNativeAlphabetReadsNonLatinScriptsNatively() throws {
+        let alphabet = try XCTUnwrap(AlignerAlphabet.model(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "п": 2, "р": 3, "и": 4, "в": 5, "е": 6, "т": 7}"#,
+            separator: "|"
+        ))
+        let words = ForcedAlignmentText.words(for: "привет", script: .latin, alphabet: alphabet)
+        XCTAssertEqual(words.first?.reading, "привет", "the letters are kept, not romanized")
+        XCTAssertEqual(words.first?.tokenIDs, [2, 3, 4, 5, 6, 7])
+    }
+
+    func testMMSAlphabetRomanizesScriptsWithoutARomanizer() {
+        // Cyrillic, Greek, Arabic, Hebrew and Thai reach the MMS letters through ICU's Any-Latin.
+        XCTAssertEqual(ForcedAlignmentText.words(for: "привет", script: .latin).first?.reading, "privet")
+        XCTAssertEqual(ForcedAlignmentText.words(for: "πάθος", script: .latin).first?.reading, "pathos")
+        XCTAssertEqual(ForcedAlignmentText.words(for: "حب", script: .latin).first?.reading, "hb")
+        XCTAssertEqual(ForcedAlignmentText.words(for: "שלום", script: .latin).first?.reading, "slwm")
+        XCTAssertEqual(ForcedAlignmentText.words(for: "รัก", script: .latin).first?.reading, "rak")
+    }
+
+    func testNativeAlphabetKeepsAccentedLatinTheModelReads() throws {
+        let alphabet = try XCTUnwrap(AlignerAlphabet.model(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "c": 2, "a": 3, "f": 4, "é": 5, "o": 6, "h": 7}"#,
+            separator: "|"
+        ))
+        let words = ForcedAlignmentText.words(for: "café ooooooh", script: .latin, alphabet: alphabet)
+        XCTAssertEqual(words.first?.reading, "café", "the model's own é token is kept, not folded to e")
+        XCTAssertEqual(words.last?.reading, "ooh", "elongation collapsing still applies")
+    }
+
+    func testNativeSyllablesSplitHangulBlocksAndKanaMorae() throws {
+        let hangul = try XCTUnwrap(AlignerAlphabet.model(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "ᄂ": 2, "ᅡ": 3}"#,
+            separator: "|"
+        ))
+        let words = ForcedAlignmentText.words(for: "나나", script: .korean, alphabet: hangul)
+        let hangulWord = try XCTUnwrap(words.first)
+        let syllables = ForcedAlignmentText.syllables(of: hangulWord, script: .korean, alphabet: hangul)
+        XCTAssertEqual(syllables.map(\.display), ["나", "나"])
+        XCTAssertEqual(syllables.map(\.letterCount), [2, 2])
+        XCTAssertEqual(syllables.reduce(0) { $0 + $1.letterCount }, words.first?.reading.unicodeScalars.count)
+
+        let kana = try XCTUnwrap(AlignerAlphabet.model(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "あ": 2, "り": 3, "が": 4, "と": 5, "う": 6}"#,
+            separator: "|"
+        ))
+        let jaWords = ForcedAlignmentText.words(for: "ありがとう", script: .japanese, alphabet: kana)
+        let kanaWord = try XCTUnwrap(jaWords.first)
+        let morae = ForcedAlignmentText.syllables(of: kanaWord, script: .japanese, alphabet: kana)
+        XCTAssertEqual(morae.map(\.display), ["あ", "り", "が", "と", "う"])
+        XCTAssertEqual(morae.reduce(0) { $0 + $1.letterCount }, jaWords.first?.reading.unicodeScalars.count)
+    }
+
+    func testNativeModelAlignsWordsSpelledInTheirOwnScript() async throws {
+        let alphabet = try XCTUnwrap(AlignerAlphabet.model(
+            vocabularyJSON: #"{"<blank>": 0, "|": 1, "ᄂ": 2, "ᅡ": 3}"#,
+            separator: "|"
+        ))
+        let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200, vocabSize: 4)
+        model.alphabet = alphabet
+        // "나" sung at 5.00..5.04 s (frames 850..851): its jamo, not a romanization.
+        model.peaksForCall = [[850: 2, 851: 3]]
+        let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 5.0, text: "나")], model: model)
+
+        let words = try await aligner.transcribe(chunk(start: 0, isFinal: true))
+
+        XCTAssertEqual(words.map(\.text), ["나"])
+        XCTAssertEqual(words.first?.startTime ?? 0, 5.0, accuracy: 0.01)
+        XCTAssertEqual(words.first?.duration ?? 0, 0.04, accuracy: 0.01)
+        XCTAssertEqual(aligner.confidentLineIDs, [0])
+    }
+
     func testUltraLowConfidenceOutlierFarFromExpectedOffsetIsDroppedBeforeFourLocks() async throws {
         let vocab = ForcedAlignmentText.vocabulary
         let k = try XCTUnwrap(vocab["k"])
@@ -3454,7 +3630,8 @@ private enum FakeAcousticModelError: Error {
 private final class FakeAcousticModel: CTCAcousticModel, @unchecked Sendable {
     let windowSampleCount: Int
     let frameCount: Int
-    let vocabSize = 31
+    let vocabSize: Int
+    var alphabet: AlignerAlphabet = .mms
     var spikeAllowance = 0.0
     var onsetShift = 0.0
     /// Peak frames (frame -> token) per call, in call order; later calls get all-blank output.
@@ -3469,9 +3646,10 @@ private final class FakeAcousticModel: CTCAcousticModel, @unchecked Sendable {
     var failingCalls: Set<Int> = []
     private(set) var windows: [[Float]] = []
 
-    init(windowSampleCount: Int, frameCount: Int) {
+    init(windowSampleCount: Int, frameCount: Int, vocabSize: Int = 31) {
         self.windowSampleCount = windowSampleCount
         self.frameCount = frameCount
+        self.vocabSize = vocabSize
     }
 
     func logProbabilities(window: [Float]) throws -> [Float] {
