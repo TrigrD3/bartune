@@ -136,6 +136,76 @@ final class AppInstallerTests: XCTestCase {
         XCTAssertTrue(invokedCommands.contains { $0.0 == "/usr/bin/codesign" && $0.1.contains("--verify") })
         XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.2")
     }
+
+    func testInstallRejectsDiskImageNeedingNewerSystem() throws {
+        let root = makeInstallerTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let applications = root.appendingPathComponent("Applications", isDirectory: true)
+        let installed = try makeTestAppBundle(in: applications, identifier: bundleID, version: "0.5.2")
+        let dmg = try makeTestDiskImage(in: root, identifier: bundleID, version: "0.5.15", minimumSystem: "14.2")
+
+        let installer = AppInstaller(
+            installedAppURL: installed,
+            bundleIdentifier: bundleID,
+            caskroomDirectories: [],
+            runningOSVersion: OperatingSystemVersion(majorVersion: 13, minorVersion: 7, patchVersion: 4)
+        )
+        XCTAssertThrowsError(try installer.install(dmgURL: dmg, expectedVersion: XCTUnwrap(AppVersion("0.5.15")))) { error in
+            XCTAssertEqual(error as? AppInstallError, .requiresNewerSystem(required: "14.2"))
+        }
+        XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.2", "The old app must survive a refused update")
+    }
+
+    func testInstallAcceptsDiskImageWithMinimumSystemEqualToRunningOne() throws {
+        let root = makeInstallerTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let applications = root.appendingPathComponent("Applications", isDirectory: true)
+        let installed = try makeTestAppBundle(in: applications, identifier: bundleID, version: "0.5.2")
+        let dmg = try makeTestDiskImage(in: root, identifier: bundleID, version: "0.5.15", minimumSystem: "13.7.4")
+
+        let installer = AppInstaller(
+            installedAppURL: installed,
+            bundleIdentifier: bundleID,
+            caskroomDirectories: [],
+            runningOSVersion: OperatingSystemVersion(majorVersion: 13, minorVersion: 7, patchVersion: 4)
+        )
+        try installer.install(dmgURL: dmg, expectedVersion: XCTUnwrap(AppVersion("0.5.15")))
+        XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.15")
+    }
+
+    func testInstallAcceptsDiskImageWithOlderMinimumSystem() throws {
+        let root = makeInstallerTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let applications = root.appendingPathComponent("Applications", isDirectory: true)
+        let installed = try makeTestAppBundle(in: applications, identifier: bundleID, version: "0.5.2")
+        let dmg = try makeTestDiskImage(in: root, identifier: bundleID, version: "0.5.15", minimumSystem: "13.0")
+
+        let installer = AppInstaller(
+            installedAppURL: installed,
+            bundleIdentifier: bundleID,
+            caskroomDirectories: [],
+            runningOSVersion: OperatingSystemVersion(majorVersion: 13, minorVersion: 7, patchVersion: 4)
+        )
+        try installer.install(dmgURL: dmg, expectedVersion: XCTUnwrap(AppVersion("0.5.15")))
+        XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.15")
+    }
+
+    func testInstallAcceptsDiskImageWithoutMinimumSystemKey() throws {
+        let root = makeInstallerTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let applications = root.appendingPathComponent("Applications", isDirectory: true)
+        let installed = try makeTestAppBundle(in: applications, identifier: bundleID, version: "0.5.2")
+        let dmg = try makeTestDiskImage(in: root, identifier: bundleID, version: "0.5.15")
+
+        let installer = AppInstaller(
+            installedAppURL: installed,
+            bundleIdentifier: bundleID,
+            caskroomDirectories: [],
+            runningOSVersion: OperatingSystemVersion(majorVersion: 12, minorVersion: 0, patchVersion: 0)
+        )
+        try installer.install(dmgURL: dmg, expectedVersion: XCTUnwrap(AppVersion("0.5.15")))
+        XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.15")
+    }
 }
 
 func makeInstallerTestDirectory() -> URL {
@@ -146,23 +216,26 @@ func makeInstallerTestDirectory() -> URL {
 }
 
 @discardableResult
-func makeTestAppBundle(in folder: URL, identifier: String, version: String) throws -> URL {
+func makeTestAppBundle(in folder: URL, identifier: String, version: String, minimumSystem: String? = nil) throws -> URL {
     let app = folder.appendingPathComponent("BarTune.app", isDirectory: true)
     let contents = app.appendingPathComponent("Contents", isDirectory: true)
     try FileManager.default.createDirectory(
         at: contents.appendingPathComponent("MacOS", isDirectory: true),
         withIntermediateDirectories: true
     )
-    let info: NSDictionary = ["CFBundleIdentifier": identifier, "CFBundleShortVersionString": version]
-    try info.write(to: contents.appendingPathComponent("Info.plist"))
+    var info: [String: Any] = ["CFBundleIdentifier": identifier, "CFBundleShortVersionString": version]
+    if let minimumSystem {
+        info["LSMinimumSystemVersion"] = minimumSystem
+    }
+    try (info as NSDictionary).write(to: contents.appendingPathComponent("Info.plist"))
     try Data("#!/bin/sh\n".utf8).write(to: contents.appendingPathComponent("MacOS/BarTune"))
     return app
 }
 
 /// Builds a DMG laid out like build.sh --dmg: BarTune.app plus an Applications symlink.
-func makeTestDiskImage(in root: URL, identifier: String, version: String) throws -> URL {
+func makeTestDiskImage(in root: URL, identifier: String, version: String, minimumSystem: String? = nil) throws -> URL {
     let staging = root.appendingPathComponent("dmg-staging-\(UUID().uuidString)", isDirectory: true)
-    try makeTestAppBundle(in: staging, identifier: identifier, version: version)
+    try makeTestAppBundle(in: staging, identifier: identifier, version: version, minimumSystem: minimumSystem)
     try FileManager.default.createSymbolicLink(
         at: staging.appendingPathComponent("Applications"),
         withDestinationURL: URL(fileURLWithPath: "/Applications")

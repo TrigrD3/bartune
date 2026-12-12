@@ -9,6 +9,7 @@ enum AppInstallError: LocalizedError, Equatable {
     case appNotFoundInImage
     case bundleIdentifierMismatch(expected: String, found: String?)
     case versionMismatch(expected: String, found: String?)
+    case requiresNewerSystem(required: String)
     case codeSignatureInvalid(String)
     case replaceFailed(String)
 
@@ -28,6 +29,8 @@ enum AppInstallError: LocalizedError, Equatable {
             return "The app in the disk image is \(found ?? "unidentified"), not \(expected)."
         case let .versionMismatch(expected, found):
             return "The app in the disk image is version \(found ?? "unknown"), not \(expected), so it wasn't installed."
+        case let .requiresNewerSystem(required):
+            return "This update needs macOS \(required) or later."
         case let .codeSignatureInvalid(detail):
             return "The downloaded app failed code signature verification: \(detail)"
         case let .replaceFailed(detail):
@@ -48,6 +51,8 @@ struct AppInstaller: Sendable {
     let bundleIdentifier: String
     let caskroomDirectories: [URL]
     let verifyCodeSignature: Bool
+    /// The system the new app must run on; injectable so tests can stub a Mac that is too old.
+    let runningOSVersion: OperatingSystemVersion
     let runCommand: CommandRunner
 
     init(
@@ -55,12 +60,14 @@ struct AppInstaller: Sendable {
         bundleIdentifier: String,
         caskroomDirectories: [URL] = AppInstaller.caskroomDirectories,
         verifyCodeSignature: Bool = false,
+        runningOSVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
         runCommand: @escaping CommandRunner = AppInstaller.run
     ) {
         self.installedAppURL = installedAppURL
         self.bundleIdentifier = bundleIdentifier
         self.caskroomDirectories = caskroomDirectories
         self.verifyCodeSignature = verifyCodeSignature
+        self.runningOSVersion = runningOSVersion
         self.runCommand = runCommand
     }
 
@@ -127,6 +134,13 @@ struct AppInstaller: Sendable {
         guard foundVersion.flatMap(AppVersion.init) == expectedVersion else {
             throw AppInstallError.versionMismatch(expected: expectedVersion.formatted, found: foundVersion)
         }
+        if let minimumSystem = (info?["LSMinimumSystemVersion"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           let required = AppVersion(minimumSystem),
+           let running = Self.appVersion(of: runningOSVersion),
+           required > running {
+            throw AppInstallError.requiresNewerSystem(required: minimumSystem)
+        }
         if verifyCodeSignature {
             do {
                 try runCommand("/usr/bin/codesign", ["--verify", "--deep", "--strict", newAppURL.path])
@@ -136,6 +150,11 @@ struct AppInstaller: Sendable {
         }
 
         try replaceInstalledApp(with: newAppURL)
+    }
+
+    /// The running system as a comparable version, e.g. 14.2 -> "14.2.0"; nil only when it can't be formed.
+    static func appVersion(of osVersion: OperatingSystemVersion) -> AppVersion? {
+        AppVersion("\(osVersion.majorVersion).\(osVersion.minorVersion).\(osVersion.patchVersion)")
     }
 
     /// Copies next to the installed app first, then atomically swaps it into place.
