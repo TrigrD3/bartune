@@ -618,6 +618,94 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         XCTAssertTrue(try merge(earlierOffset: 0.4, anchoredLines: [0: XCTUnwrap(anchors[0])]).lines[2].words.isEmpty)
     }
 
+    func testPreservedSessionLineIsChallengedByLockedNeighborsOnlyWhenLocksAreEnough() {
+        // Issue #176: a line accepted long before its words dropped survived in
+        // acceptedSessionLines at a stale placement even though a fresh pass placed it elsewhere.
+        let baseLines = [
+            LyricLine(id: 10, timestamp: 34.0, duration: 3.0, text: "Before tearless"),
+            LyricLine(id: 11, timestamp: 37.4, duration: 3.0, text: "Before burning"),
+            LyricLine(id: 12, timestamp: 40.86, duration: 3.0, text: "I'm tearless, I'm fearless"),
+            LyricLine(id: 13, timestamp: 44.28, duration: 3.0, text: "I'm burning, I'm burning"),
+            LyricLine(id: 14, timestamp: 47.6, duration: 3.0, text: "After burning"),
+        ]
+        // The fresh pass hears no words for line 12 (fallback would place it at LRC + 0.28) and
+        // matches line 13 0.28 s late; line 12's earlier placement came from a past tick.
+        let shiftedByLockedOffset = Dictionary(
+            uniqueKeysWithValues: baseLines.map {
+                ($0.id, LyricLine(id: $0.id, timestamp: $0.timestamp + 0.28, duration: $0.duration, text: $0.text))
+            }
+        )
+        let fresh = AudioAlignmentResult(
+            lines: baseLines.compactMap { shiftedByLockedOffset[$0.id] },
+            matchedLineCount: 1,
+            matchedWordCount: 1,
+            medianOffset: 0.28,
+            matchedLineIDs: [13]
+        )
+        let staleKept = LyricLine(
+            id: 12, timestamp: 44.28, duration: 3.0, text: "I'm tearless, I'm fearless",
+            words: [WordTimestamp(timestamp: 44.28, duration: 0.4, text: "I'm")]
+        )
+        func anchors(for ids: [Int]) -> [Int: LyricLine] {
+            Dictionary(uniqueKeysWithValues: ids.compactMap { id in shiftedByLockedOffset[id].map { (id, $0) } })
+        }
+        func merge(anchoredLines: [Int: LyricLine], kept: [Int: LyricLine]) -> AudioAlignmentResult {
+            AudioSyncManager.keepingLockedAndAccepted(
+                fresh,
+                baseLines: baseLines,
+                anchoredLines: anchoredLines,
+                lockedThisPlay: [:],
+                acceptedSessionLines: kept
+            )
+        }
+
+        // With four locked lines the local offset is trustworthy, so a preserved placement 3.14 s
+        // off it is dropped and the fresh fallback timing stands without the stale words.
+        let gated = merge(anchoredLines: anchors(for: [10, 11, 13, 14]), kept: [12: staleKept])
+        XCTAssertEqual(gated.lines[2].timestamp, 41.14, accuracy: 0.01)
+        XCTAssertTrue(gated.lines[2].words.isEmpty)
+        XCTAssertFalse(gated.matchedLineIDs.contains(12))
+        // A valid preserved placement within the locked offset is untouched.
+        let agreeing = merge(
+            anchoredLines: anchors(for: [10, 11, 13, 14]),
+            kept: [12: LyricLine(
+                id: 12, timestamp: 41.14, duration: 3.0, text: "I'm tearless, I'm fearless",
+                words: [WordTimestamp(timestamp: 41.14, duration: 0.4, text: "I'm")]
+            )]
+        )
+        XCTAssertEqual(agreeing.lines[2].timestamp, 41.14, accuracy: 0.01)
+        XCTAssertEqual(agreeing.lines[2].words.count, 1)
+        XCTAssertTrue(agreeing.matchedLineIDs.contains(12))
+
+        // While locks are sparse (fewer than the track-offset minimum) preservation stays unconditional,
+        // matching the behavior before the gate existed.
+        let sparse = merge(anchoredLines: anchors(for: [10, 11, 14]), kept: [12: staleKept])
+        XCTAssertEqual(sparse.lines[2].timestamp, 44.28, accuracy: 0.01)
+        XCTAssertEqual(sparse.lines[2].words.count, 1)
+        XCTAssertTrue(sparse.matchedLineIDs.contains(12))
+
+        // Dense locks that disagree with each other give no coherent local offset, so a preserved
+        // placement stands instead of being rejected without a measured disagreement.
+        let incoherent = AudioSyncManager.keepingLockedAndAccepted(
+            fresh,
+            baseLines: baseLines,
+            anchoredLines: [
+                10: LyricLine(id: 10, timestamp: 32.0, duration: 3.0, text: "Before tearless"),
+                11: LyricLine(id: 11, timestamp: 36.4, duration: 3.0, text: "Before burning"),
+                13: LyricLine(id: 13, timestamp: 45.28, duration: 3.0, text: "I'm burning, I'm burning"),
+                14: LyricLine(id: 14, timestamp: 49.6, duration: 3.0, text: "After burning"),
+            ],
+            lockedThisPlay: [:],
+            acceptedSessionLines: [12: LyricLine(
+                id: 12, timestamp: 41.14, duration: 3.0, text: "I'm tearless, I'm fearless",
+                words: [WordTimestamp(timestamp: 41.14, duration: 0.4, text: "I'm")]
+            )]
+        )
+        XCTAssertEqual(incoherent.lines[2].timestamp, 41.14, accuracy: 0.01)
+        XCTAssertEqual(incoherent.lines[2].words.count, 1)
+        XCTAssertTrue(incoherent.matchedLineIDs.contains(12))
+    }
+
     func testZeroLockRecordWithTenOrMoreAttemptsIsNotReliable() {
         let lines = (0..<12).map { idx in
             LyricLine(
