@@ -909,6 +909,8 @@ final class AudioSyncManager {
         var alignmentPersistInterval: TimeInterval = 30.0
         var alignmentPersistNow: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         var audioSyncCacheLimit: @Sendable () -> Int = { LyricsDiskCache.configuredMaxEntries() }
+        /// Priority for detached chunk-processing and tail-finalization work; `.background` in production so CPU fallback stays on efficiency cores.
+        var backgroundTaskPriority: TaskPriority = .background
 
         static func live() -> Dependencies {
             let launchWithPriors: @Sendable ([LyricLine], [Int: ClosedRange<Double>], [Int: LyricLine]) async -> AudioChunkTranscribing? = {
@@ -2220,7 +2222,7 @@ final class AudioSyncManager {
         // Run vocal isolation, pitch analysis, chroma extraction, normalization, Core ML inference,
         // CTC Viterbi, waveform refinement, alignment, and cache record prep at `.background` QoS so
         // multi-threaded CPU fallback (libBNNS) stays on efficiency cores and never preempts UI threads.
-        chunkProcessingTask = Task.detached(priority: .background) { [weak self] () -> ChunkOutcome? in
+        chunkProcessingTask = Task.detached(priority: dependencies.backgroundTaskPriority) { [weak self] () -> ChunkOutcome? in
             async let chunkChromaTask: AudioChromaProfile = {
                 var chroma = AudioChromaProfile()
                 for index in spans.indices {
@@ -4221,7 +4223,7 @@ final class AudioSyncManager {
         let splitsSyllables = state.syllableTiming
 
         let taskID = UUID()
-        let task = Task.detached(priority: .background) { [weak self] in
+        let task = Task.detached(priority: dependencies.backgroundTaskPriority) { [weak self] in
             defer {
                 engine.shutdown()
                 Task { @MainActor [weak self] in
