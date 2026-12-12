@@ -39,14 +39,20 @@ final class LyricsCacheTests: XCTestCase {
         XCTAssertEqual(loaded, lines)
     }
 
-    func testPrunesOldestEntriesWhenExceedingCap() {
+    private func setCacheModificationDate(_ date: Date, for trackId: String, in cache: LyricsDiskCache) throws {
+        let url = cache.fileURL(forCacheKey: LyricsDiskCache.cacheKey(for: trackId))
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+    }
+
+    func testPrunesOldestEntriesWhenExceedingCap() throws {
         let cache = LyricsDiskCache(directory: tempDir, maxEntries: 2)
         let sample = [LyricLine(id: 0, timestamp: 1.0, text: "Line")]
+        let now = Date()
 
         cache.save(trackId: "track-1", lines: sample)
-        Thread.sleep(forTimeInterval: 0.02)
+        try setCacheModificationDate(now.addingTimeInterval(-20), for: "track-1", in: cache)
         cache.save(trackId: "track-2", lines: sample)
-        Thread.sleep(forTimeInterval: 0.02)
+        try setCacheModificationDate(now.addingTimeInterval(-10), for: "track-2", in: cache)
         cache.save(trackId: "track-3", lines: sample)
 
         XCTAssertNil(cache.load(trackId: "track-1"))
@@ -54,14 +60,15 @@ final class LyricsCacheTests: XCTestCase {
         XCTAssertNotNil(cache.load(trackId: "track-3"))
     }
 
-    func testUnlimitedCacheDoesNotPruneAndManualPruneTrimsToNewLimit() {
+    func testUnlimitedCacheDoesNotPruneAndManualPruneTrimsToNewLimit() throws {
         let cache = LyricsDiskCache(directory: tempDir, maxEntries: 0)
         let sample = [LyricLine(id: 0, timestamp: 1.0, text: "Line")]
+        let now = Date()
 
         cache.save(trackId: "track-1", lines: sample)
-        Thread.sleep(forTimeInterval: 0.02)
+        try setCacheModificationDate(now.addingTimeInterval(-20), for: "track-1", in: cache)
         cache.save(trackId: "track-2", lines: sample)
-        Thread.sleep(forTimeInterval: 0.02)
+        try setCacheModificationDate(now.addingTimeInterval(-10), for: "track-2", in: cache)
         cache.save(trackId: "track-3", lines: sample)
 
         XCTAssertEqual(cache.stats().count, 3)
@@ -666,7 +673,7 @@ final class LyricsCacheTests: XCTestCase {
         XCTAssertEqual(diskCache.load(trackId: translationKey)?.map(\.text), ["fetched en"])
     }
 
-    func testAutomaticEvictionDeletesDerivedTranslationAndPreservesControlSong() {
+    func testAutomaticEvictionDeletesDerivedTranslationAndPreservesControlSong() throws {
         let lyricsDir = tempDir.appendingPathComponent("lyrics", isDirectory: true)
         let syncDir = tempDir.appendingPathComponent("sync", isDirectory: true)
         let syncCache = AudioSyncedLyricsCache(directory: syncDir)
@@ -692,7 +699,7 @@ final class LyricsCacheTests: XCTestCase {
                 lines: lines1
             )
         )
-        Thread.sleep(forTimeInterval: 0.02)
+        try setCacheModificationDate(Date().addingTimeInterval(-10), for: track1.id, in: diskCache)
         diskCache.save(trackId: track2.id, lines: lines2, title: track2.title, artist: track2.artist)
         diskCache.save(trackId: trKey2, lines: [LyricLine(id: 0, timestamp: 1.0, text: "New translated")])
         syncCache.save(
@@ -840,13 +847,13 @@ final class LyricsCacheTests: XCTestCase {
         XCTAssertEqual(offlineSnapshot.songs, entries)
     }
 
-    func testPruneIgnoresTranslations() {
+    func testPruneIgnoresTranslations() throws {
         let cache = LyricsDiskCache(directory: tempDir, maxEntries: 2)
         let lines1 = [LyricLine(id: 0, timestamp: 1.0, text: "One")]
         let lines2 = [LyricLine(id: 0, timestamp: 2.0, text: "Two")]
 
         cache.save(trackId: "track-1", lines: lines1, title: "One", artist: "Artist")
-        Thread.sleep(forTimeInterval: 0.02)
+        try setCacheModificationDate(Date().addingTimeInterval(-10), for: "track-1", in: cache)
         cache.save(trackId: "track-2", lines: lines2, title: "Two", artist: "Artist")
 
         // Multiple translation files must not push primary entries over the cap.
@@ -888,7 +895,7 @@ final class LyricsCacheTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: newest], ofItemAtPath: corruptURL.path)
 
         cache.save(trackId: "track-1", lines: lines1, title: "One", artist: "Artist")
-        Thread.sleep(forTimeInterval: 0.02)
+        try setCacheModificationDate(Date().addingTimeInterval(-10), for: "track-1", in: cache)
         cache.save(trackId: "track-2", lines: lines2, title: "Two", artist: "Artist")
 
         XCTAssertNotNil(cache.load(trackId: "track-1"), "Legacy translations and corrupt files must not take song slots")

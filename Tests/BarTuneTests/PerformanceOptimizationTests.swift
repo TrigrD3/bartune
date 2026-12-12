@@ -75,7 +75,11 @@ final class PerformanceOptimizationTests: XCTestCase {
         let filesAfterStats = try Set(FileManager.default.contentsOfDirectory(atPath: tempDir.path))
         XCTAssertEqual(filesAfterStats, filesBeforeStats, "stats() must be strictly read-only")
 
-        Thread.sleep(forTimeInterval: 0.02)
+        let track1URL = cache.fileURL(forCacheKey: sourceHash)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-10)],
+            ofItemAtPath: track1URL.path
+        )
         cache.save(trackId: "track-2", lines: lines2, title: "Second", artist: "Artist")
         XCTAssertNil(cache.load(trackId: "track-1"))
         XCTAssertNil(cache.load(trackId: trKey), "Evicting primary track must remove its prefixed translation")
