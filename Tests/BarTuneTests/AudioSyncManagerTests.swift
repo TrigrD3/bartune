@@ -4092,7 +4092,7 @@ final class AudioSyncManagerTests: XCTestCase {
         var deps = makeDependencies(capture: capture, isVocalSeparatorInstalled: true, runChunk: { input in
             request.withLock { $0 = input }
             return []
-        }, chunkDurationSeconds: 1)
+        }, chunkDurationSeconds: 1, backgroundTaskPriority: nil)
         deps.launchVocalSeparator = { separator }
         deps.releaseCachedVocalSeparator = { releaseCount.withLock { $0 += 1 } }
         deps.idleModelReleaseSleep = { delay in
@@ -4232,7 +4232,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let fakeCapture = FakeAudioCapture()
         let observedPriority = LockedBox<TaskPriority?>(nil)
-        var deps = makeDependencies(capture: fakeCapture, chunkDurationSeconds: 1.0)
+        var deps = makeDependencies(capture: fakeCapture, chunkDurationSeconds: 1.0, backgroundTaskPriority: nil)
         deps.launchVocalSeparator = {
             XCTFail("The separator must load only when isolation is enabled")
             return nil
@@ -4250,10 +4250,58 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertEqual(fakeCapture.lastSampleRate, 16000)
 
         fakeCapture.emit(samples: [Float](repeating: 0.2, count: 100), sampleRate: 100)
-        let ran = await waitUntil { observedPriority.withLock { $0 != nil } }
+        let ran = await waitForVocalIsolationChunk { observedPriority.withLock { $0 != nil } }
         XCTAssertTrue(ran)
         XCTAssertEqual(observedPriority.withLock { $0 }, .background)
         manager.stop()
+    }
+
+    @MainActor
+    func testBackgroundTaskPriorityOverrideAppliesToChunkAndTailWork() async {
+        let trackA = sampleTrack()
+        let trackB = TrackInfo(id: "spotify:track:next-priority", title: "Next", artist: "Artist", album: "", duration: 180, artworkURL: nil)
+        let source = threeLines()
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        cache.save(twoLockedRecord(trackId: trackA.id, source: source))
+
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 100.0
+        state.playbackAnchorInstant = PlaybackClock.now()
+        let observed = LockedBox<[(isFinal: Bool, priority: TaskPriority)]>([])
+        let capture = FakeAudioCapture()
+        var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1.0, backgroundTaskPriority: .userInitiated)
+        deps.launchLyricsAligner = { _, _ in
+            FakeChunkEngine(attempted: [], confident: []) { request in
+                observed.withLock { $0.append((request.isFinal, Task.currentPriority)) }
+                return []
+            }
+        }
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: trackA, rawLines: source)
+        let started = await waitUntil { manager.isLiveSyncActive && capture.startCount == 1 }
+        XCTAssertTrue(started)
+
+        // Live chunk processing.
+        capture.emit(samples: [Float](repeating: 0.1, count: 100), sampleRate: 100)
+        let chunkRan = await waitUntil { observed.withLock { $0.count } == 1 && !manager.isChunkProcessing }
+        XCTAssertTrue(chunkRan)
+
+        // Buffered tail finalized on track switch.
+        capture.emit(samples: [Float](repeating: 0.1, count: 50), sampleRate: 100)
+        let buffered = await waitUntil { manager.bufferedSampleCount == 50 }
+        XCTAssertTrue(buffered)
+        manager.handleTrackLoaded(track: trackB, rawLines: [])
+        let tailRan = await waitUntil { observed.withLock { $0.count } == 2 }
+        XCTAssertTrue(tailRan)
+        await manager.flushCacheOperations()
+
+        let entries = observed.withLock { $0 }
+        XCTAssertEqual(entries.map(\.isFinal), [false, true])
+        XCTAssertEqual(entries.map(\.priority), [.userInitiated, .userInitiated])
     }
 
     @MainActor
@@ -7300,9 +7348,10 @@ final class AudioSyncManagerTests: XCTestCase {
         isVocalSeparatorInstalled: Bool = false,
         runChunk: @escaping @Sendable (AudioSyncManager.AudioChunkRequest) -> [RecognizedAudioWord] = { _ in [] },
         launchAligner: (@Sendable ([LyricLine], [Int: ClosedRange<Double>]) async -> AudioChunkTranscribing?)? = nil,
-        chunkDurationSeconds: Double = 12.0
+        chunkDurationSeconds: Double = 12.0,
+        backgroundTaskPriority: TaskPriority? = .userInitiated
     ) -> AudioSyncManager.Dependencies {
-        AudioSyncManager.Dependencies(
+        var deps = AudioSyncManager.Dependencies(
             capture: capture,
             hasScreenCaptureAccess: { hasScreenCaptureAccess },
             requestScreenCaptureAccess: {},
@@ -7313,6 +7362,10 @@ final class AudioSyncManagerTests: XCTestCase {
             alignmentPersistInterval: 0,
             audioSyncCacheLimit: { 0 }
         )
+        if let backgroundTaskPriority {
+            deps.backgroundTaskPriority = backgroundTaskPriority
+        }
+        return deps
     }
 }
 
