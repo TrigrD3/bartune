@@ -1,7 +1,6 @@
 import AppKit
 import ApplicationServices
 import Combine
-import CoreGraphics
 import Darwin
 import SwiftUI
 
@@ -862,7 +861,6 @@ struct SettingsView: View {
 
     private var audioSyncTab: some View {
         let audioPermission = AudioCapturePermissionInfo.resolve(
-            screenCaptureGranted: permissions.screenAudio.isGranted,
             processTapPermission: state.systemAudioCapturePermission,
             audioSyncStatus: state.audioSyncStatus
         )
@@ -1588,7 +1586,7 @@ struct SettingsView: View {
         } message: {
             Text(
                 "\(updater.installedAppURL.path) will be replaced and BarTune will restart. "
-                    + "macOS may ask again for Screen Recording and Automation access."
+                    + "macOS may ask again for System Audio Recording and Automation access."
             )
         }
     }
@@ -1936,10 +1934,6 @@ enum PermissionAuthorizationState: Equatable, Sendable {
         }
     }
 
-    static func fromScreenCapture(_ granted: Bool) -> PermissionAuthorizationState {
-        granted ? .granted : .notRequested
-    }
-
     static func fromAutomationStatus(_ status: OSStatus) -> PermissionAuthorizationState {
         switch status {
         case noErr:
@@ -1959,40 +1953,24 @@ struct AudioCapturePermissionInfo: Equatable, Sendable {
     let settingsURL: String
     let state: PermissionAuthorizationState
 
-    static var usesProcessTapOnCurrentOS: Bool {
-        if #available(macOS 14.2, *) {
-            return true
-        }
-        return false
-    }
-
     static func resolve(
-        usesProcessTap: Bool = usesProcessTapOnCurrentOS,
-        screenCaptureGranted: Bool,
         processTapPermission: SystemAudioCapturePermission,
         audioSyncStatus: AudioSyncStatus
     ) -> AudioCapturePermissionInfo {
-        if usesProcessTap {
-            let state: PermissionAuthorizationState = switch processTapPermission {
-            case .denied:
-                .denied
-            case .granted, .unknown:
-                if audioSyncStatus == .processTapNoAudioWarning {
-                    .unverified
-                } else {
-                    processTapPermission == .granted ? .granted : .requestedOnUse
-                }
+        let state: PermissionAuthorizationState = switch processTapPermission {
+        case .denied:
+            .denied
+        case .granted, .unknown:
+            if audioSyncStatus == .processTapNoAudioWarning {
+                .unverified
+            } else {
+                processTapPermission == .granted ? .granted : .requestedOnUse
             }
-            return AudioCapturePermissionInfo(
-                title: "System Audio Recording",
-                settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
-                state: state
-            )
         }
         return AudioCapturePermissionInfo(
-            title: "Screen & System Audio",
-            settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-            state: .fromScreenCapture(screenCaptureGranted)
+            title: "System Audio Recording",
+            settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
+            state: state
         )
     }
 }
@@ -2006,11 +1984,9 @@ struct AutomationTargetPermission: Equatable, Identifiable, Sendable {
 }
 
 struct AppPermissionsSnapshot: Equatable, Sendable {
-    let screenAudio: PermissionAuthorizationState
     let automationPermissions: [AutomationTargetPermission]
 
     static let empty = AppPermissionsSnapshot(
-        screenAudio: .notRequested,
         automationPermissions: AppPermissionsChecker.defaultTargets.map {
             AutomationTargetPermission(bundleId: $0.bundleId, name: $0.name, status: .targetNotRunning)
         }
@@ -2024,13 +2000,6 @@ enum AppPermissionsChecker {
     ] + BrowserMediaMonitor.browsers.map { ($0.bundleId, $0.appName) }
 
     static func current() -> AppPermissionsSnapshot {
-        // On macOS 14.2+, Core Audio Process Taps use System Audio Recording Only (no preflight API),
-        // so avoid calling CGPreflightScreenCaptureAccess() which checks Screen Recording.
-        let screenAudio: PermissionAuthorizationState = if AudioCapturePermissionInfo.usesProcessTapOnCurrentOS {
-            .requestedOnUse
-        } else {
-            PermissionAuthorizationState.fromScreenCapture(CGPreflightScreenCaptureAccess())
-        }
         let automationPermissions = defaultTargets.map { target in
             AutomationTargetPermission(
                 bundleId: target.bundleId,
@@ -2039,7 +2008,6 @@ enum AppPermissionsChecker {
             )
         }
         return AppPermissionsSnapshot(
-            screenAudio: screenAudio,
             automationPermissions: automationPermissions
         )
     }

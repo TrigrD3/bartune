@@ -5,7 +5,6 @@ import XCTest
 
 extension ProcessTapAudioCaptureTests {
     func testFIFOOverflowMarksOnlyTheFirstBufferAfterTheDrop() async {
-        guard #available(macOS 14.2, *) else { return }
         let worker = DispatchQueue(label: "test.process-tap-fifo")
         let format = AudioStreamBasicDescription(
             mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsFloat,
@@ -82,7 +81,6 @@ extension ProcessTapAudioCaptureTests {
 
     @MainActor
     func testOldHALTimestampStillRejectsPreSeekAudio() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let target = "com.spotify.client"
         let backend = MockProcessTapBackend(
             processes: [AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: target)],

@@ -374,8 +374,7 @@ protocol ProcessTapBackend: AnyObject, Sendable {
     func addTapFormatListener(tapID: AudioObjectID, queue: DispatchQueue, handler: @escaping @Sendable () -> Void) -> HALListenerToken?
 }
 
-/// Live macOS 14.2+ Core Audio Process Tap backend.
-@available(macOS 14.2, *)
+/// Live Core Audio Process Tap backend.
 final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.arya.BarTune", category: "process-tap")
 
@@ -886,9 +885,8 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
     }
 }
 
-/// Core Audio Process Tap implementation of `AudioCaptureProviding` for macOS 14.2+.
+/// Core Audio Process Tap implementation of `AudioCaptureProviding`.
 /// Captures stereo playback audio directly from `coreaudiod` without Screen Recording permission.
-@available(macOS 14.2, *)
 final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.arya.BarTune", category: "process-tap")
 

@@ -81,10 +81,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let deps = AudioSyncManager.Dependencies(
             capture: capture,
             cacheQueue: DispatchQueue(label: "test.cache.queue"),
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 12.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in MockChunkTranscriber() },
             isVocalSeparatorInstalled: { true },
             launchVocalSeparator: {
@@ -124,10 +121,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let deps2 = AudioSyncManager.Dependencies(
             capture: capture2,
             cacheQueue: DispatchQueue(label: "test.cache2.queue"),
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 12.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in MockChunkTranscriber() },
             isVocalSeparatorInstalled: { true },
             launchVocalSeparator: {
@@ -356,10 +350,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let deps = AudioSyncManager.Dependencies(
             capture: capture,
             cacheQueue: DispatchQueue(label: "test.cache.queue2"),
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 12.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in MockChunkTranscriber() },
             isVocalSeparatorInstalled: { true },
             launchVocalSeparator: {
@@ -450,10 +441,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let deps = AudioSyncManager.Dependencies(
             capture: capture,
             cacheQueue: cacheQueue,
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 1.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in transcriber },
             isVocalSeparatorInstalled: { true },
             launchVocalSeparator: { MockVocalSeparator() }
@@ -882,10 +870,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let deps = AudioSyncManager.Dependencies(
             capture: capture,
             cacheQueue: DispatchQueue(label: "test.rawfallback.queue"),
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 6.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in
                 let idx = launchCount.withLock { count -> Int in
                     count += 1
@@ -1003,10 +988,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let deps = AudioSyncManager.Dependencies(
             capture: capture,
             cacheQueue: DispatchQueue(label: "test.nofallback.queue"),
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 6.0,
-            usesProcessTap: false,
             launchLyricsAligner: { _, _ in
                 launchCount.withLock { $0 += 1 }
                 return MissingLineTranscriber()
