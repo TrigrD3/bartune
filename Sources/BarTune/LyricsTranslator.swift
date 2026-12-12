@@ -1,5 +1,10 @@
 import CryptoKit
 import Foundation
+import NaturalLanguage
+import os
+#if canImport(Translation) && compiler(>=6.2)
+    import Translation
+#endif
 
 enum TranslationLanguage: String, CaseIterable, Identifiable, Sendable {
     case english = "en"
@@ -64,15 +69,53 @@ enum LyricsTranslationParser {
 
 actor LyricsTranslator {
     typealias DataLoader = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    /// Translates a batch on the Mac; `nil` (or a throw) means unavailable, so the batch goes to Google Translate.
+    typealias OnDeviceTranslator = @Sendable ([String], TranslationLanguage) async throws -> [String]?
 
-    /// Reports the bundle version like LyricsFetcher instead of the stale BarTune/0.2 constant.
+    /// Which route (on-device or Google) translated each batch.
+    private static let logger = Logger(subsystem: "com.arya.BarTune", category: "translation")
+
     private static let userAgent: String = {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         return "BarTune/\(version) (macOS)"
     }()
 
+    /// Apple's Translation framework on macOS 26+, only for language pairs already downloaded to the Mac.
+    static let appleOnDeviceTranslator: OnDeviceTranslator = { texts, target in
+        #if canImport(Translation) && compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                return try await AppleOnDeviceTranslation.translate(texts, to: target)
+            }
+        #endif
+        return nil
+    }
+
+    /// Confidence a batch's language detection must reach for its language to pick an on-device pair.
+    private static let onDeviceDetectionConfidenceFloor: Double = 0.5
+
+    /// Chooses the on-device source language for a batch; `nil` sends the batch to Google Translate.
+    /// The detection must clear the confidence floor and its language code must differ from the
+    /// target's, so a zh-Hant passage with a zh-CN target stays on Google.
+    static func onDeviceSource(for texts: [String], target: TranslationLanguage) -> Locale.Language? {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(texts.joined(separator: "\n"))
+        guard let hypothesis = recognizer.languageHypotheses(withMaximum: 1).max(by: { $0.value < $1.value }),
+              hypothesis.value >= onDeviceDetectionConfidenceFloor
+        else { return nil }
+        let source = Locale.Language(identifier: hypothesis.key.rawValue)
+        let targetLanguage = Locale.Language(identifier: target.rawValue)
+        // Same-language batches keep today's Google behaviour rather than returning the source unchanged.
+        guard source.languageCode != targetLanguage.languageCode else { return nil }
+        Self.logger.debug(
+            "On-device translation source \(source.languageCode?.identifier ?? "?", privacy: .public) for target \(target.rawValue, privacy: .public)"
+        )
+        return source
+    }
+
     private let diskCache: LyricsDiskCache
     private let dataLoader: DataLoader
+    /// Readable outside the actor so a test can check the app wires on-device translation.
+    nonisolated let onDeviceTranslator: OnDeviceTranslator?
     private var memoryCache: LRUMemoryCache<[LyricLine]>
     private var inFlight: [String: Task<[LyricLine], Never>] = [:]
     private var activeWaiters: [String: Set<Int>] = [:]
@@ -81,9 +124,11 @@ actor LyricsTranslator {
     init(
         diskCache: LyricsDiskCache = .default,
         memoryCapacity: Int = LRUMemoryCache<[LyricLine]>.defaultCapacity,
+        onDeviceTranslator: OnDeviceTranslator? = nil,
         dataLoader: @escaping DataLoader = { try await URLSession.shared.data(for: $0) }
     ) {
         self.diskCache = diskCache
+        self.onDeviceTranslator = onDeviceTranslator
         self.dataLoader = dataLoader
         memoryCache = LRUMemoryCache(capacity: memoryCapacity)
     }
@@ -123,7 +168,8 @@ actor LyricsTranslator {
     func translate(
         lines: [LyricLine],
         trackId: String,
-        targetLanguage: TranslationLanguage
+        targetLanguage: TranslationLanguage,
+        onPartialResults: (@Sendable ([LyricLine]) -> Void)? = nil
     ) async -> [LyricLine] {
         guard !lines.isEmpty else { return [] }
         let cacheKey = Self.cacheKey(trackId: trackId, targetLanguage: targetLanguage, lines: lines)
@@ -137,7 +183,12 @@ actor LyricsTranslator {
         } else {
             task = Task { [weak self] () -> [LyricLine] in
                 guard let self else { return lines }
-                return await self.performTranslate(lines: lines, cacheKey: cacheKey, targetLanguage: targetLanguage)
+                return await self.performTranslate(
+                    lines: lines,
+                    cacheKey: cacheKey,
+                    targetLanguage: targetLanguage,
+                    onPartialResults: onPartialResults
+                )
             }
             inFlight[cacheKey] = task
         }
@@ -173,7 +224,8 @@ actor LyricsTranslator {
     private func performTranslate(
         lines: [LyricLine],
         cacheKey: String,
-        targetLanguage: TranslationLanguage
+        targetLanguage: TranslationLanguage,
+        onPartialResults: (@Sendable ([LyricLine]) -> Void)?
     ) async -> [LyricLine] {
         if let mem = memoryCache[cacheKey] {
             return mem
@@ -193,7 +245,18 @@ actor LyricsTranslator {
             }
         var translatedByChunk = [[LyricLine]?](repeating: nil, count: chunks.count)
         var allBatchesSucceeded = true
-        let maxConcurrency = 4
+        // The system translation service handles on-device sessions one at a time (measured),
+        // so concurrency only helps the Google-only path; wired on-device runs batches in order.
+        let maxConcurrency = onDeviceTranslator == nil ? 4 : 1
+
+        func assembledResult() -> [LyricLine] {
+            var resultLines: [LyricLine] = []
+            resultLines.reserveCapacity(lines.count)
+            for (idx, chunk) in chunks.enumerated() {
+                resultLines.append(contentsOf: translatedByChunk[idx] ?? chunk.lines)
+            }
+            return resultLines
+        }
 
         await withTaskGroup(of: (Int, [LyricLine]?).self) { group in
             var nextChunk = 0
@@ -221,6 +284,9 @@ actor LyricsTranslator {
                 if translated == nil {
                     allBatchesSucceeded = false
                 }
+                if !Task.isCancelled {
+                    onPartialResults?(assembledResult())
+                }
                 if Task.isCancelled {
                     group.cancelAll()
                     break
@@ -236,16 +302,7 @@ actor LyricsTranslator {
             return lines
         }
 
-        var resultLines: [LyricLine] = []
-        resultLines.reserveCapacity(lines.count)
-        for (idx, chunk) in chunks.enumerated() {
-            if let translated = translatedByChunk[idx] {
-                resultLines.append(contentsOf: translated)
-            } else {
-                allBatchesSucceeded = false
-                resultLines.append(contentsOf: chunk.lines)
-            }
-        }
+        let resultLines = assembledResult()
 
         if allBatchesSucceeded, !Task.isCancelled, resultLines != lines {
             memoryCache[cacheKey] = resultLines
@@ -255,6 +312,24 @@ actor LyricsTranslator {
     }
 
     private func translateBatch(_ texts: [String], to target: TranslationLanguage) async -> [String]? {
+        var onDeviceError: Error?
+        var onDeviceResult: [String]?
+        do {
+            onDeviceResult = try await onDeviceTranslator?(texts, target)
+        } catch {
+            onDeviceError = error
+        }
+        if let onDeviceResult, onDeviceResult.count == texts.count {
+            Self.logger.debug("Translation route: on-device (\(texts.count, format: .decimal) lines)")
+            return onDeviceResult
+        }
+        if Task.isCancelled {
+            return nil
+        }
+        let onDeviceReason = onDeviceError?.localizedDescription ?? "unavailable"
+        Self.logger.debug(
+            "Translation route: Google (\(texts.count, format: .decimal) lines; on-device \(onDeviceReason, privacy: .public))"
+        )
         let joined = texts.joined(separator: "\n")
         var components = URLComponents(string: "https://translate.googleapis.com/translate_a/single")
         components?.queryItems = [
@@ -285,3 +360,28 @@ actor LyricsTranslator {
         }
     }
 }
+
+#if canImport(Translation) && compiler(>=6.2)
+    @available(macOS 26.0, *)
+    private enum AppleOnDeviceTranslation {
+        static func translate(_ texts: [String], to target: TranslationLanguage) async throws -> [String]? {
+            guard let source = LyricsTranslator.onDeviceSource(for: texts, target: target) else { return nil }
+            let targetLanguage = Locale.Language(identifier: target.rawValue)
+            guard await LanguageAvailability().status(from: source, to: targetLanguage) == .installed
+            else { return nil }
+
+            let session = TranslationSession(installedSource: source, target: targetLanguage)
+            let requests = texts.enumerated().map { index, text in
+                TranslationSession.Request(sourceText: text, clientIdentifier: String(index))
+            }
+            var translated = [String?](repeating: nil, count: texts.count)
+            for response in try await session.translations(from: requests) {
+                guard let id = response.clientIdentifier, let index = Int(id), translated.indices.contains(index)
+                else { continue }
+                translated[index] = response.targetText
+            }
+            let lines = translated.compactMap { $0 }
+            return lines.count == texts.count ? lines : nil
+        }
+    }
+#endif

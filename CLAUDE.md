@@ -19,7 +19,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   LyricsFetcher.swift      # NetEase YRC & LRCLIB lyrics fetching and caching
   LyricsMatcher.swift      # NetEase & LRCLIB candidate ranking (title/artist/duration match, karaoke/cover/remix and instrumental detection) and fan-annotated line cleanup
   LyricsDiskCache.swift    # On-disk lyrics & translation cache (song limit, default 1000), in-memory LRU cache, per-song cache removal
-  LyricsTranslator.swift   # Lyric line translation via Google Translate's `translate_a/single` endpoint, with memory & disk caches
+  LyricsTranslator.swift   # Lyric line translation on the Mac via Apple's Translation framework (macOS 26+, downloaded language pairs only), else Google Translate's `translate_a/single` endpoint, with memory & disk caches
   CustomLyricsStore.swift  # Application Support persistence for user-timed Custom lyrics & per-song source resolution
   LyricTimingSession.swift # Pure tap-stamping, word-splitting, nudging & duration-derivation model for the timing editor
   LyricTimingEditorView.swift # Manual Lyric Timing Editor window (tap-to-time lines/words on the heard clock, player position − output latency, while seeks stay in player time; fine-tune, per-song source picker)

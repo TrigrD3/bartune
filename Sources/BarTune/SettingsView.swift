@@ -168,8 +168,26 @@ struct SettingsView: View {
             + "duration to LRCLIB (lrclib.net)."
 
     static let translationDisclosure =
-        "When uncached, lyric text lines and your selected target language are sent to Google Translate "
-            + "(translate.googleapis.com). Translations are cached locally for instant repeat playback."
+        "On macOS 26 or later, lyric passages in a downloaded language other than your target language "
+            + "are translated on your Mac (System Settings → General → Language & Region → Translation "
+            + "Languages). Other passages go to Google Translate (translate.googleapis.com). "
+            + "Translations are cached locally for instant repeat playback."
+
+    /// Tooltip for the Translate Lyrics toggle; on-device wording only where it can happen.
+    static let translationToggleHelp: String = {
+        if #available(macOS 26.0, *) {
+            return "Translates on your Mac when the languages are downloaded, otherwise via Google Translate."
+        }
+        return "Translates lyric lines via Google Translate."
+    }()
+
+    /// Footer of the Translation section; on-device wording only where it can happen.
+    static let translationFooter: String = {
+        if #available(macOS 26.0, *) {
+            return "Translates on your Mac when it can, otherwise via Google Translate. Caches results locally."
+        }
+        return "Translates via Google Translate. Caches results locally."
+    }()
 
     static let removeVocalSeparatorMessage =
         "This permanently deletes the downloaded vocal isolation model from disk."
@@ -730,7 +748,7 @@ struct SettingsView: View {
         Form {
             Section {
                 Toggle("Translate Lyrics", isOn: $state.translateLyrics)
-                    .help("Translates uncached lyric lines via Google Translate and caches results locally.")
+                    .help(Self.translationToggleHelp)
 
                 if state.translateLyrics {
                     Picker("Target Language", selection: $state.translationLanguage) {
@@ -751,7 +769,7 @@ struct SettingsView: View {
             } header: {
                 Text("Translation")
             } footer: {
-                Text("Translates uncached lyrics online and caches them locally.")
+                Text(Self.translationFooter)
             }
 
             Section("Romanization") {

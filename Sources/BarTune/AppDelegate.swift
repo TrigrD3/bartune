@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let spotifyMonitor: SpotifyMonitor
     private let lyricsFetcher: LyricsFetcher
     private let lyricsRetryDelays: [Duration]
-    private let lyricsTranslator: LyricsTranslator
+    let lyricsTranslator: LyricsTranslator
     private let colorExtractor: AlbumArtColorExtractor
     private let appUpdater = AppUpdaterModel()
     private let audioSyncManager: AudioSyncManager
@@ -52,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         state: LyricsState? = nil,
         spotifyMonitor: SpotifyMonitor? = nil,
         lyricsFetcher: LyricsFetcher = LyricsFetcher(),
-        lyricsTranslator: LyricsTranslator = LyricsTranslator(),
+        lyricsTranslator: LyricsTranslator = LyricsTranslator(onDeviceTranslator: LyricsTranslator.appleOnDeviceTranslator),
         colorExtractor: AlbumArtColorExtractor = AlbumArtColorExtractor(),
         audioSyncManager: AudioSyncManager? = nil,
         lyricsRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30)],
@@ -769,18 +769,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             let translated = await self.lyricsTranslator.translate(
                 lines: lines,
                 trackId: trackId,
-                targetLanguage: targetLang
+                targetLanguage: targetLang,
+                onPartialResults: { partial in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.isCurrentTranslationTrack(trackId, targetLang) else { return }
+                        _ = self.state.setTranslatedLines(partial, sourceLines: lines)
+                    }
+                }
             )
-            guard !Task.isCancelled,
-                  self.lastFetchedTrackId == trackId,
-                  self.state.translationLanguage == targetLang,
-                  !(trackId.hasPrefix("browser:") && !self.state.browserMusicEnabled)
+            guard !Task.isCancelled, self.isCurrentTranslationTrack(trackId, targetLang)
             else { return }
             guard self.state.setTranslatedLines(translated, sourceLines: lines) else {
                 self.translateCurrentTrack()
                 return
             }
         }
+    }
+
+    /// True while a translation for `trackId`/`targetLang` still belongs to the current track.
+    private func isCurrentTranslationTrack(_ trackId: String, _ targetLang: TranslationLanguage) -> Bool {
+        lastFetchedTrackId == trackId
+            && state.translationLanguage == targetLang
+            && !(trackId.hasPrefix("browser:") && !state.browserMusicEnabled)
     }
 
     @objc private func togglePlayPause() {
