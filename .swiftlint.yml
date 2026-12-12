@@ -142,3 +142,11 @@ custom_rules:
     regex: '\bfunc\s+(\w*[wW]aitUntil|settle)\s*\(|\bThread\.sleep\s*\('
     message: "Use waitUntil or assertStaysTrue from Tests/BarTuneTests/TestWaiting.swift, or an injected gate, clock or file date: copied wait helpers drifted (a busy Task.yield copy starved background work, 533abcf9) and Thread.sleep blocks the thread the code under test needs."
     severity: error
+
+  tests_no_live_system:
+    name: "Tests inject system services"
+    included: 'Tests/.*\.swift'
+    excluded: 'Tests/BarTuneTests/InMemoryUserDefaults(Tests)?\.swift'
+    regex: 'UserDefaults\(suiteName|UserDefaults\.standard\.set|DistributedNotificationCenter\.default\(\)|NSWorkspace\.shared\.notificationCenter|NotificationCenter\.default\.post|\bLyricsState\(\)|\bAppDelegate\(\)'
+    message: "Inject InMemoryUserDefaults() (Tests/BarTuneTests/InMemoryUserDefaults.swift), a private NotificationCenter(), and explicit LyricsState(userDefaults:) instead of the Mac's real defaults and notification centers."
+    severity: error

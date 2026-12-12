@@ -208,3 +208,4 @@ Each rule below fails a check instead of waiting for review. `bash scripts/lint.
 | Regexes written in source use `NSRegularExpression.literal(pattern:options:)` (`Models.swift`) | SwiftLint `regex_literal_helper` |
 | Main-thread timers and Combine deliveries stay active while menus are open (`MainModeScheduling.swift`) | SwiftLint `menu_safe_scheduling` |
 | Shared `waitUntil`/`assertStaysTrue` (`Tests/BarTuneTests/TestWaiting.swift`); no copied wait helpers or `Thread.sleep` in tests | SwiftLint `tests_shared_wait` (`.swiftlint.yml`, `--baseline .swiftlint-baseline.json`) |
+| Tests inject `InMemoryUserDefaults()` and private `NotificationCenter()` instead of system defaults/notification centers | SwiftLint `tests_no_live_system` (`.swiftlint.yml`) and required `userDefaults`/`defaults` parameters on `LyricsState` and `AppUpdaterModel` |

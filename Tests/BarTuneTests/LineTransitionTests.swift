@@ -103,7 +103,7 @@ final class LineTransitionTests: XCTestCase {
         )
     }
 
-    func testReduceMotionKeepsWordPopBrightenButDropsTheLift() throws {
+    func testReduceMotionKeepsWordPopBrightenButDropsTheLift() async throws {
         let state = LyricsState(userDefaults: defaults)
         let line = LyricLine(
             id: 0,
@@ -118,7 +118,12 @@ final class LineTransitionTests: XCTestCase {
         state.setTrack(track, lyrics: [line])
         state.updatePlayback(isPlaying: true, position: 10.0)
 
-        let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        let workspaceCenter = NotificationCenter()
+        let view = KaraokeSweepNSView(
+            frame: NSRect(x: 0, y: 0, width: 220, height: 24),
+            notificationCenter: NotificationCenter(),
+            workspaceNotificationCenter: workspaceCenter
+        )
         view.displayMaxFPSOverride = 60
         var reduceMotion = false
         view.reduceMotionProvider = { reduceMotion }
@@ -152,11 +157,11 @@ final class LineTransitionTests: XCTestCase {
 
         // Turning Reduce Motion on mid-line reschedules from the system notification.
         reduceMotion = true
-        NSWorkspace.shared.notificationCenter.post(
+        workspaceCenter.post(
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-            object: NSWorkspace.shared
+            object: workspaceCenter
         )
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        await waitUntil { popLayer.animation(forKey: "popTransform") == nil }
 
         XCTAssertNil(popLayer.animation(forKey: "popTransform"), "no lift or scale under Reduce Motion")
         XCTAssertNotNil(popLayer.animation(forKey: "popShadowOpacity"), "the glow stays")

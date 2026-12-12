@@ -1015,7 +1015,7 @@ final class LyricsState: ObservableObject {
     }
 
     init(
-        userDefaults: UserDefaults = .standard,
+        userDefaults: UserDefaults,
         now: @escaping @Sendable () -> PlaybackClock.Instant = { PlaybackClock.now() }
     ) {
         self.userDefaults = userDefaults

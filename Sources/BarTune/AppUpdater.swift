@@ -802,7 +802,7 @@ final class AppUpdaterModel: ObservableObject {
         installer: AppInstaller = .current(),
         relaunch: @escaping @MainActor (URL) throws -> Void = AppInstaller.relaunch,
         isAppleSilicon: Bool = AppUpdaterModel.runningOnAppleSilicon,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults
     ) {
         self.currentVersion = currentVersion
         self.service = service
