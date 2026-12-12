@@ -125,7 +125,7 @@ Open a [GitHub Issue](https://github.com/TrigrD3/bartune/issues/new/choose) with
 
 - All code, comments, and UI text in English.
 - Keep solutions simple — avoid over-engineering and premature abstractions.
-- Run `swiftformat Sources Tests` and `bash scripts/lint.sh` before committing Swift changes.
+- Run `swiftformat Sources Tests` and `bash scripts/lint.sh` before committing Swift changes. `bash scripts/lint.sh --files` runs the same checks on just the Swift files you changed since the last commit.
 
 ## License
 
