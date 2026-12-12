@@ -859,7 +859,8 @@ final class AppUpdaterTests: XCTestCase {
         let model = AppUpdaterModel(
             currentVersion: AppVersionInfo(shortVersion: "0.3.0", buildNumber: "2"),
             service: service,
-            isAppleSilicon: false
+            isAppleSilicon: false,
+            defaults: InMemoryUserDefaults()
         )
 
         await model.checkForUpdates()?.value

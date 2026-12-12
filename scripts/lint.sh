@@ -53,12 +53,16 @@ if [[ "$MODE" == "--files" ]]; then
         echo "==> No Swift files to lint."
         exit 0
     fi
+    SWIFTLINT_ARGS=()
+    if [[ -f "$ROOT_DIR/.swiftlint-baseline.json" ]]; then
+        SWIFTLINT_ARGS+=(--baseline "$ROOT_DIR/.swiftlint-baseline.json")
+    fi
     # Run both tools even when the first fails, so one pass reports every problem.
     STATUS=0
     echo "==> Checking SwiftFormat..."
     swiftformat "${FILES[@]}" --lint || STATUS=1
     echo "==> Running SwiftLint..."
-    swiftlint lint "${FILES[@]}" || STATUS=1
+    swiftlint lint ${SWIFTLINT_ARGS[@]+"${SWIFTLINT_ARGS[@]}"} "${FILES[@]}" || STATUS=1
     exit "$STATUS"
 fi
 
@@ -70,8 +74,12 @@ if [[ "$MODE" == "--format-only" || "$MODE" == "all" ]]; then
 fi
 
 if [[ "$MODE" == "--lint-only" || "$MODE" == "all" ]]; then
+    SWIFTLINT_ARGS=()
+    if [[ -f "$ROOT_DIR/.swiftlint-baseline.json" ]]; then
+        SWIFTLINT_ARGS+=(--baseline "$ROOT_DIR/.swiftlint-baseline.json")
+    fi
     echo "==> Running SwiftLint..."
-    swiftlint lint
+    swiftlint lint ${SWIFTLINT_ARGS[@]+"${SWIFTLINT_ARGS[@]}"}
 fi
 
 if [[ "$MODE" == "all" ]]; then

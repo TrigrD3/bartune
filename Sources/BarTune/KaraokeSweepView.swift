@@ -194,6 +194,8 @@ final class KaraokeSweepNSView: NSView {
     private var screenParamsCancellable: AnyCancellable?
     private var windowScreenCancellable: AnyCancellable?
     private var displayOptionsCancellable: AnyCancellable?
+    private let notificationCenter: NotificationCenter
+    private let workspaceNotificationCenter: NotificationCenter
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
@@ -223,18 +225,32 @@ final class KaraokeSweepNSView: NSView {
         nil
     }
 
-    override init(frame frameRect: NSRect) {
+    convenience override init(frame frameRect: NSRect) {
+        self.init(
+            frame: frameRect,
+            notificationCenter: .default,
+            workspaceNotificationCenter: NSWorkspace.shared.notificationCenter
+        )
+    }
+
+    init(
+        frame frameRect: NSRect,
+        notificationCenter: NotificationCenter,
+        workspaceNotificationCenter: NotificationCenter
+    ) {
+        self.notificationCenter = notificationCenter
+        self.workspaceNotificationCenter = workspaceNotificationCenter
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         setupLayers()
-        screenParamsCancellable = NotificationCenter.default.publisher(
+        screenParamsCancellable = notificationCenter.publisher(
             for: NSApplication.didChangeScreenParametersNotification
         )
         .sink { [weak self] _ in
             self?.handleScreenChange()
         }
-        displayOptionsCancellable = NSWorkspace.shared.notificationCenter.publisher(
+        displayOptionsCancellable = workspaceNotificationCenter.publisher(
             for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
         )
         .receive(on: MainModeScheduling.scheduler)
@@ -252,7 +268,7 @@ final class KaraokeSweepNSView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         windowScreenCancellable = window.map { win in
-            NotificationCenter.default.publisher(
+            notificationCenter.publisher(
                 for: NSWindow.didChangeScreenNotification,
                 object: win
             )

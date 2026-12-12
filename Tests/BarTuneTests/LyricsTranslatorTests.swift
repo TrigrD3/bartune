@@ -731,7 +731,7 @@ final class LyricsTranslatorTests: XCTestCase {
 
     @MainActor
     func testAppDefaultTranslatorWiresOnDeviceTranslation() {
-        let appDelegate = AppDelegate()
+        let appDelegate = AppDelegate(state: LyricsState(userDefaults: InMemoryUserDefaults()))
         XCTAssertNotNil(
             appDelegate.lyricsTranslator.onDeviceTranslator,
             "AppDelegate's default translator must wire LyricsTranslator.appleOnDeviceTranslator"
