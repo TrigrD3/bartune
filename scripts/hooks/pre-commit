@@ -25,10 +25,15 @@ for tool in swiftformat swiftlint; do
 done
 
 # Lint a copy of the index, not the working tree, so a partly staged file is checked as committed.
-SNAPSHOT="$(mktemp -d)"
+# Place the snapshot inside the git common dir so macOS /var -> /private/var symlinks never break --baseline matching.
+SNAPSHOT="$(mktemp -d "$(git rev-parse --git-common-dir)/pre-commit.XXXXXX")"
 trap 'rm -rf "$SNAPSHOT"' EXIT
 SNAPSHOT="$(cd "$SNAPSHOT" && pwd -P)"
-git checkout-index --prefix="$SNAPSHOT/" -- scripts/lint.sh .swiftlint.yml .swiftformat "${FILES[@]}"
+BASELINE=()
+if git cat-file -e :.swiftlint-baseline.json 2>/dev/null; then
+    BASELINE=(.swiftlint-baseline.json)
+fi
+git checkout-index --prefix="$SNAPSHOT/" -- scripts/lint.sh .swiftlint.yml .swiftformat ${BASELINE[@]+"${BASELINE[@]}"} "${FILES[@]}"
 
 if ! OUTPUT="$(cd "$SNAPSHOT" && bash scripts/lint.sh --files "${FILES[@]}" 2>&1)"; then
     echo "pre-commit: staged Swift files fail lint:" >&2

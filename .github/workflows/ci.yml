@@ -71,7 +71,7 @@ jobs:
       - name: SwiftFormat
         run: bash scripts/lint.sh --format-only
       - name: SwiftLint
-        run: swiftlint lint --reporter github-actions-logging
+        run: swiftlint lint --baseline .swiftlint-baseline.json --reporter github-actions-logging
 
   test:
     needs: changes

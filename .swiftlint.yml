@@ -134,3 +134,11 @@ custom_rules:
     regex: 'Timer\.scheduledTimer|Timer\.publish\(|receive\(on: *RunLoop\.main|scheduler: *RunLoop\.main|RunLoop\.main\.add\('
     message: "Use MainModeScheduling.scheduledTimer(...) or .receive(on: MainModeScheduling.scheduler) in MainModeScheduling.swift: .default-mode timers and RunLoop.main deliveries stop while a menu is open."
     severity: error
+
+  tests_shared_wait:
+    name: "One wait helper in tests"
+    included: 'Tests/.*\.swift'
+    excluded: 'Tests/BarTuneTests/TestWaiting\.swift'
+    regex: '\bfunc\s+(\w*[wW]aitUntil|settle)\s*\(|\bThread\.sleep\s*\('
+    message: "Use waitUntil or assertStaysTrue from Tests/BarTuneTests/TestWaiting.swift, or an injected gate, clock or file date: copied wait helpers drifted (a busy Task.yield copy starved background work, 533abcf9) and Thread.sleep blocks the thread the code under test needs."
+    severity: error

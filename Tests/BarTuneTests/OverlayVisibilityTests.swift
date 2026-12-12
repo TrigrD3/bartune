@@ -86,17 +86,6 @@ final class OverlayVisibilityTests: XCTestCase {
         auxiliaryTopLeftArea: nil
     )
 
-    private func settle(_ seconds: TimeInterval) {
-        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
-    }
-
-    private func waitUntil(timeout: TimeInterval = 1.0, condition: () -> Bool) {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-    }
-
     private func makePlayingState(hoverMode: HoverMode = .hideAll, hideInFullscreen: Bool = true) -> LyricsState {
         let state = LyricsState(userDefaults: InMemoryUserDefaults())
         state.isEnabled = true
@@ -116,22 +105,24 @@ final class OverlayVisibilityTests: XCTestCase {
         )
     }
 
-    func testLyricsReturnWhenTheyComeBackWhileFadingOut() throws {
+    func testLyricsReturnWhenTheyComeBackWhileFadingOut() async throws {
         let state = LyricsState(userDefaults: InMemoryUserDefaults())
         state.isEnabled = true
         state.isPlaying = true
         state.currentText = "first song's last line"
         let controller = OverlayWindowController(state: state)
-        settle(0.3)
         let panel = try XCTUnwrap(controller.panel)
+        await waitUntil { panel.alphaValue > 0.99 || state.visibilityState.isOverlayHidden }
         // The controller follows the real screen and mouse: a click near the menu bar or a hidden menu bar hides it.
         try XCTSkipUnless(panel.alphaValue > 0.99, "the overlay was hidden by this Mac's screen or mouse before the test began")
 
         // A song change: no line for a moment, then the next song's first line.
         state.currentText = ""
-        settle(0.005)
+        await waitUntil { state.visibilityState.isOverlayHidden }
         state.currentText = "next song's first line"
-        settle(0.3)
+        await waitUntil { !state.visibilityState.isOverlayHidden }
+        // Mid-fade, alphaValue still reads 1, so hold past both fades (0.05 s out, 0.08 s in) before reading it.
+        await assertStaysTrue(for: .milliseconds(300)) { !state.visibilityState.isOverlayHidden }
 
         XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01, "lyrics stayed transparent after the fade-out")
         XCTAssertTrue(panel.isVisible)
@@ -160,7 +151,7 @@ final class OverlayVisibilityTests: XCTestCase {
         XCTAssertTrue(panel.collectionBehavior.contains(.fullScreenAuxiliary))
     }
 
-    func testRefreshVisibilityReordersAndReassertsBehaviorWhenVisiblePanelLeavesActiveSpace() throws {
+    func testRefreshVisibilityReordersAndReassertsBehaviorWhenVisiblePanelLeavesActiveSpace() async throws {
         let state = makePlayingState(hideInFullscreen: false)
         var createdPanel: TestOverlayPanel?
         let controller = OverlayWindowController(
@@ -175,7 +166,7 @@ final class OverlayVisibilityTests: XCTestCase {
             workspaceNotificationCenter: NotificationCenter()
         )
         let panel = try XCTUnwrap(createdPanel)
-        waitUntil { panel.alphaValue > 0.99 }
+        await waitUntil { panel.alphaValue > 0.99 }
         XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
 
         // Simulate macOS stranding a still-visible panel on a previous Space after an earlier orderOut(nil).
@@ -191,7 +182,7 @@ final class OverlayVisibilityTests: XCTestCase {
         XCTAssertTrue(panel.isOnActiveSpace)
     }
 
-    func testActiveSpaceDidChangeReordersVisiblePanelAndReassertsBehavior() throws {
+    func testActiveSpaceDidChangeReordersVisiblePanelAndReassertsBehavior() async throws {
         let state = makePlayingState(hideInFullscreen: false)
         let workspaceCenter = NotificationCenter()
         var createdPanel: TestOverlayPanel?
@@ -208,7 +199,7 @@ final class OverlayVisibilityTests: XCTestCase {
             spaceChangeRecheckDelay: 0.03
         )
         let panel = try XCTUnwrap(createdPanel)
-        waitUntil { panel.alphaValue > 0.99 }
+        await waitUntil { panel.alphaValue > 0.99 }
         panel.visibilityOverride = .value(true)
         panel.activeSpaceOverride = .value(true)
         panel.resetCounters()
@@ -220,7 +211,7 @@ final class OverlayVisibilityTests: XCTestCase {
         _ = controller
     }
 
-    func testActiveSpaceDidChangeClearsMenuLikelyOpenLatchAndRestoresOverlay() throws {
+    func testActiveSpaceDidChangeClearsMenuLikelyOpenLatchAndRestoresOverlay() async throws {
         let state = makePlayingState(hoverMode: .hideAll, hideInFullscreen: false)
         let workspaceCenter = NotificationCenter()
         var mouseLocation = NSPoint(x: 700, y: 400)
@@ -238,7 +229,7 @@ final class OverlayVisibilityTests: XCTestCase {
             spaceChangeRecheckDelay: 0.03
         )
         let panel = try XCTUnwrap(createdPanel)
-        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
 
         // Simulate clicking a Desktop thumbnail in Mission Control's top bar, which hits hoverTriggerRect.
@@ -250,7 +241,7 @@ final class OverlayVisibilityTests: XCTestCase {
         mouseLocation = NSPoint(x: 700, y: 400)
         panel.resetCounters()
         workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
 
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
         XCTAssertGreaterThanOrEqual(panel.orderFrontRegardlessCount, 1)
@@ -266,7 +257,7 @@ final class OverlayVisibilityTests: XCTestCase {
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
     }
 
-    func testActiveSpaceDidChangeRechecksFullscreenAfterVisibleFrameSettles() throws {
+    func testActiveSpaceDidChangeRechecksFullscreenAfterVisibleFrameSettles() async throws {
         let state = makePlayingState(hideInFullscreen: true)
         let workspaceCenter = NotificationCenter()
         var currentMetrics = Self.nonNotchedFullscreen
@@ -284,7 +275,7 @@ final class OverlayVisibilityTests: XCTestCase {
             spaceChangeRecheckDelay: 0.03
         )
         let panel = try XCTUnwrap(createdPanel)
-        waitUntil { state.visibilityState.isOverlayHidden }
+        await waitUntil { state.visibilityState.isOverlayHidden }
         XCTAssertTrue(state.visibilityState.isOverlayHidden)
 
         // Space change fires before macOS restores visibleFrame (menu bar height still 0 at notification time).
@@ -294,7 +285,7 @@ final class OverlayVisibilityTests: XCTestCase {
 
         // visibleFrame settles shortly afterward.
         currentMetrics = Self.nonNotchedPrimary
-        waitUntil { !state.visibilityState.isOverlayHidden && panel.orderFrontRegardlessCount >= 1 && panel.alphaValue > 0.99 }
+        await waitUntil { !state.visibilityState.isOverlayHidden && panel.orderFrontRegardlessCount >= 1 && panel.alphaValue > 0.99 }
 
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
         XCTAssertGreaterThanOrEqual(panel.orderFrontRegardlessCount, 1)
@@ -302,7 +293,7 @@ final class OverlayVisibilityTests: XCTestCase {
         _ = controller
     }
 
-    func testActiveSpaceDidChangeAndAppActivationRepositionPanelOnScreenSwitch() throws {
+    func testActiveSpaceDidChangeAndAppActivationRepositionPanelOnScreenSwitch() async throws {
         let state = makePlayingState(hideInFullscreen: false)
         let workspaceCenter = NotificationCenter()
         var currentMetrics = Self.nonNotchedPrimary
@@ -320,7 +311,7 @@ final class OverlayVisibilityTests: XCTestCase {
             spaceChangeRecheckDelay: 0.05
         )
         let panel = try XCTUnwrap(createdPanel)
-        waitUntil { panel.alphaValue > 0.99 }
+        await waitUntil { panel.alphaValue > 0.99 }
         XCTAssertEqual(panel.frame.minX, 38, accuracy: 0.5)
 
         currentMetrics = Self.nonNotchedSecondary
@@ -333,7 +324,7 @@ final class OverlayVisibilityTests: XCTestCase {
         _ = controller
     }
 
-    func testActiveSpaceDidChangeDoesNotOrderFrontWhenOverlayIsDisabled() throws {
+    func testActiveSpaceDidChangeDoesNotOrderFrontWhenOverlayIsDisabled() async throws {
         let state = makePlayingState(hideInFullscreen: false)
         state.isPlaying = false
         let workspaceCenter = NotificationCenter()
@@ -351,18 +342,17 @@ final class OverlayVisibilityTests: XCTestCase {
             spaceChangeRecheckDelay: 0.02
         )
         let panel = try XCTUnwrap(createdPanel)
-        waitUntil { state.visibilityState.isOverlayHidden }
+        await waitUntil { state.visibilityState.isOverlayHidden }
         panel.resetCounters()
 
         workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        settle(0.15)
+        await assertStaysTrue(for: .milliseconds(150)) { panel.orderFrontRegardlessCount == 0 }
 
-        XCTAssertEqual(panel.orderFrontRegardlessCount, 0)
         XCTAssertTrue(state.visibilityState.isOverlayHidden)
         _ = controller
     }
 
-    func testDeinitAndSupersededSpaceChangesCancelPendingRechecks() throws {
+    func testDeinitAndSupersededSpaceChangesCancelPendingRechecks() async throws {
         let state = makePlayingState(hideInFullscreen: false)
         let workspaceCenter = NotificationCenter()
         var createdPanel: TestOverlayPanel?
@@ -379,16 +369,15 @@ final class OverlayVisibilityTests: XCTestCase {
             spaceChangeRecheckDelay: 0.05
         )
         let panel = try XCTUnwrap(createdPanel)
-        waitUntil { panel.alphaValue > 0.99 }
+        await waitUntil { panel.alphaValue > 0.99 }
         panel.resetCounters()
 
         // Two rapid Space switches cancel the first pending recheck so only one delayed recheck fires.
         workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         XCTAssertEqual(panel.orderFrontRegardlessCount, 2)
-        waitUntil { panel.orderFrontRegardlessCount >= 3 }
-        settle(0.12)
-        XCTAssertEqual(panel.orderFrontRegardlessCount, 3)
+        await waitUntil { panel.orderFrontRegardlessCount >= 3 }
+        await assertStaysTrue(for: .milliseconds(120)) { panel.orderFrontRegardlessCount == 3 }
 
         // Release controller before a new delayed recheck fires.
         panel.resetCounters()
@@ -397,9 +386,7 @@ final class OverlayVisibilityTests: XCTestCase {
 
         controller = nil
         _ = controller
-        settle(0.15)
-
-        XCTAssertEqual(panel.orderFrontRegardlessCount, 1)
+        await assertStaysTrue(for: .milliseconds(150)) { panel.orderFrontRegardlessCount == 1 }
     }
 
     func testShouldDisplayOverlayHidesWhenMenuIsOpen() {
@@ -494,7 +481,18 @@ final class OverlayVisibilityTests: XCTestCase {
             menuNotificationCenter: menuCenter
         )
         let panel = try XCTUnwrap(createdPanel)
-        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        let initialVisible = expectation(description: "overlay initially visible")
+        var didFulfillInitial = false
+        let initialTimer = MainModeScheduling.scheduledTimer(timeInterval: 0.01, repeats: true) { timer in
+            Task { @MainActor in
+                guard !didFulfillInitial, !state.visibilityState.isOverlayHidden, panel.alphaValue > 0.99 else { return }
+                didFulfillInitial = true
+                timer.invalidate()
+                initialVisible.fulfill()
+            }
+        }
+        defer { initialTimer.invalidate() }
+        wait(for: [initialVisible], timeout: 2.0)
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
 
         // Opening an NSMenu runs the main run loop in .eventTracking; the panel itself must fade out and order out even while tracking.
@@ -508,13 +506,24 @@ final class OverlayVisibilityTests: XCTestCase {
         XCTAssertFalse(panel.isVisible)
 
         menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
-        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        let restoredVisible = expectation(description: "overlay restored after menu closes")
+        var didFulfillRestored = false
+        let restoreTimer = MainModeScheduling.scheduledTimer(timeInterval: 0.01, repeats: true) { timer in
+            Task { @MainActor in
+                guard !didFulfillRestored, !state.visibilityState.isOverlayHidden, panel.alphaValue > 0.99 else { return }
+                didFulfillRestored = true
+                timer.invalidate()
+                restoredVisible.fulfill()
+            }
+        }
+        defer { restoreTimer.invalidate() }
+        wait(for: [restoredVisible], timeout: 2.0)
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
         XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
         _ = controller
     }
 
-    func testNestedMenuTrackingBalancesAndClampsAtZero() throws {
+    func testNestedMenuTrackingBalancesAndClampsAtZero() async throws {
         let state = makePlayingState(hoverMode: .spotlight, hideInFullscreen: false)
         let menuCenter = NotificationCenter()
         var createdPanel: TestOverlayPanel?
@@ -531,33 +540,31 @@ final class OverlayVisibilityTests: XCTestCase {
             menuNotificationCenter: menuCenter
         )
         let panel = try XCTUnwrap(createdPanel)
-        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
 
         // An unpaired end notification must clamp at 0 so the next open still hides immediately.
         menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
-        settle(0.05)
-        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+        await assertStaysTrue(for: .milliseconds(50)) { !state.visibilityState.isOverlayHidden }
 
         // Two unbalanced begins must need two ends to restore visibility.
         menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: nil)
         menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: nil)
-        waitUntil { state.visibilityState.isOverlayHidden }
+        await waitUntil { state.visibilityState.isOverlayHidden }
         XCTAssertTrue(state.visibilityState.isOverlayHidden)
 
         // The first of those ends must keep the overlay hidden while the second menu is still open.
         menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
-        settle(0.05)
-        XCTAssertTrue(state.visibilityState.isOverlayHidden)
+        await assertStaysTrue(for: .milliseconds(50)) { state.visibilityState.isOverlayHidden }
 
         // Closing the outer menu restores visibility.
         menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
-        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
         XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
         _ = controller
     }
 
-    func testUntrackedMenuLeavesOverlayVisibleWhileTrackedMenuHidesIt() throws {
+    func testUntrackedMenuLeavesOverlayVisibleWhileTrackedMenuHidesIt() async throws {
         let state = makePlayingState(hoverMode: .spotlight, hideInFullscreen: false)
         let menuCenter = NotificationCenter()
         let statusMenu = NSMenu()
@@ -577,28 +584,27 @@ final class OverlayVisibilityTests: XCTestCase {
             trackedMenu: statusMenu
         )
         let panel = try XCTUnwrap(createdPanel)
-        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
 
         // A pop-up menu's tracking notifications must leave the overlay drawn.
         menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: popupMenu)
-        settle(0.2)
-        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+        await assertStaysTrue(for: .milliseconds(200)) { !state.visibilityState.isOverlayHidden }
         XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
 
         // The tracked status menu still hides the overlay.
         menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: statusMenu)
-        waitUntil { state.visibilityState.isOverlayHidden }
+        await waitUntil { state.visibilityState.isOverlayHidden }
         XCTAssertTrue(state.visibilityState.isOverlayHidden)
 
         // Its end notification restores visibility.
         menuCenter.post(name: NSMenu.didEndTrackingNotification, object: statusMenu)
-        waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
         XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
         _ = controller
     }
 
-    func testDeinitCancelsMenuTrackingObservers() {
+    func testDeinitCancelsMenuTrackingObservers() async {
         let state = makePlayingState(hoverMode: .spotlight, hideInFullscreen: false)
         let menuCenter = NotificationCenter()
         var controller: OverlayWindowController? = OverlayWindowController(
@@ -609,14 +615,13 @@ final class OverlayVisibilityTests: XCTestCase {
             workspaceNotificationCenter: NotificationCenter(),
             menuNotificationCenter: menuCenter
         )
-        waitUntil { !state.visibilityState.isOverlayHidden }
+        await waitUntil { !state.visibilityState.isOverlayHidden }
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
 
         controller = nil
         _ = controller
 
         menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: nil)
-        settle(0.05)
-        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+        await assertStaysTrue(for: .milliseconds(50)) { !state.visibilityState.isOverlayHidden }
     }
 }
