@@ -881,12 +881,7 @@ final class AudioSyncManager {
         )?
         /// The model an aligner launched now would load; nil (unknown) never re-syncs a saved sync for its model.
         var activeAlignmentModel: @Sendable () -> String? = { nil }
-        var isVocalSeparatorInstalled: @Sendable () -> Bool = {
-            if #available(macOS 14, *) {
-                return VocalSeparatorModel.hasPackage()
-            }
-            return false
-        }
+        var isVocalSeparatorInstalled: @Sendable () -> Bool = { VocalSeparatorModel.hasPackage() }
         var launchVocalSeparator: @Sendable () async -> VocalIsolating? = { await VocalSeparatorModel.launch() }
         var resampleForRecognition: @Sendable ([Float], Double, Double) -> [Float]? = {
             AudioResampler.resample($0, from: $1, to: $2)

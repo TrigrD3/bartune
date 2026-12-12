@@ -207,7 +207,7 @@ export function renderReleaseNotes({
   lines.push(
     `- **Manual:** Download \`BarTune-${version}.dmg\` and \`BarTune-${version}.dmg.sha256\` into the same directory, verify with \`shasum -a 256 -c BarTune-${version}.dmg.sha256\`, open the DMG, and drag **BarTune.app** to Applications.`,
   );
-  lines.push('- **Requirements:** macOS 13.0 (Ventura)+ on Apple Silicon (Intel Macs can build from source).');
+  lines.push('- **Requirements:** macOS 14.2 (Sonoma)+ on Apple Silicon (Intel Macs can build from source).');
   lines.push('');
 
   const prEntries = includedEntries.filter((entry) => entry.number);

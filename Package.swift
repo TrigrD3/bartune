@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "BarTune",
     platforms: [
-        .macOS(.v13)
+        .macOS("14.2")
     ],
     products: [
         .executable(name: "BarTune", targets: ["BarTune"])
