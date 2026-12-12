@@ -2,9 +2,16 @@
 set -euo pipefail
 
 APP_NAME="BarTune"
-BUNDLE_ID="com.arya.BarTune"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_BUNDLE="$SCRIPT_DIR/$APP_NAME.app"
+# Verification builds (.agents/skills/verify-bartune) package a debug copy beside the installed app with these.
+BUNDLE_ID="${BARTUNE_BUNDLE_ID:-com.arya.BarTune}"
+BUILD_CONFIGURATION="${BARTUNE_BUILD_CONFIGURATION:-release}"
+APP_BUNDLE="${BARTUNE_APP_BUNDLE:-$SCRIPT_DIR/$APP_NAME.app}"
+if [[ "${1:-}" == "--install" || "${1:-}" == "--dmg" ]] \
+    && [[ -n "${BARTUNE_BUNDLE_ID:-}${BARTUNE_BUILD_CONFIGURATION:-}${BARTUNE_APP_BUNDLE:-}" ]]; then
+    echo "error: $1 packages only the release BarTune.app; unset BARTUNE_BUNDLE_ID, BARTUNE_BUILD_CONFIGURATION and BARTUNE_APP_BUNDLE" >&2
+    exit 1
+fi
 if ! BASE_VERSION="$(tr -d '[:space:]' < "$SCRIPT_DIR/VERSION")" || [[ -z "$BASE_VERSION" ]]; then
     echo "error: cannot read the app version from $SCRIPT_DIR/VERSION" >&2
     exit 1
@@ -46,11 +53,11 @@ fi
 
 echo "==> Building $APP_NAME $VERSION ($GIT_COMMIT, build $BUILD_NUMBER)..."
 cd "$SCRIPT_DIR"
-swift build -c release
+swift build -c "$BUILD_CONFIGURATION"
 
-BIN_PATH="$(swift build -c release --show-bin-path)/$APP_NAME"
+BIN_PATH="$(swift build -c "$BUILD_CONFIGURATION" --show-bin-path)/$APP_NAME"
 
-echo "==> Packaging $APP_NAME.app..."
+echo "==> Packaging $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
@@ -159,6 +166,8 @@ elif [[ "${1:-}" == "--dmg" ]]; then
     hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING_DIR" -ov -format UDZO "$DMG_PATH"
     (cd "$DIST_DIR" && shasum -a 256 "$DMG_NAME" > "$DMG_NAME.sha256")
     echo "==> Created $DMG_PATH"
+elif [[ -n "${BARTUNE_BUNDLE_ID:-}${BARTUNE_BUILD_CONFIGURATION:-}${BARTUNE_APP_BUNDLE:-}" ]]; then
+    echo "==> Built $APP_BUNDLE"
 else
     echo "==> Built $APP_BUNDLE"
     echo "    Run ./build.sh --install to install to /Applications"

@@ -54,7 +54,7 @@ scripts/
   playback-clock-report.py # Per-track summary of the `playback-clock` debug log (overlay clock vs player position per poll)
   hooks/commit-msg         # Local Conventional Commits git hook
   hooks/pre-commit         # Local git hook: runs lint.sh --files on the staged content of staged Swift files
-build.sh                   # Release .app packager (--install for /Applications, --dmg for dist/*.dmg)
+build.sh                   # Release .app packager (--install for /Applications, --dmg for dist/*.dmg); `BARTUNE_BUNDLE_ID`, `BARTUNE_BUILD_CONFIGURATION` and `BARTUNE_APP_BUNDLE` package the verify-bartune debug copy instead, which --install and --dmg refuse
 .github/
   PULL_REQUEST_TEMPLATE.md # PR body sections every PR fills in (see Git Workflow)
   release.yml              # GitHub release-notes category configuration
