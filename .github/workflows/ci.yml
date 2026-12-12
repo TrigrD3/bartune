@@ -35,6 +35,18 @@ jobs:
           predicate-quantifier: every
           filters: .github/filters.yml
 
+  # Bash-and-git checks of docs and file layout (CLAUDE.md map). Not gated by `changes`,
+  # because docs-only PRs are the ones these checks guard.
+  repo-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Repository checks
+        run: bash scripts/lint.sh --repo-only
+
   lint:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}

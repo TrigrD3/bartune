@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
-# Lints staged Swift files with scripts/lint.sh --files, checking the staged content.
+# Runs scripts/lint.sh --repo-only --staged, then lints staged Swift files with scripts/lint.sh --files,
+# checking the staged content.
 set -euo pipefail
+
+# Repository checks read the index, so they run on every commit, with or without Swift files.
+if ! OUTPUT="$(bash scripts/lint.sh --repo-only --staged 2>&1)"; then
+    echo "pre-commit: staged files fail the repository checks:" >&2
+    printf '%s\n' "$OUTPUT" >&2
+    exit 1
+fi
 
 FILES=()
 while IFS= read -r -d '' path; do

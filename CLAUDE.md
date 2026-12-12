@@ -45,7 +45,8 @@ Tests/BarTuneTests/        # XCTest unit tests (LRCParserTests, BrowserMediaPars
 Casks/
   bartune.rb               # Homebrew Cask template synced to TrigrD3/homebrew-tap on v* tags
 scripts/
-  lint.sh                  # Runs SwiftFormat (--lint) and SwiftLint (strict via .swiftlint.yml); --files lints only given or changed Swift files
+  lint.sh                  # Runs SwiftFormat (--lint) and SwiftLint (strict via .swiftlint.yml); --files lints only given or changed Swift files; --repo-only runs the repository checks (see Enforced Rules)
+  check-claude-map.sh      # Fails when a file under Sources/BarTune, scripts or .github/{workflows,scripts} has no line in this map, or the map names a missing Swift file
   convert-lyrics-aligner.py # Builds LyricsAligner.mlpackage (MMS forced-aligner → Core ML, 8-bit), the older Lyrics Alignment model
   convert-music-lyrics-aligner.py # Builds the Neural Engine and GPU alignment models (w2v-BERT 2.0 music lyrics CTC → Core ML, 8-bit) users pick between
   convert-vocal-separator.py # Converts SigSep Open-Unmix UMX-HQ vocals-only model to an 8-bit Core ML package for optional vocal isolation (macOS 14+)
@@ -60,7 +61,7 @@ build.sh                   # Release .app packager (--install for /Applications,
   release.yml              # GitHub release-notes category configuration
   filters.yml              # Shared dorny/paths-filter config (skips macOS jobs on docs-only PRs)
   dependabot.yml           # Weekly dependency updates for github-actions (Package.swift has no dependencies)
-  workflows/ci.yml         # CI: changes -> lint + test + codecov + .app bundle verification (macos-26)
+  workflows/ci.yml         # CI: changes -> lint + test + codecov + .app bundle verification (macos-26); repo-checks on every PR, docs-only included
   workflows/release.yml    # Release: changes -> read-only DMG build; v* tags publish GitHub Release + Homebrew tap, pushes to main refresh the "Latest (main)" pre-release
   workflows/codeql.yml     # CodeQL security analysis for Swift & GitHub Actions
   workflows/secret-scan.yml # Gitleaks secret scan & local machine path check on PRs and pushes to main
@@ -74,7 +75,7 @@ build.sh                   # Release .app packager (--install for /Applications,
 .codecov.yml               # Soft-gated Codecov coverage reporting config
 .agents/skills/verify-bartune/ # Verification skill (Codex and Claude Code): SKILL.md, scripts/bartune-verify + ax.swift, fixture.json, features/ map
 .claude/
-  settings.json            # Project Claude Code hooks (PostToolUse/Stop Swift lint)
+  settings.json            # Project Claude Code hooks (PostToolUse/Stop Swift lint; Stop also runs lint.sh --repo-only)
   hooks/swift-lint.sh      # Runs lint.sh --files on edited/changed Swift files for Claude Code hooks
   skills/verify-bartune    # Symlink to .agents/skills/verify-bartune, where Claude Code looks for project skills
 ```
@@ -174,7 +175,7 @@ swiftformat Sources Tests
 
 - **Placement:** a line belongs here only if an agent working in any area needs it without being told to look.
 - **Content:** state the current rule and why it holds. Incident stories belong in issues and commit messages.
-- **Upkeep:** a change that alters documented behaviour updates this file in the same commit, rewriting or removing stale text in place. Keep each fact in one place and point to it from anywhere else (`AGENTS.md` is symlinked to `CLAUDE.md`).
+- **Upkeep:** a change that alters documented behaviour updates this file in the same commit, rewriting or removing stale text in place. `scripts/check-claude-map.sh` fails on a file missing from the Project Structure map, not on a stale description. Keep each fact in one place and point to it from anywhere else (`AGENTS.md` is symlinked to `CLAUDE.md`).
 
 ## Cross-Cutting Rules
 
@@ -191,3 +192,11 @@ swiftformat Sources Tests
 - **Signing keeps permissions:** macOS ties Screen & System Audio Recording and Speech grants to the signing certificate (ad hoc: to the exact binary). `build.sh` re-signs with the certificate `/Applications/BarTune.app` already carries, else Developer ID, else Apple Development; CI DMGs (and the in-app updater's main-channel builds) are ad-hoc, so installing one over a locally signed app, or the reverse, asks for those permissions again.
 - **Locale-safe AppleScript parsing:** Playback position parsing must handle comma-decimal locales (`en_ID`, `de_DE`, `uk_UA`, etc.).
 - **Dependabot Auto-Merge:** `.github/workflows/dependabot-auto-merge.yml` enables GitHub auto-merge (`--rebase`) for patch and minor Dependabot PRs once required status checks pass.
+
+## Enforced Rules
+
+Each rule below fails a check instead of waiting for review. `bash scripts/lint.sh` runs them all. `--repo-only` runs in CI's `repo-checks` job (docs-only PRs too), in the pre-commit hook on the index, and in the Claude Code Stop hook. SwiftLint rules run in CI's `lint` job, the pre-commit hook and both Claude Code hooks. An exception goes on the offending line: `// swiftlint:disable:next <rule> — <reason>, expires YYYY-MM-DD, approved by @TrigrD3`.
+
+| Rule | Enforced by |
+|---|---|
+| Every file under `Sources/BarTune`, `scripts`, `.github/workflows` and `.github/scripts` has a Project Structure line, and the map names no missing Swift file | `scripts/check-claude-map.sh` (`lint.sh --repo-only`) |

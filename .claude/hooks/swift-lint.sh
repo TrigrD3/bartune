@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Claude Code hook, reading the hook's JSON on stdin. `edited` (PostToolUse) lints the Swift file
-# Claude just wrote; `changed` (Stop) lints every Swift file changed since HEAD. Exit 2 hands the
-# problems to Claude. Silent when the files pass or when this checkout cannot lint them as CI would.
+# Claude just wrote; `changed` (Stop) runs `lint.sh --repo-only` and lints every Swift file changed
+# since HEAD. Exit 2 hands the problems to Claude. Silent when the files pass or when this checkout
+# cannot lint them as CI would.
 set -euo pipefail
 
 INPUT="$(cat)"
@@ -34,6 +35,12 @@ esac
 [[ "$(repo_id "$DIR")" == "$PROJECT_ID" ]] || exit 0
 ROOT_DIR="$(git -C "$DIR" rev-parse --show-toplevel)"
 [[ -f "$ROOT_DIR/scripts/lint.sh" && -f "$ROOT_DIR/.swiftlint.yml" ]] || exit 0
+# The repository checks need only bash and git, so they run before the Swift tool checks below.
+if [[ -z "$FILE" ]] && ! OUTPUT="$(bash "$ROOT_DIR/scripts/lint.sh" --repo-only 2>&1)"; then
+    echo "Repository checks failed; fix them before finishing:" >&2
+    echo "$OUTPUT" >&2
+    exit 2
+fi
 # Missing tools or another SwiftLint version are for the developer to fix (lint.sh and the pre-commit
 # hook report them); blocking Claude on them would only loop.
 command -v swiftformat > /dev/null && command -v swiftlint > /dev/null || exit 0
