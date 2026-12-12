@@ -55,6 +55,11 @@ final class CoreMLAcousticModelArrayTests: XCTestCase {
         XCTAssertEqual(flattened(array), rowMajor)
     }
 
+    func testReadsPaddedFloat32StoredTokenMajor() throws {
+        let array = try output(.float32, strides: [24, 1, 6], storage: 24) { $0 }
+        XCTAssertEqual(flattened(array), rowMajor)
+    }
+
     func testReadsOnlyTheRequestedLeadingFrames() throws {
         let array = try output(.float32, strides: [18, 6, 1], storage: 18) { $0 }
         XCTAssertEqual(flattened(array, frameCount: 2), Array(rowMajor.prefix(2 * vocab)))
@@ -75,6 +80,11 @@ final class CoreMLAcousticModelArrayTests: XCTestCase {
         let array = try output(.float16, strides: [12, 1, 3], storage: 12) { Float16($0) }
         XCTAssertEqual(flattened(array), rowMajor)
     }
+
+    func testReadsPaddedFloat16StoredTokenMajor() throws {
+        let array = try output(.float16, strides: [24, 1, 6], storage: 24) { Float16($0) }
+        XCTAssertEqual(flattened(array), rowMajor)
+    }
     #endif
 
     private func input(count: Int, filledWith fill: Float) throws -> MLMultiArray {
@@ -91,26 +101,36 @@ final class CoreMLAcousticModelArrayTests: XCTestCase {
 
     func testWriteWindowZeroFillsWhatTheLastWindowLeft() throws {
         let array = try input(count: 5, filledWith: 7)
-        CoreMLAcousticModel.writeWindow([1, 2], into: array, sampleCount: 5)
+        CoreMLAcousticModel.writeWindow([1, 2], into: array)
         XCTAssertEqual(contents(of: array), [1, 2, 0, 0, 0])
+    }
+
+    /// Runs `writeWindow` on a `[1, 5]` input laid over `storage` slots (prefilled with 7) and returns all of them.
+    /// The test owns the storage, so reading it afterwards is safe even if Core ML moved the array elsewhere.
+    private func storage(afterWriting window: [Float], strides: [Int], storage count: Int) throws -> [Float] {
+        let buffer = UnsafeMutablePointer<Float>.allocate(capacity: count)
+        defer { buffer.deallocate() }
+        buffer.initialize(repeating: 7, count: count)
+        let array = try MLMultiArray(
+            dataPointer: buffer, shape: [1, 5], dataType: .float32,
+            strides: strides.map { NSNumber(value: $0) }, deallocator: nil
+        )
+        CoreMLAcousticModel.writeWindow(window, into: array)
+        return withExtendedLifetime(array) { Array(UnsafeBufferPointer(start: buffer, count: count)) }
     }
 
     func testWriteWindowTruncatesAWindowLongerThanTheInput() throws {
         // Two guard slots after the input's 5 samples catch a write past its end.
-        let buffer = UnsafeMutablePointer<Float>.allocate(capacity: 7)
-        buffer.initialize(repeating: 7, count: 7)
-        let array = try MLMultiArray(
-            dataPointer: buffer, shape: [1, 5], dataType: .float32, strides: [5, 1], deallocator: { $0.deallocate() }
-        )
-        CoreMLAcousticModel.writeWindow([1, 2, 3, 4, 5, 6, 7], into: array, sampleCount: 5)
-        withExtendedLifetime(array) {
-            XCTAssertEqual(Array(UnsafeBufferPointer(start: buffer, count: 7)), [1, 2, 3, 4, 5, 7, 7])
-        }
+        XCTAssertEqual(try storage(afterWriting: [1, 2, 3, 4, 5, 6, 7], strides: [5, 1], storage: 7), [1, 2, 3, 4, 5, 7, 7])
+    }
+
+    func testWriteWindowFollowsTheInputsStrides() throws {
+        XCTAssertEqual(try storage(afterWriting: [1, 2], strides: [10, 2], storage: 10), [1, 7, 2, 7, 0, 7, 0, 7, 0, 7])
     }
 
     func testWriteWindowZeroFillsAnEmptyWindow() throws {
         let array = try input(count: 5, filledWith: 7)
-        CoreMLAcousticModel.writeWindow([], into: array, sampleCount: 5)
+        CoreMLAcousticModel.writeWindow([], into: array)
         XCTAssertEqual(contents(of: array), [0, 0, 0, 0, 0])
     }
 }

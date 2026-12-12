@@ -2563,7 +2563,7 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         try Task.checkCancellation()
         lock.lock()
         defer { lock.unlock() }
-        Self.writeWindow(window, into: inputArray, sampleCount: windowSampleCount)
+        Self.writeWindow(window, into: inputArray)
         guard let output = try model.prediction(from: inputProvider).featureValue(for: "logprobs")?.multiArrayValue,
               output.shape.count == 3,
               output.shape[1].intValue >= frameCount,
@@ -2578,19 +2578,14 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         return values
     }
 
-    /// Copies `window` into the model's `[1, sampleCount]` input and zero-fills the rest.
-    static func writeWindow(_ window: [Float], into input: MLMultiArray, sampleCount: Int) {
-        let destination = input.dataPointer.bindMemory(to: Float.self, capacity: sampleCount)
-        let copyCount = min(window.count, sampleCount)
-        if copyCount > 0 {
-            window.withUnsafeBufferPointer { source in
-                if let base = source.baseAddress {
-                    destination.update(from: base, count: copyCount)
-                }
+    /// Copies `window` into the model's `[1, samples]` input and zero-fills the rest.
+    static func writeWindow(_ window: [Float], into input: MLMultiArray) {
+        let sampleCount = input.shape[1].intValue
+        // Use the accessor's strides: Core ML may switch the array to a new backing buffer with different strides.
+        input.withUnsafeMutableBufferPointer(ofType: Float.self) { buffer, strides in
+            for index in 0..<sampleCount {
+                buffer[index * strides[1]] = index < window.count ? window[index] : 0
             }
-        }
-        if copyCount < sampleCount {
-            destination.advanced(by: copyCount).initialize(repeating: 0, count: sampleCount - copyCount)
         }
     }
 
@@ -2599,52 +2594,58 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         // Rows can be padded, so elements are read through the strides, not the flat subscript.
         let frameStride = output.strides[1].intValue, vocabStride = output.strides[2].intValue
         var values = [Float](repeating: 0, count: frameCount * vocabSize)
+        // Raw bytes, not withUnsafeBufferPointer(ofType:): Float16's MLShapedArrayScalar conformance needs macOS 15.
         func copy<Scalar>(_: Scalar.Type, _ convert: (Scalar) -> Float) {
-            let base = output.dataPointer.bindMemory(to: Scalar.self, capacity: frameCount * frameStride)
-            for frame in 0..<frameCount {
-                for token in 0..<vocabSize {
-                    values[frame * vocabSize + token] = convert(base[frame * frameStride + token * vocabStride])
+            output.withUnsafeBytes { raw in
+                let base = raw.assumingMemoryBound(to: Scalar.self)
+                for frame in 0..<frameCount {
+                    for token in 0..<vocabSize {
+                        values[frame * vocabSize + token] = convert(base[frame * frameStride + token * vocabStride])
+                    }
                 }
             }
         }
         switch output.dataType {
-        case .float32:
-            let base = output.dataPointer.bindMemory(to: Float.self, capacity: frameCount * frameStride)
-            if vocabStride == 1, frameStride == vocabSize {
-                values.withUnsafeMutableBufferPointer { dst in
-                    dst.baseAddress?.update(from: base, count: frameCount * vocabSize)
-                }
-            } else if vocabStride == 1 {
+        case .float32 where vocabStride == 1:
+            output.withUnsafeBufferPointer(ofType: Float.self) { source in
+                guard let base = source.baseAddress else { return }
                 values.withUnsafeMutableBufferPointer { dst in
                     guard let dstBase = dst.baseAddress else { return }
-                    for frame in 0..<frameCount {
-                        dstBase.advanced(by: frame * vocabSize).update(from: base.advanced(by: frame * frameStride), count: vocabSize)
+                    if frameStride == vocabSize {
+                        dstBase.update(from: base, count: frameCount * vocabSize)
+                    } else {
+                        for frame in 0..<frameCount {
+                            dstBase.advanced(by: frame * vocabSize).update(from: base.advanced(by: frame * frameStride), count: vocabSize)
+                        }
                     }
                 }
-            } else {
-                copy(Float.self) { $0 }
             }
+        case .float32:
+            copy(Float.self) { $0 }
         #if arch(arm64)
         // Float16 is unavailable on Intel macOS; x86_64 builds take the default path.
         case .float16:
             var converted = false
             if vocabStride == 1, frameStride >= vocabSize {
-                let srcPtr = output.dataPointer
-                let err = values.withUnsafeMutableBufferPointer { dst -> vImage_Error in
-                    guard let dstBase = dst.baseAddress else { return kvImageNullPointerArgument }
-                    var srcBuffer = vImage_Buffer(
-                        data: srcPtr,
-                        height: vImagePixelCount(frameCount),
-                        width: vImagePixelCount(vocabSize),
-                        rowBytes: frameStride * MemoryLayout<Float16>.stride
-                    )
-                    var dstBuffer = vImage_Buffer(
-                        data: UnsafeMutableRawPointer(dstBase),
-                        height: vImagePixelCount(frameCount),
-                        width: vImagePixelCount(vocabSize),
-                        rowBytes: vocabSize * MemoryLayout<Float>.stride
-                    )
-                    return vImageConvert_Planar16FtoPlanarF(&srcBuffer, &dstBuffer, 0)
+                let err = output.withUnsafeBytes { source -> vImage_Error in
+                    guard let srcBase = source.baseAddress else { return kvImageNullPointerArgument }
+                    return values.withUnsafeMutableBufferPointer { dst -> vImage_Error in
+                        guard let dstBase = dst.baseAddress else { return kvImageNullPointerArgument }
+                        // vImage only reads the source; its buffer type takes a mutable pointer.
+                        var srcBuffer = vImage_Buffer(
+                            data: UnsafeMutableRawPointer(mutating: srcBase),
+                            height: vImagePixelCount(frameCount),
+                            width: vImagePixelCount(vocabSize),
+                            rowBytes: frameStride * MemoryLayout<Float16>.stride
+                        )
+                        var dstBuffer = vImage_Buffer(
+                            data: UnsafeMutableRawPointer(dstBase),
+                            height: vImagePixelCount(frameCount),
+                            width: vImagePixelCount(vocabSize),
+                            rowBytes: vocabSize * MemoryLayout<Float>.stride
+                        )
+                        return vImageConvert_Planar16FtoPlanarF(&srcBuffer, &dstBuffer, 0)
+                    }
                 }
                 converted = (err == kvImageNoError)
             }
