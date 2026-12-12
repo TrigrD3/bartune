@@ -4,6 +4,7 @@
 # (staged, unstaged or untracked), with the same SwiftFormat and SwiftLint config.
 # --repo-only runs the repository checks (CLAUDE.md map, minimum macOS), which need only bash and git;
 # --staged checks what the next commit holds instead of the working tree.
+# With no flags, also checks Swift compiler SendableClosureCaptures errors.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -74,5 +75,7 @@ if [[ "$MODE" == "--lint-only" || "$MODE" == "all" ]]; then
 fi
 
 if [[ "$MODE" == "all" ]]; then
+    echo "==> Checking Swift compiler SendableClosureCaptures..."
+    swift build --build-tests -Xswiftc -Werror -Xswiftc SendableClosureCaptures
     run_repo_checks
 fi

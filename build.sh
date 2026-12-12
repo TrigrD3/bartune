@@ -53,9 +53,9 @@ fi
 
 echo "==> Building $APP_NAME $VERSION ($GIT_COMMIT, build $BUILD_NUMBER)..."
 cd "$SCRIPT_DIR"
-swift build -c "$BUILD_CONFIGURATION"
+swift build -c "$BUILD_CONFIGURATION" -Xswiftc -Werror -Xswiftc SendableClosureCaptures
 
-BIN_PATH="$(swift build -c "$BUILD_CONFIGURATION" --show-bin-path)/$APP_NAME"
+BIN_PATH="$(swift build -c "$BUILD_CONFIGURATION" -Xswiftc -Werror -Xswiftc SendableClosureCaptures --show-bin-path)/$APP_NAME"
 
 echo "==> Packaging $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"

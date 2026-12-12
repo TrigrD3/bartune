@@ -1,4 +1,5 @@
 @testable import BarTune
+import os
 import XCTest
 
 final class AudioSyncParallelAndBackingTests: XCTestCase {
@@ -434,10 +435,14 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let captureStarted = expectation(description: "capture started")
         capture.onStart = { captureStarted.fulfill() }
         let chunkStarted = expectation(description: "first isolated chunk started")
-        var didFulfillChunk = false
+        let didFulfillChunk = OSAllocatedUnfairLock(initialState: false)
         let transcriber = BlockingTranscriber {
-            if !didFulfillChunk {
-                didFulfillChunk = true
+            let shouldFulfill = didFulfillChunk.withLock { fulfilled -> Bool in
+                guard !fulfilled else { return false }
+                fulfilled = true
+                return true
+            }
+            if shouldFulfill {
                 chunkStarted.fulfill()
             }
         }
@@ -872,8 +877,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let captureStarted = expectation(description: "capture started")
         capture.onStart = { captureStarted.fulfill() }
 
-        let launchCounter = NSLock()
-        var launchCount = 0
+        let launchCount = OSAllocatedUnfairLock(initialState: 0)
 
         let deps = AudioSyncManager.Dependencies(
             capture: capture,
@@ -883,16 +887,16 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             chunkDurationSeconds: 6.0,
             usesProcessTap: false,
             launchLyricsAligner: { _, _ in
-                let idx = launchCounter.withLock {
-                    launchCount += 1
-                    return launchCount
+                let idx = launchCount.withLock { count -> Int in
+                    count += 1
+                    return count
                 }
                 return FallbackAwareTranscriber(isFallback: idx > 1, fallbackStart: fallbackLineOneStart)
             },
             activeAlignmentModel: {
                 guard switchesModelAfterLaunch else { return nil }
                 // The preferred model changes once the session's aligner has launched.
-                let launched = launchCounter.withLock { launchCount } > 0
+                let launched = launchCount.withLock { $0 > 0 }
                 return launched ? AlignerModelVariant.gpu.rawValue : AlignerModelVariant.neuralEngine.rawValue
             },
             isVocalSeparatorInstalled: { true },
@@ -935,7 +939,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         XCTAssertEqual(
-            launchCounter.withLock { launchCount },
+            launchCount.withLock { $0 },
             switchesModelAfterLaunch ? 1 : 2,
             "Expected primary aligner plus one raw-mix fallback pass unless the model changed"
         )
@@ -994,8 +998,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let captureStarted = expectation(description: "capture started")
         capture.onStart = { captureStarted.fulfill() }
 
-        let launchCounter = NSLock()
-        var launchCount = 0
+        let launchCount = OSAllocatedUnfairLock(initialState: 0)
 
         let deps = AudioSyncManager.Dependencies(
             capture: capture,
@@ -1005,7 +1008,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             chunkDurationSeconds: 6.0,
             usesProcessTap: false,
             launchLyricsAligner: { _, _ in
-                launchCounter.withLock { launchCount += 1 }
+                launchCount.withLock { $0 += 1 }
                 return MissingLineTranscriber()
             },
             isVocalSeparatorInstalled: { false }
@@ -1026,7 +1029,7 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             if state.rawLyricLines.count == 3, !state.rawLyricLines[2].words.isEmpty { break }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        XCTAssertEqual(launchCounter.withLock { launchCount }, 1, "Raw-mix fallback must not run when vocal isolation is off")
+        XCTAssertEqual(launchCount.withLock { $0 }, 1, "Raw-mix fallback must not run when vocal isolation is off")
         manager.stop()
     }
 }

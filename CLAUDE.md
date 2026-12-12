@@ -46,7 +46,7 @@ Tests/BarTuneTests/        # XCTest unit tests (LRCParserTests, BrowserMediaPars
 Casks/
   bartune.rb               # Homebrew Cask template synced to TrigrD3/homebrew-tap on v* tags
 scripts/
-  lint.sh                  # Runs SwiftFormat (--lint) and SwiftLint (strict via .swiftlint.yml); --files lints only given or changed Swift files; --repo-only runs the repository checks (see Enforced Rules)
+  lint.sh                  # Runs SwiftFormat (--lint), SwiftLint (strict via .swiftlint.yml), SendableClosureCaptures check, and repo checks; --files lints only given or changed Swift files; --repo-only runs the repository checks (see Enforced Rules)
   check-claude-map.sh      # Fails when a file under Sources/BarTune, scripts or .github/{workflows,scripts} has no line in this map, or the map names a missing Swift file
   check-min-macos.sh       # Fails when a doc states a macOS version below Package.swift's minimum, or build.sh's LSMinimumSystemVersion differs from it
   convert-lyrics-aligner.py # Builds LyricsAligner.mlpackage (MMS forced-aligner → Core ML, 8-bit), the older Lyrics Alignment model
@@ -204,3 +204,4 @@ Each rule below fails a check instead of waiting for review. `bash scripts/lint.
 | Every file under `Sources/BarTune`, `scripts`, `.github/workflows` and `.github/scripts` has a Project Structure line, and the map names no missing Swift file | `scripts/check-claude-map.sh` (`lint.sh --repo-only`) |
 | No doc states a macOS version below `Package.swift`'s minimum, and `build.sh`'s `LSMinimumSystemVersion` equals it | `scripts/check-min-macos.sh` (`lint.sh --repo-only`) |
 | Requests set the User-Agent only with `URLRequest.setBarTuneUserAgent(version:)` (`HTTPUserAgent.swift`) | SwiftLint `user_agent_owner` |
+| No `SendableClosureCaptures` warnings in `Sources/` or `Tests/` | `-Xswiftc -Werror -Xswiftc SendableClosureCaptures` (`lint.sh`, `build.sh`, CI `test` job) |

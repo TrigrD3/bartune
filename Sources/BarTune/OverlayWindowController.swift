@@ -195,10 +195,10 @@ final class OverlayWindowController {
             \.currentSystemPresentationOptions,
             options: [.new]
         ) { [weak self] _, _ in
+            guard let controller = self else { return }
             Self.runOnMainActor {
-                guard let self else { return }
-                self.recomputeHiddenByFullscreen()
-                self.refreshVisibility()
+                controller.recomputeHiddenByFullscreen()
+                controller.refreshVisibility()
             }
         }
     }
@@ -454,14 +454,14 @@ final class OverlayWindowController {
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            guard let controller = self else { return }
             Self.runOnMainActor {
-                guard let self else { return }
-                self.repositionPanelIfNeeded()
-                if self.isMenuLikelyOpen {
-                    self.setMenuLikelyOpen(false)
-                    self.evaluateMouseLocation()
+                controller.repositionPanelIfNeeded()
+                if controller.isMenuLikelyOpen {
+                    controller.setMenuLikelyOpen(false)
+                    controller.evaluateMouseLocation()
                 } else {
-                    self.refreshVisibility()
+                    controller.refreshVisibility()
                 }
             }
         }
