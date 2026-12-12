@@ -1,5 +1,9 @@
 # SwiftLint configuration for BarTune (adapted from pasrom/meeting-transcriber)
 
+# SwiftLint refuses to run at any other version, so local runs, hooks and CI report the same
+# violations. Bump it together with SWIFTLINT_VERSION and SWIFTLINT_SHA256 in .github/workflows/ci.yml.
+swiftlint_version: 0.65.1
+
 included:
   - Sources
   - Tests

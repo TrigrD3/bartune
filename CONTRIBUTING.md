@@ -10,6 +10,7 @@ Thank you for contributing to **BarTune**!
   ```bash
   brew install swiftlint swiftformat
   ```
+  SwiftLint must be the version `swiftlint_version` in `.swiftlint.yml` pins, the one CI runs; any other version stops with `Currently running SwiftLint … but configuration specified version …`. If Homebrew has moved past it, use `portable_swiftlint.zip` from that [SwiftLint release](https://github.com/realm/SwiftLint/releases).
 
 ## Setup
 
