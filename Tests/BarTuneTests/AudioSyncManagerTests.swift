@@ -3568,6 +3568,80 @@ final class AudioSyncManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testLockedNeighborsRejectionOfPreservedLineAppliesAndPersistsTheCorrectedResult() async {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        state.playbackAnchorPosition = 10.0
+        state.playbackAnchorInstant = PlaybackClock.now()
+        state.isPlaying = true
+
+        let track = TrackInfo(id: "spotify:track:stale-preserved-line", title: "StalePreserved", artist: "Artist", album: "", duration: 60, artworkURL: nil)
+        // The resumed cache shows line 2 3.28 s late while lines 0, 1, 3, 4 are locked at +0.28 s.
+        let rawLines = (0..<5).map { LyricLine(id: $0, timestamp: Double($0 * 4 + 10), text: "Line \($0) words") }
+        let cachedLines = rawLines.map { line in
+            let offset = line.id == 2 ? 3.28 : 0.28
+            return LyricLine(
+                id: line.id,
+                timestamp: line.timestamp + offset,
+                duration: 1.0,
+                text: line.text,
+                words: [WordTimestamp(timestamp: line.timestamp + offset, duration: 0.5, text: "Line")]
+            )
+        }
+        state.setTrack(track, lyrics: rawLines)
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        cache.save(
+            AudioSyncedLyricsRecord(
+                trackId: track.id,
+                engine: .lyricsAlignment,
+                syncedAt: Date(),
+                medianOffset: 0.28,
+                alignedLineCount: 5,
+                alignedLineIDs: Array(0..<5),
+                sourceLineCount: 5,
+                lines: cachedLines,
+                heardWords: [],
+                lockedLineIDs: [0, 1, 3, 4]
+            )
+        )
+
+        let fakeCapture = FakeAudioCapture()
+        let deps = makeDependencies(
+            capture: fakeCapture,
+            runChunk: { _ in
+                [RecognizedAudioWord(text: "hum", startTime: 45.0, duration: 0.3, confidence: 0.9, sourceLineId: nil)]
+            },
+            chunkDurationSeconds: 1.0
+        )
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        manager.handleTrackLoaded(track: track, rawLines: rawLines)
+        defer { manager.stop() }
+        let started = await waitUntil { manager.isLiveSyncActive && fakeCapture.startCount > 0 }
+        XCTAssertTrue(started)
+
+        // A tick that matches no line lets the locked neighbors reject the stale line 2; the
+        // corrected result must apply and persist instead of staying held by the cached count of 5.
+        fakeCapture.emit(samples: [Float](repeating: 0.2, count: 100), sampleRate: 100)
+        let updated = await waitUntil {
+            guard let record = cache.load(trackId: track.id) else { return false }
+            return record.alignedLineCount == 4 && !(record.alignedLineIDs ?? []).contains(2)
+        }
+        XCTAssertTrue(updated)
+        let saved = cache.load(trackId: track.id)
+        XCTAssertEqual(saved?.lines.first { $0.id == 2 }?.words.isEmpty, true)
+        // The rejection must leave the internal aligned count at 4, not the cached 5, or a later
+        // tick would compare against the stale count again.
+        XCTAssertEqual(
+            state.audioSyncStatus,
+            .syncing(engine: .lyricsAlignment, alignedLines: 4, totalLines: 5, resumesSavedSync: true)
+        )
+        // The corrected lines must reach the displayed lyrics: line 2 drops its stale placement.
+        let displayedLine2 = state.rawLyricLines.first { $0.id == 2 }
+        XCTAssertLessThan(displayedLine2?.timestamp ?? 0, 21.0)
+        XCTAssertTrue(displayedLine2?.words.isEmpty ?? false)
+    }
+
+    @MainActor
     func testStopCancelsPendingThrottledVocalEnvelopeNotificationAndSubFrameDeliverySkipsNotify() async throws {
         let clock = ControlledNotifyClock()
         let state = LyricsState(userDefaults: defaults)

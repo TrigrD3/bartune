@@ -2930,7 +2930,7 @@ final class AudioSyncManager {
         )
     }
 
-    /// How far an earlier unlocked line may sit from its locked neighbors' offset to outlast a rejected re-attempt.
+    /// How far an earlier unlocked line may sit from its locked neighbors' offset to outlast a rejected re-attempt or a preserved placement.
     nonisolated static let maxKeptOffsetDeviation = 0.5
 
     nonisolated static func keepingLockedAndAccepted(
@@ -2958,13 +2958,17 @@ final class AudioSyncManager {
             }
         }
         let baseIndexByID = Dictionary(baseLines.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-        // A rejected re-attempt is often just a weaker pass, so locks around the line decide whether the earlier timing stands.
-        func lockedNeighborsAgree(with kept: LyricLine) -> Bool {
-            guard let index = baseIndexByID[kept.id],
-                  let local = LyricsForcedAligner.coherentNeighborOffset(
-                      around: index, in: baseLines.indices, using: lockedOffsets, deviation: maxKeptOffsetDeviation * 2
-                  )
-            else { return false }
+        // A rejected re-attempt is often just a weaker pass, so only a vouch from the locks around the
+        // line keeps its earlier timing. A preserved line (issue #176: accepted before its words
+        // dropped) is challenged only by a measured disagreement: without a coherent local offset
+        // there is nothing to contradict the placement, so it stands.
+        func lockedNeighborsAgree(with kept: LyricLine, reattempted: Bool) -> Bool {
+            // A line missing from the base lyrics and an incoherent neighbourhood both leave the
+            // locks nothing to contradict the placement with, so only a re-attempt must earn it back.
+            guard let index = baseIndexByID[kept.id] else { return !reattempted }
+            guard let local = LyricsForcedAligner.coherentNeighborOffset(
+                around: index, in: baseLines.indices, using: lockedOffsets, deviation: maxKeptOffsetDeviation * 2
+            ) else { return !reattempted }
             return abs(kept.timestamp - baseLines[index].timestamp - local) <= maxKeptOffsetDeviation
         }
 
@@ -2981,7 +2985,10 @@ final class AudioSyncManager {
                 lines.append(line)
                 matched.insert(line.id)
                 freshUnlockedIndices.append(idx)
-            } else if let kept = preserved[line.id], !replacingAttempts.contains(line.id) || lockedNeighborsAgree(with: kept) {
+            } else if let kept = preserved[line.id],
+                      replacingAttempts.contains(line.id) || lockedOffsets.count >= LyricsAudioAligner.minLockedLinesForTrackOffset
+                      ? lockedNeighborsAgree(with: kept, reattempted: replacingAttempts.contains(line.id))
+                      : true {
                 lines.append(kept)
                 matched.insert(line.id)
                 restoredUnlockedIndices.append(idx)
@@ -3769,12 +3776,17 @@ final class AudioSyncManager {
         let droppedPreviouslyAccepted = acceptedSessionLines.keys.contains {
             newAttempts.contains($0) && !matchedIDs.contains($0)
         }
+        // A preserved line dropped without a re-attempt (locked neighbors rejected its stale placement,
+        // issue #176) is progress too, so the corrected result must reach acceptedSessionLines and the record.
+        let droppedPreservedLines = acceptedSessionLines.keys.contains {
+            !newAttempts.contains($0) && !matchedIDs.contains($0)
+        }
         let droppedPriorWords = priorHeardWords.contains { word in
             word.sourceLineId.map { newAttempts.contains($0) && !matchedIDs.contains($0) } ?? false
         }
         let newLockDisplacedCache = lockedNewLine
             && (result.matchedLineCount + displacedAcceptedCount >= cachedAlignedLineCount)
-        let shouldApplyLines = droppedPreviouslyAccepted
+        let shouldApplyLines = droppedPreviouslyAccepted || droppedPreservedLines
             || (result.matchedLineCount > 0 && (newLockDisplacedCache || result.matchedLineCount >= cachedAlignedLineCount))
         let shouldPersist = shouldApplyLines
             || droppedPriorWords
@@ -3800,7 +3812,7 @@ final class AudioSyncManager {
                 precomputedTokens: input.precomputedChromaTokens.isEmpty ? nil : input.precomputedChromaTokens
             )
             newTemplates = templates
-            let forceUpdateCount = shouldApplyLines && (newLockDisplacedCache || droppedPreviouslyAccepted)
+            let forceUpdateCount = shouldApplyLines && (newLockDisplacedCache || droppedPreviouslyAccepted || droppedPreservedLines)
             newCachedCount = forceUpdateCount
                 ? result.matchedLineCount
                 : max(cachedAlignedLineCount, result.matchedLineCount)
