@@ -276,7 +276,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testStartDeliversBatched16kHzAudioAndStopDestroysAllResources() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let backend = MockProcessTapBackend(
             processes: [AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")],
             runningBundles: ["com.spotify.client"],
@@ -327,7 +326,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testStartThrowsUnresolvedPlayerWhenNoTargetAppIsRunning() async {
-        guard #available(macOS 14.2, *) else { return }
         let backend = MockProcessTapBackend(processes: [], runningBundles: [])
         let capture = ProcessTapAudioCapture(backend: backend, rebuildDebounceSeconds: 0, excludedPID: 99999)
 
@@ -343,8 +341,26 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
     }
 
     @MainActor
+    func testStartThrowsUnresolvedPlayerWhenTargetSetIsEmpty() async {
+        let backend = MockProcessTapBackend(
+            processes: [AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")],
+            runningBundles: ["com.spotify.client"]
+        )
+        let capture = ProcessTapAudioCapture(backend: backend, rebuildDebounceSeconds: 0, excludedPID: 99999)
+
+        do {
+            try await capture.start(targetBundleIds: [])
+            XCTFail("Expected unresolvedPlayer error")
+        } catch let error as SystemAudioCaptureError {
+            XCTAssertEqual(error, .unresolvedPlayer)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertEqual(backend.snapshot.createdTapProcessIDs.count, 0)
+    }
+
+    @MainActor
     func testStartArmsListenerWhenRunningAppSpawnsAudioProcessLater() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let backend = MockProcessTapBackend(
             processes: [],
             runningBundles: ["com.google.chrome"]
@@ -390,7 +406,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testDefaultOutputAndFormatChangesRebuildPipelineCleanly() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let backend = MockProcessTapBackend(
             processes: [AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")],
             runningBundles: ["com.spotify.client"]
@@ -431,7 +446,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testRetiredTapFormatCallbackDoesNotRebuildReplacementPipeline() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let backend = MockProcessTapBackend(
             processes: [AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")],
             runningBundles: ["com.spotify.client"]
@@ -456,7 +470,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testFailedProcessSnapshotRetriesWithoutDestroyingWorkingTap() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let process = AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")
         let helper = AudioProcessSnapshot(objectID: 43, pid: 1001, bundleIdentifier: "com.spotify.client.helper")
         let backend = MockProcessTapBackend(processes: [process], runningBundles: ["com.spotify.client"])
@@ -482,7 +495,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testRouteRebuildRetriesFailedSnapshotBeforeReplacingTap() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let process = AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")
         let backend = MockProcessTapBackend(processes: [process], runningBundles: ["com.spotify.client"])
         let capture = ProcessTapAudioCapture(backend: backend, rebuildDebounceSeconds: 0, excludedPID: 99999)
@@ -511,7 +523,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testErrorPathsCleanUpPartiallyCreatedResources() async {
-        guard #available(macOS 14.2, *) else { return }
         let backend = MockProcessTapBackend(
             processes: [AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")],
             runningBundles: ["com.spotify.client"]
@@ -536,7 +547,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testStartSubscribesBeforeTakingProcessSnapshot() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let backend = MockProcessTapBackend(processes: [], runningBundles: ["com.google.chrome"])
         backend.configure {
             $0.processesAppearingDuringSubscription = [
@@ -551,7 +561,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testStartUsesFormatObservedAfterRegisteringListener() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let backend = MockProcessTapBackend(
             processes: [AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")],
             runningBundles: ["com.spotify.client"]
@@ -566,7 +575,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testDeferredStartFailsWhenProcessListenerCannotBeRegistered() async {
-        guard #available(macOS 14.2, *) else { return }
         let backend = MockProcessTapBackend(processes: [], runningBundles: ["com.google.chrome"])
         backend.configure { $0.rejectProcessListListener = true }
         let capture = ProcessTapAudioCapture(backend: backend, excludedPID: 99999)
@@ -581,7 +589,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testIOProcUsesSeparateQueueAndKeepsItsSessionHandler() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let process = AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")
         let backend = MockProcessTapBackend(processes: [process], runningBundles: ["com.spotify.client"])
         let capture = ProcessTapAudioCapture(backend: backend, excludedPID: 99999)
@@ -598,7 +605,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testCaptureCanDeinitializeDuringAControlQueueEvent() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let process = AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")
         let backend = MockProcessTapBackend(processes: [process], runningBundles: ["com.spotify.client"])
         let owner = LockedBox<ProcessTapAudioCapture?>(
@@ -621,7 +627,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testReleasingCaptureDoesNotWaitForHALTeardown() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let process = AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")
         let backend = MockProcessTapBackend(processes: [process], runningBundles: ["com.spotify.client"])
         var capture: ProcessTapAudioCapture? = ProcessTapAudioCapture(backend: backend, excludedPID: 99999)
@@ -643,7 +648,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testDeferredAndRouteRebuildFailuresReportErrorAndCleanUp() async throws {
-        guard #available(macOS 14.2, *) else { return }
         let process = AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")
         for deferred in [true, false] {
             let backend = MockProcessTapBackend(
@@ -677,12 +681,9 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
     // MARK: - AudioSyncManager silence watchdog & permission recovery
 
     @MainActor
-    func testLiveDependenciesUseProcessTapOnMacOS14_2Plus() {
-        guard #available(macOS 14.2, *) else { return }
+    func testLiveDependenciesUseProcessTap() {
         let live = AudioSyncManager.Dependencies.live()
-        XCTAssertTrue(live.usesProcessTap)
         XCTAssertTrue(live.capture is ProcessTapAudioCapture)
-        XCTAssertTrue(live.hasScreenCaptureAccess())
     }
 
     @MainActor
@@ -699,10 +700,7 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
         let deps = AudioSyncManager.Dependencies(
             capture: mockCapture,
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: { XCTFail("Should not request Screen Recording on Process Tap") },
             chunkDurationSeconds: 12.0,
-            usesProcessTap: true,
             sustainedSilenceThreshold: 0.4,
             launchLyricsAligner: { _, _ in stubEngine }
         )
@@ -770,10 +768,7 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
         let deps = AudioSyncManager.Dependencies(
             capture: mockCapture,
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 12.0,
-            usesProcessTap: true,
             sustainedSilenceThreshold: 0.2,
             launchLyricsAligner: { _, _ in stubEngine }
         )
@@ -842,10 +837,7 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
                 cache: AudioSyncedLyricsCache(directory: tempDir),
                 dependencies: AudioSyncManager.Dependencies(
                     capture: capture,
-                    hasScreenCaptureAccess: { true },
-                    requestScreenCaptureAccess: {},
                     chunkDurationSeconds: 12,
-                    usesProcessTap: true,
                     launchLyricsAligner: { _, _ in StubChunkTranscriber() }
                 )
             )
@@ -870,8 +862,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
     @MainActor
     func testRouteAndFormatListenerFailuresCleanUpResources() async {
-        guard #available(macOS 14.2, *) else { return }
-
         let routeBackend = MockProcessTapBackend(
             processes: [AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")],
             runningBundles: ["com.spotify.client"]
@@ -924,10 +914,7 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         let engine = CountingChunkTranscriber(onTranscribe: { transcribed.fulfill() })
         let deps = AudioSyncManager.Dependencies(
             capture: capture,
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 12,
-            usesProcessTap: true,
             launchLyricsAligner: { _, _ in engine }
         )
         let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
@@ -1016,8 +1003,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
         func permission() -> PermissionAuthorizationState {
             AudioCapturePermissionInfo.resolve(
-                usesProcessTap: true,
-                screenCaptureGranted: false,
                 processTapPermission: state.systemAudioCapturePermission,
                 audioSyncStatus: state.audioSyncStatus
             ).state
@@ -1151,10 +1136,7 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
         let deps = AudioSyncManager.Dependencies(
             capture: mockCapture,
-            hasScreenCaptureAccess: { true },
-            requestScreenCaptureAccess: {},
             chunkDurationSeconds: 0.4,
-            usesProcessTap: true,
             sustainedSilenceThreshold: 0.05,
             launchLyricsAligner: { _, _ in stubEngine },
             noAudioWatchdogSleep: { try await Task.sleep(for: $0) }
@@ -1229,10 +1211,7 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
             cache: AudioSyncedLyricsCache(directory: tempDir),
             dependencies: AudioSyncManager.Dependencies(
                 capture: capture,
-                hasScreenCaptureAccess: { true },
-                requestScreenCaptureAccess: {},
                 chunkDurationSeconds: 12,
-                usesProcessTap: true,
                 launchLyricsAligner: { _, _ in StubChunkTranscriber() },
                 noAudioWatchdogSleep: sleep
             ),
@@ -1283,7 +1262,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
     }
 
     func testRetiredBufferProcessorDropsSubsequentAudioAndResamplerHandlesMissingChannel() throws {
-        guard #available(macOS 14.2, *) else { return }
         let asbd = makeFloat32ASBD(sampleRate: 48000, channels: 2, interleaved: false)
         let resampler = try XCTUnwrap(StereoAudioResampler(asbd: asbd, targetSampleRate: 16000))
 

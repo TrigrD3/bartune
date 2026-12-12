@@ -24,7 +24,7 @@ Preconditions:
 - **Real player.** Run `$V cleanup`, then `$V launch --live`. macOS asks the owner to allow `BarTune` to control each running player. With music playing, `$V menu` shows `<artist> — <title>` of their track and the overlay shows its lyrics (`$V shot live-overlay`).
 - **Transport.** Run `$V click "Pause"`; the player pauses and `$V menu` shows `Play`. Run `$V click "Play"` to resume.
 - **Translation.** In a fixture or live run, open Settings → `Lyrics`, press `Translate Lyrics` and pick a `Target Language`. A second line appears under the lyric (`$V shot overlay-translated`). Google Translate receives the lyric text unless Apple's on-device pair for that language is downloaded.
-- **Audio sync.** Unreachable in a fixture run: it needs Screen & System Audio Recording access for `com.arya.BarTune.dev`, an alignment model downloaded into the run's home folder, and real audio. Report it as unverified with those reasons, or verify with `swift test` and `AlignmentEvalTests` (see `CLAUDE.md`).
+- **Audio sync.** Unreachable in a fixture run: it needs System Audio Recording access for `com.arya.BarTune.dev`, an alignment model downloaded into the run's home folder, and real audio. Report it as unverified with those reasons, or verify with `swift test` and `AlignmentEvalTests` (see `CLAUDE.md`).
 
 ## Gotchas
 
