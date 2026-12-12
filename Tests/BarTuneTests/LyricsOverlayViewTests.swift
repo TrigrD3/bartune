@@ -525,6 +525,7 @@ final class LyricsOverlayViewTests: XCTestCase {
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
         view.displayMaxFPSOverride = 60
+        view.reduceMotionProvider = { false }
 
         func makeProps(isPlaying: Bool) -> KaraokeSweepView {
             KaraokeSweepView(
@@ -756,6 +757,7 @@ final class LyricsOverlayViewTests: XCTestCase {
         )
         let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
         view.displayMaxFPSOverride = 60
+        view.reduceMotionProvider = { false }
         state.updatePlayback(isPlaying: true, position: 10.0)
         view.apply(KaraokeSweepView(
             text: line.text,
@@ -879,6 +881,7 @@ final class LyricsOverlayViewTests: XCTestCase {
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
         view.displayMaxFPSOverride = 60
+        view.reduceMotionProvider = { false }
 
         func makeProps(text: String, activeLine: LyricLine?) -> KaraokeSweepView {
             KaraokeSweepView(

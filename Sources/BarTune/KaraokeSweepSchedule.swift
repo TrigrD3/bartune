@@ -52,6 +52,7 @@ struct KaraokeSweepSchedule: Equatable {
         let lowCPUMode: Bool
         let sweepFrameRate: SweepFrameRate
         let displayMaxFPS: Int
+        let reduceMotion: Bool
     }
 
     /// Base sampling interval in seconds; refined recursively when Hermite chord error exceeds `maxChordError`.

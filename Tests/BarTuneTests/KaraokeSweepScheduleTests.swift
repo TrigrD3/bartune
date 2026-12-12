@@ -355,7 +355,8 @@ final class KaraokeSweepScheduleTests: XCTestCase {
                 typingCaretEnabled: state.typingCaretEnabled,
                 lowCPUMode: state.lowCPUMode,
                 sweepFrameRate: state.sweepFrameRate,
-                displayMaxFPS: 60
+                displayMaxFPS: 60,
+                reduceMotion: false
             )
         }
 
