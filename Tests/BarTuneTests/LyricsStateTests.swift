@@ -134,7 +134,7 @@ final class LyricsStateTests: XCTestCase {
 
         XCTAssertTrue(state.compensateOutputLatency)
         XCTAssertEqual(state.outputLatencySeconds, 0)
-        let sample = Date(timeIntervalSinceNow: 60)
+        let sample = PlaybackClock.now().addingTimeInterval(60)
         let lead = LyricLine(id: 0, timestamp: 1, duration: 1, text: "Lead", words: [
             WordTimestamp(timestamp: 1.875, duration: 0.125, text: "Lead"),
         ])
@@ -229,7 +229,7 @@ final class LyricsStateTests: XCTestCase {
         state.translateLyrics = true
         state.lineTransitionStartsEarly = false
         state.outputLatencySeconds = 0.4
-        state.updatePlayback(isPlaying: true, position: 2.2, sampledAt: Date(timeIntervalSinceNow: 60))
+        state.updatePlayback(isPlaying: true, position: 2.2, sampledAt: PlaybackClock.now().addingTimeInterval(60))
 
         let translation = LyricLine(id: 0, timestamp: 1, text: "Translated first")
         state.setTranslatedLines([translation])
@@ -247,33 +247,33 @@ final class LyricsStateTests: XCTestCase {
         let (state, ud) = makeIsolatedState()
 
         state.updatePlayback(isPlaying: true, position: 42.0, playbackRate: 1.5)
-        let anchor = state.playbackAnchorDate
+        let anchor = state.playbackAnchorInstant
         // 2 s after the anchor the clock reads 45.0; the player reported 44.94 at that moment.
         let error = try XCTUnwrap(state.clockError(reportedPosition: 44.94, at: anchor.addingTimeInterval(2)))
         XCTAssertEqual(error, 0.06, accuracy: 1e-9)
 
         state.updatePlayback(isPlaying: false, position: 45.0)
-        XCTAssertNil(state.clockError(reportedPosition: 45.0, at: Date()))
+        XCTAssertNil(state.clockError(reportedPosition: 45.0, at: PlaybackClock.now()))
     }
 
     func testPlaybackClockAnchorsAtWhenThePlayerReportedThePosition() throws {
         let (state, ud) = makeIsolatedState()
 
         // Spotify reported 30.0 s at a poll's midpoint 0.06 s ago; the clock must already read ~30.06.
-        let sampledAt = Date().addingTimeInterval(-0.06)
+        let sampledAt = PlaybackClock.now().addingTimeInterval(-0.06)
         state.updatePlayback(isPlaying: true, position: 30.0, sampledAt: sampledAt)
-        XCTAssertEqual(state.playbackAnchorDate, sampledAt)
+        XCTAssertEqual(state.playbackAnchorInstant, sampledAt)
         XCTAssertEqual(try XCTUnwrap(state.clockError(reportedPosition: 30.0, at: sampledAt)), 0, accuracy: 1e-9)
 
         // A later poll that agrees with the clock leaves it running.
         let nextSample = sampledAt.addingTimeInterval(3)
         state.updatePlayback(isPlaying: true, position: 33.01, sampledAt: nextSample)
-        XCTAssertEqual(state.playbackAnchorDate, sampledAt)
+        XCTAssertEqual(state.playbackAnchorInstant, sampledAt)
     }
 
     func testCapturePlaybackClockNeverMixesFieldsOfAResume() {
         let (state, ud) = makeIsolatedState()
-        state.updatePlayback(isPlaying: false, position: 10.0, sampledAt: Date().addingTimeInterval(-60))
+        state.updatePlayback(isPlaying: false, position: 10.0, sampledAt: PlaybackClock.now().addingTimeInterval(-60))
 
         // `$playbackRate` fires mid-update; a capture-thread read then must still see the whole paused clock.
         var midUpdate: [LyricsState.PlaybackClockSnapshot] = []
@@ -745,7 +745,7 @@ final class LyricsStateTests: XCTestCase {
         defer { app.stopPlaybackMonitoring() }
 
         // Anchor clock so live position right now is ~111.24s (selectionPos ~111.39s -> line 43).
-        let initialAnchor = Date().addingTimeInterval(-0.24)
+        let initialAnchor = PlaybackClock.now().addingTimeInterval(-0.24)
         app.handlePlaybackUpdate(PlaybackSnapshot(
             isRunning: true,
             isPlaying: true,
@@ -758,8 +758,8 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(state.currentLineId, 43)
 
         // 1. Poll within deadband (`keepsClock == true`) sampled 85 ms ago before the 111.20 s transition
-        // must preserve the running anchor and keep line 43 at current wall clock (~111.24 s).
-        let pollMidpoint1 = Date().addingTimeInterval(-0.085)
+        // must preserve the running anchor and keep line 43 at current live clock (~111.24 s).
+        let pollMidpoint1 = PlaybackClock.now().addingTimeInterval(-0.085)
         app.handlePlaybackUpdate(PlaybackSnapshot(
             isRunning: true,
             isPlaying: true,
@@ -770,7 +770,7 @@ final class LyricsStateTests: XCTestCase {
             roundTrip: 0.17
         ))
 
-        XCTAssertEqual(state.playbackAnchorDate, initialAnchor)
+        XCTAssertEqual(state.playbackAnchorInstant, initialAnchor)
         XCTAssertEqual(
             state.currentLineId,
             43,
@@ -778,16 +778,16 @@ final class LyricsStateTests: XCTestCase {
         )
 
         // 2. Poll beyond deadband (`!keepsClock`) whose past midpoint (111.15 s at -70 ms) sits just before 111.20 s
-        // while live wall clock is already ~111.22 s must re-anchor at `pollMidpoint2` and keep line 43.
+        // while live clock is already ~111.22 s must re-anchor at `pollMidpoint2` and keep line 43.
         app.handlePlaybackUpdate(PlaybackSnapshot(
             isRunning: true,
             isPlaying: true,
             track: track,
             position: 111.25,
             playbackRate: 1.0,
-            sampledAt: Date().addingTimeInterval(-0.08)
+            sampledAt: PlaybackClock.now().addingTimeInterval(-0.08)
         ))
-        let pollMidpoint2 = Date().addingTimeInterval(-0.07)
+        let pollMidpoint2 = PlaybackClock.now().addingTimeInterval(-0.07)
         app.handlePlaybackUpdate(PlaybackSnapshot(
             isRunning: true,
             isPlaying: true,
@@ -798,7 +798,7 @@ final class LyricsStateTests: XCTestCase {
             roundTrip: 0.14
         ))
 
-        XCTAssertEqual(state.playbackAnchorDate, pollMidpoint2)
+        XCTAssertEqual(state.playbackAnchorInstant, pollMidpoint2)
         XCTAssertEqual(state.currentLineId, 43)
     }
 }

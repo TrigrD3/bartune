@@ -114,7 +114,7 @@ final class TimingEditorInteractionTests: XCTestCase {
         let (state, model, _) = await makeEditor(onSeek: { _, seconds in seeks.append(seconds) })
         state.outputLatencySeconds = 0.18
         // A sample time in the future holds the player clock at 30 s.
-        state.updatePlayback(isPlaying: true, position: 30, playbackRate: 1, sampledAt: Date(timeIntervalSinceNow: 60))
+        state.updatePlayback(isPlaying: true, position: 30, playbackRate: 1, sampledAt: PlaybackClock.now().addingTimeInterval(60))
         await deliverEditorUpdates()
 
         XCTAssertEqual(model.currentEditorPlaybackPosition(), 29.82, accuracy: 1e-9)
@@ -132,13 +132,13 @@ final class TimingEditorInteractionTests: XCTestCase {
         let (state, model, _) = await makeEditor(onSeek: { _, seconds in seeks.append(seconds) })
         // Longer than the loop's 0.5 s grace before the line start, as on AirPlay.
         state.outputLatencySeconds = 0.8
-        state.updatePlayback(isPlaying: true, position: 3, sampledAt: Date(timeIntervalSinceNow: 60))
+        state.updatePlayback(isPlaying: true, position: 3, sampledAt: PlaybackClock.now().addingTimeInterval(60))
         await deliverEditorUpdates()
         XCTAssertEqual(model.currentEditorPlaybackPosition(), 2.2, accuracy: 1e-9)
 
         model.loopMode = .line
         XCTAssertEqual(seeks, [], "The player already sits at the line start")
-        model.checkLoop(at: model.currentEditorPlaybackPosition(), now: Date().addingTimeInterval(1))
+        model.checkLoop(at: model.currentEditorPlaybackPosition(), now: PlaybackClock.now().addingTimeInterval(1))
         XCTAssertEqual(seeks, [], "The line start has not reached the speakers yet")
         model.loopMode = .off
     }
@@ -149,11 +149,11 @@ final class TimingEditorInteractionTests: XCTestCase {
         let (state, model, _) = await makeEditor(onSeek: { _, seconds in seeks.append(seconds) })
         state.outputLatencySeconds = 0.8
         // Past the 0.6 s track-end margin in player time, while the heard audio is still before it.
-        state.updatePlayback(isPlaying: true, position: 119.5, sampledAt: Date(timeIntervalSinceNow: 60))
+        state.updatePlayback(isPlaying: true, position: 119.5, sampledAt: PlaybackClock.now().addingTimeInterval(60))
         await deliverEditorUpdates()
 
         model.loopMode = .song
-        model.checkLoop(at: model.currentEditorPlaybackPosition(), now: Date().addingTimeInterval(1))
+        model.checkLoop(at: model.currentEditorPlaybackPosition(), now: PlaybackClock.now().addingTimeInterval(1))
         XCTAssertEqual(seeks, [0])
         model.loopMode = .off
     }
@@ -165,7 +165,7 @@ final class TimingEditorInteractionTests: XCTestCase {
         state.outputLatencySeconds = 0.8
         model.session.setLineTimestamp(at: 0, to: 0.6)
         // The heard position clamps to 0 here, so adding the lag back would place the player at 0.8.
-        state.updatePlayback(isPlaying: true, position: 0, sampledAt: Date(timeIntervalSinceNow: 60))
+        state.updatePlayback(isPlaying: true, position: 0, sampledAt: PlaybackClock.now().addingTimeInterval(60))
         await deliverEditorUpdates()
 
         model.loopMode = .line

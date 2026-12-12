@@ -46,7 +46,7 @@ final class EditorPlaybackCommandTests: XCTestCase {
         await deliverPlaybackUpdates()
         XCTAssertEqual(model.loopPollingInterval, 0.05)
 
-        let now = Date().addingTimeInterval(2)
+        let now = PlaybackClock.now().addingTimeInterval(2)
         seeks.removeAll()
         model.checkLoop(at: 10.2, now: now)
         XCTAssertEqual(seeks, [10])

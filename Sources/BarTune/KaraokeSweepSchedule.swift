@@ -37,7 +37,7 @@ struct KaraokeSweepSchedule: Equatable {
         let line: LyricLine
         let nextTimestamp: Double
         let anchorPosition: Double
-        let anchorDate: Date
+        let anchorInstant: PlaybackClock.Instant
         let playbackRate: Double
         let offsetSeconds: Double
         let outputLatencyCompensation: Double

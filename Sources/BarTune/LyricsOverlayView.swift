@@ -403,7 +403,7 @@ struct KaraokeLineView: View {
             line: line ?? state.activeLine,
             nextTimestamp: nextTimestamp ?? state.activeLineNextTimestamp,
             anchorPosition: state.playbackAnchorPosition,
-            anchorDate: state.playbackAnchorDate,
+            anchorInstant: state.playbackAnchorInstant,
             playbackRate: state.playbackRate,
             offsetSeconds: state.activeOffsetSeconds,
             outputLatencyCompensation: state.activeOutputLatencyCompensation,
@@ -1091,11 +1091,11 @@ private struct ElapsedTimeLabelView: View {
 
     var body: some View {
         if isPlaying {
-            TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
-                timeText(for: state.currentPlaybackPosition(at: timeline.date))
+            TimelineView(.periodic(from: .now, by: 1.0)) { _ in
+                timeText(for: state.currentPlaybackPosition())
             }
         } else {
-            timeText(for: state.currentPlaybackPosition(at: Date()))
+            timeText(for: state.currentPlaybackPosition())
         }
     }
 

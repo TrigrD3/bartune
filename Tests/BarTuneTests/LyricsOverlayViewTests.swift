@@ -32,7 +32,7 @@ final class LyricsOverlayViewTests: XCTestCase {
         let textWidth: CGFloat = 400
         let availableWidth: CGFloat = 160
 
-        let startProgress = state.liveProgress(at: state.playbackAnchorDate)
+        let startProgress = state.liveProgress(at: state.playbackAnchorInstant)
         let startOffset = KaraokeSweepSchedule.scrollOffset(
             progress: startProgress,
             textWidth: textWidth,
@@ -41,7 +41,7 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertEqual(startProgress, 0.0, accuracy: 0.001)
         XCTAssertEqual(startOffset, 0.0, accuracy: 0.01)
 
-        let midProgress = state.liveProgress(at: state.playbackAnchorDate.addingTimeInterval(5.0))
+        let midProgress = state.liveProgress(at: state.playbackAnchorInstant.addingTimeInterval(5.0))
         let midOffset = KaraokeSweepSchedule.scrollOffset(
             progress: midProgress,
             textWidth: textWidth,
@@ -60,7 +60,7 @@ final class LyricsOverlayViewTests: XCTestCase {
                 line: line,
                 nextTimestamp: 20.0,
                 anchorPosition: state.playbackAnchorPosition,
-                anchorDate: state.playbackAnchorDate,
+                anchorInstant: state.playbackAnchorInstant,
                 playbackRate: state.playbackRate,
                 offsetSeconds: state.offsetSeconds,
                 outputLatencyCompensation: state.activeOutputLatencyCompensation,
@@ -257,7 +257,7 @@ final class LyricsOverlayViewTests: XCTestCase {
             line: line,
             nextTimestamp: 14.5,
             anchorPosition: state.playbackAnchorPosition,
-            anchorDate: state.playbackAnchorDate,
+            anchorInstant: state.playbackAnchorInstant,
             playbackRate: state.playbackRate,
             offsetSeconds: state.offsetSeconds,
             outputLatencyCompensation: state.activeOutputLatencyCompensation,
@@ -382,7 +382,7 @@ final class LyricsOverlayViewTests: XCTestCase {
                 line: line,
                 nextTimestamp: 14.5,
                 anchorPosition: state.playbackAnchorPosition,
-                anchorDate: state.playbackAnchorDate,
+                anchorInstant: state.playbackAnchorInstant,
                 playbackRate: state.playbackRate,
                 offsetSeconds: state.offsetSeconds,
                 outputLatencyCompensation: state.activeOutputLatencyCompensation,
@@ -437,7 +437,7 @@ final class LyricsOverlayViewTests: XCTestCase {
             line: nil,
             nextTimestamp: 0,
             anchorPosition: 0,
-            anchorDate: Date(),
+            anchorInstant: PlaybackClock.now(),
             playbackRate: 1,
             offsetSeconds: 0,
             outputLatencyCompensation: 0,
@@ -475,7 +475,7 @@ final class LyricsOverlayViewTests: XCTestCase {
         let line = LyricLine(id: 0, timestamp: 10.0, duration: 4.0, text: "hello world")
         state.setTrack(track, lyrics: [line])
 
-        let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        let t0 = PlaybackClock.now()
         state.updatePlayback(isPlaying: true, position: 10.2, playbackRate: 1.0, sampledAt: t0)
         let initialRev = state.playbackClockRevision
 
@@ -534,7 +534,7 @@ final class LyricsOverlayViewTests: XCTestCase {
                 line: line,
                 nextTimestamp: 14.5,
                 anchorPosition: state.playbackAnchorPosition,
-                anchorDate: state.playbackAnchorDate,
+                anchorInstant: state.playbackAnchorInstant,
                 playbackRate: state.playbackRate,
                 offsetSeconds: state.offsetSeconds,
                 outputLatencyCompensation: state.activeOutputLatencyCompensation,
@@ -609,7 +609,7 @@ final class LyricsOverlayViewTests: XCTestCase {
             line: line,
             nextTimestamp: 14.5,
             anchorPosition: state.playbackAnchorPosition,
-            anchorDate: state.playbackAnchorDate,
+            anchorInstant: state.playbackAnchorInstant,
             playbackRate: state.playbackRate,
             offsetSeconds: state.offsetSeconds,
             outputLatencyCompensation: state.activeOutputLatencyCompensation,
@@ -685,7 +685,7 @@ final class LyricsOverlayViewTests: XCTestCase {
             line: line,
             nextTimestamp: 14.5,
             anchorPosition: state.playbackAnchorPosition,
-            anchorDate: state.playbackAnchorDate,
+            anchorInstant: state.playbackAnchorInstant,
             playbackRate: state.playbackRate,
             offsetSeconds: state.offsetSeconds,
             outputLatencyCompensation: state.activeOutputLatencyCompensation,
@@ -765,7 +765,7 @@ final class LyricsOverlayViewTests: XCTestCase {
             line: line,
             nextTimestamp: 14.5,
             anchorPosition: state.playbackAnchorPosition,
-            anchorDate: state.playbackAnchorDate,
+            anchorInstant: state.playbackAnchorInstant,
             playbackRate: state.playbackRate,
             offsetSeconds: state.offsetSeconds,
             outputLatencyCompensation: state.activeOutputLatencyCompensation,
@@ -890,7 +890,7 @@ final class LyricsOverlayViewTests: XCTestCase {
                 line: activeLine,
                 nextTimestamp: 14.5,
                 anchorPosition: state.playbackAnchorPosition,
-                anchorDate: state.playbackAnchorDate,
+                anchorInstant: state.playbackAnchorInstant,
                 playbackRate: state.playbackRate,
                 offsetSeconds: state.offsetSeconds,
                 outputLatencyCompensation: state.activeOutputLatencyCompensation,

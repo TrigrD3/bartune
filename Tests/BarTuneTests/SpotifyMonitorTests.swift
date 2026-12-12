@@ -688,10 +688,10 @@ final class SpotifyMonitorTests: XCTestCase {
             published.fulfill()
         }
 
-        let before = Date()
+        let before = PlaybackClock.now()
         monitor.poll()
         await fulfillment(of: [published], timeout: 2.0)
-        let after = Date()
+        let after = PlaybackClock.now()
 
         let snap = try XCTUnwrap(snapshot)
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(snap.roundTrip), 0.1)
@@ -730,10 +730,10 @@ final class SpotifyMonitorTests: XCTestCase {
             published.fulfill()
         }
 
-        let before = Date()
+        let before = PlaybackClock.now()
         monitor.poll()
         await fulfillment(of: [published], timeout: 2.0)
-        let after = Date()
+        let after = PlaybackClock.now()
 
         let snap = try XCTUnwrap(received)
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(snap.roundTrip), 0.08)
@@ -1187,7 +1187,8 @@ final class SpotifyMonitorTests: XCTestCase {
             "Position must cap elapsed interpolation at maxInterpolationStaleness"
         )
 
-        let clockBox = MonitorLockedBox(Date(timeIntervalSince1970: 1000.0))
+        let baseTime = PlaybackClock.now()
+        let clockBox = MonitorLockedBox(baseTime)
         let sep = "\u{1F}"
         let playing = ["SPOTIFY", "playing", "spotify:track:cap", "Song", "Artist", "Album", "180000", "178.0", ""].joined(separator: sep)
         let deps = SpotifyMonitor.Dependencies(
@@ -1209,13 +1210,13 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertNotNil(monitor.interpolationTimer, "Playing monitor must schedule an interpolation timer before staleness check")
 
         // 4s later (< staleness): still playing, but clamped at track duration (180s, not 182s).
-        clockBox.withLock { $0 = Date(timeIntervalSince1970: 1004.0) }
+        clockBox.withLock { $0 = baseTime.addingTimeInterval(4.0) }
         monitor.emitInterpolated()
         XCTAssertEqual(updates.last?.isPlaying, true)
         XCTAssertEqual(updates.last?.position ?? -1, 180.0, accuracy: 0.001)
 
         // At staleness threshold (10s without a fresh poll): emitInterpolated transitions to idle.
-        clockBox.withLock { $0 = Date(timeIntervalSince1970: 1000.0 + SpotifyMonitor.maxInterpolationStaleness) }
+        clockBox.withLock { $0 = baseTime.addingTimeInterval(SpotifyMonitor.maxInterpolationStaleness) }
         monitor.emitInterpolated()
         XCTAssertEqual(updates.last?.isPlaying, false)
         XCTAssertNil(updates.last?.track)
@@ -1224,7 +1225,8 @@ final class SpotifyMonitorTests: XCTestCase {
 
     @MainActor
     func testUpdateInterpolationTimerClampsBoundaryAndNilToRemainingStaleness() async throws {
-        let clockBox = MonitorLockedBox(Date(timeIntervalSince1970: 1000.0))
+        let baseTime = PlaybackClock.now()
+        let clockBox = MonitorLockedBox(baseTime)
         let sep = "\u{1F}"
         let playing = ["SPOTIFY", "playing", "spotify:track:clamp", "Song", "Artist", "Album", "240000", "30.0", ""].joined(separator: sep)
         let deps = SpotifyMonitor.Dependencies(
@@ -1257,19 +1259,19 @@ final class SpotifyMonitorTests: XCTestCase {
         )
 
         // After 6s have elapsed since last poll, remaining staleness is 4s.
-        clockBox.withLock { $0 = Date(timeIntervalSince1970: 1006.0) }
+        clockBox.withLock { $0 = baseTime.addingTimeInterval(6.0) }
         monitor.refreshInterpolationTimer()
         let narrowedTimer = try XCTUnwrap(monitor.interpolationTimer)
         XCTAssertEqual(
             narrowedTimer.fireDate.timeIntervalSinceNow,
             SpotifyMonitor.maxInterpolationStaleness - 6.0,
             accuracy: 0.5,
-            "One-shot interpolation timer must clamp to remaining staleness since lastPollDate"
+            "One-shot interpolation timer must clamp to remaining staleness since lastPollInstant"
         )
 
         // When no further lyric boundary exists (nil, e.g. last line), still schedule at remaining staleness.
         nextBoundaryDelta = nil
-        clockBox.withLock { $0 = Date(timeIntervalSince1970: 1007.5) }
+        clockBox.withLock { $0 = baseTime.addingTimeInterval(7.5) }
         monitor.refreshInterpolationTimer()
         let nilBoundaryTimer = try XCTUnwrap(monitor.interpolationTimer)
         XCTAssertEqual(
@@ -1298,7 +1300,8 @@ final class SpotifyMonitorTests: XCTestCase {
             ["SPOTIFY", "playing", trackId, "Song", "Artist", "Album", "240000", String(format: "%.2f", position), ""].joined(separator: sep)
         }
 
-        let clockBox = MonitorLockedBox(Date(timeIntervalSince1970: 1000.0))
+        let baseTime = PlaybackClock.now()
+        let clockBox = MonitorLockedBox(baseTime)
         let rawBox = MonitorLockedBox<String?>(payload(position: 42.0))
         let deps = SpotifyMonitor.Dependencies(
             runningBundleIds: { ["com.spotify.client"] },
@@ -1313,7 +1316,7 @@ final class SpotifyMonitorTests: XCTestCase {
 
         func pollAt(_ t: TimeInterval, trackId: String = "spotify:track:stall", position: Double) async -> PlaybackSnapshot? {
             let countBefore = updates.count
-            clockBox.withLock { $0 = Date(timeIntervalSince1970: 1000.0 + t) }
+            clockBox.withLock { $0 = baseTime.addingTimeInterval(t) }
             rawBox.withLock { $0 = payload(trackId: trackId, position: position) }
             monitor.poll()
             let done = await monitorWaitUntil { updates.count > countBefore && !monitor.isPolling }
@@ -1376,7 +1379,8 @@ final class SpotifyMonitorTests: XCTestCase {
             sourceBundleId: "com.google.Chrome"
         )
 
-        let clockBox = MonitorLockedBox(Date(timeIntervalSince1970: 2000.0))
+        let baseTime = PlaybackClock.now()
+        let clockBox = MonitorLockedBox(baseTime)
         let nativeRawBox = MonitorLockedBox<String?>(nativePayload(position: 30.0))
         let browserPlayingBox = MonitorLockedBox(true)
         let deps = SpotifyMonitor.Dependencies(
@@ -1406,7 +1410,7 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertTrue(initialPlaying)
 
         // Second sample within < 5s stays native.
-        clockBox.withLock { $0 = Date(timeIntervalSince1970: 2002.0) }
+        clockBox.withLock { $0 = baseTime.addingTimeInterval(2.0) }
         let beforeSecond = updates.count
         monitor.poll()
         let secondDone = await monitorWaitUntil { updates.count > beforeSecond && !monitor.isPolling }
@@ -1415,14 +1419,14 @@ final class SpotifyMonitorTests: XCTestCase {
 
         // Third sample at >= 5s triggers stall -> publishes idle immediately, then follow-up poll picks up browser fallback.
         updates.removeAll()
-        clockBox.withLock { $0 = Date(timeIntervalSince1970: 2006.0) }
+        clockBox.withLock { $0 = baseTime.addingTimeInterval(6.0) }
         monitor.poll()
         let fellBackToBrowser = await monitorWaitUntil { updates.last?.track?.id == browserTrack.id && !monitor.isPolling }
         XCTAssertTrue(fellBackToBrowser, "Stalled native player must allow browser fallback")
         XCTAssertEqual(updates.first?.isPlaying, false, "Stall detection must publish native idle immediately before browser fallback")
 
         // When native position advances again, native regains priority over the browser tab.
-        clockBox.withLock { $0 = Date(timeIntervalSince1970: 2009.0) }
+        clockBox.withLock { $0 = baseTime.addingTimeInterval(9.0) }
         nativeRawBox.withLock { $0 = nativePayload(position: 33.5) }
         monitor.poll()
         let nativeResumed = await monitorWaitUntil { updates.last?.track?.id == "spotify:track:stalled-bg" && !monitor.isPolling }
@@ -1434,7 +1438,8 @@ final class SpotifyMonitorTests: XCTestCase {
     func testExpiredSamplesAndPreExpiryPollsCannotRestorePlaybackAfterStalenessTimeout() async {
         let sep = "\u{1F}"
         let playing = ["SPOTIFY", "playing", "spotify:track:late", "Song", "Artist", "Album", "240000", "40.0", ""].joined(separator: sep)
-        let clockBox = MonitorLockedBox(Date(timeIntervalSince1970: 3000.0))
+        let baseTime = PlaybackClock.now()
+        let clockBox = MonitorLockedBox(baseTime)
         let callCountBox = MonitorLockedBox(0)
         let latePollGate = DispatchSemaphore(value: 0)
         let latePollEntered = expectation(description: "Pre-expiry poll blocked in scriptQueue")
@@ -1470,14 +1475,14 @@ final class SpotifyMonitorTests: XCTestCase {
         let playingReady = await monitorWaitUntil { updates.last?.isPlaying == true && !monitor.isPolling }
         XCTAssertTrue(playingReady)
 
-        // Start a second poll at t=3001 and suspend it mid-flight.
-        clockBox.withLock { $0 = Date(timeIntervalSince1970: 3001.0) }
+        // Start a second poll at t=+1 and suspend it mid-flight.
+        clockBox.withLock { $0 = baseTime.addingTimeInterval(1.0) }
         monitor.poll()
         await fulfillment(of: [latePollEntered], timeout: 2.0)
 
-        // Advance clock to staleness timeout (t=3010) and expire interpolation -> idle + bumps generation.
+        // Advance clock to staleness timeout (t=+10) and expire interpolation -> idle + bumps generation.
         updates.removeAll()
-        clockBox.withLock { $0 = Date(timeIntervalSince1970: 3000.0 + SpotifyMonitor.maxInterpolationStaleness) }
+        clockBox.withLock { $0 = baseTime.addingTimeInterval(SpotifyMonitor.maxInterpolationStaleness) }
         monitor.emitInterpolated()
         XCTAssertEqual(updates.first?.isPlaying, false)
         XCTAssertNil(updates.first?.track)
@@ -1501,7 +1506,8 @@ final class SpotifyMonitorTests: XCTestCase {
             artworkURL: nil,
             sourceBundleId: "com.google.Chrome"
         )
-        let expiredBrowserClock = MonitorLockedBox(Date(timeIntervalSince1970: 4000.0))
+        let browserBaseTime = PlaybackClock.now()
+        let expiredBrowserClock = MonitorLockedBox(browserBaseTime)
         let browserDeps = SpotifyMonitor.Dependencies(
             runningBundleIds: { ["com.google.Chrome"] },
             executeNativeScript: { "IDLE" },
@@ -1511,7 +1517,7 @@ final class SpotifyMonitorTests: XCTestCase {
                     isPlaying: true,
                     track: browserTrack,
                     position: 10.0,
-                    sampledAt: Date(timeIntervalSince1970: 4000.0 - SpotifyMonitor.maxInterpolationStaleness - 1.0)
+                    sampledAt: browserBaseTime.addingTimeInterval(-SpotifyMonitor.maxInterpolationStaleness - 1.0)
                 )
             },
             executeTransportScript: { _ in },

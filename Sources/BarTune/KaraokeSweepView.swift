@@ -13,7 +13,7 @@ struct KaraokeSweepView: NSViewRepresentable {
     let line: LyricLine?
     let nextTimestamp: Double
     let anchorPosition: Double
-    let anchorDate: Date
+    let anchorInstant: PlaybackClock.Instant
     let playbackRate: Double
     let offsetSeconds: Double
     let outputLatencyCompensation: Double
@@ -89,7 +89,7 @@ struct KaraokeSweepView: NSViewRepresentable {
                 ? state.activeLineNextTimestamp
                 : (state.activeBackingLine == line ? state.activeBackingEndTimestamp : nextTimestamp),
             anchorPosition: state.playbackAnchorPosition,
-            anchorDate: state.playbackAnchorDate,
+            anchorInstant: state.playbackAnchorInstant,
             playbackRate: state.playbackRate,
             offsetSeconds: state.activeOffsetSeconds,
             outputLatencyCompensation: state.activeOutputLatencyCompensation,
@@ -463,7 +463,7 @@ final class KaraokeSweepNSView: NSView {
             line: resolvedLine,
             nextTimestamp: props.nextTimestamp,
             anchorPosition: props.anchorPosition,
-            anchorDate: props.anchorDate,
+            anchorInstant: props.anchorInstant,
             playbackRate: props.playbackRate,
             offsetSeconds: props.offsetSeconds,
             outputLatencyCompensation: props.outputLatencyCompensation,
@@ -779,7 +779,7 @@ final class KaraokeSweepNSView: NSView {
         )
         let exactWidth = currentMetrics.exactWidth
 
-        let scheduleDate = Date()
+        let scheduleInstant = props.state.now()
         let scheduleCA = CACurrentMediaTime()
         let leadSeconds = KaraokeSweepView.displayLeadSeconds(
             lowCPUMode: props.lowCPUMode,
@@ -793,13 +793,13 @@ final class KaraokeSweepNSView: NSView {
             ? LyricsState.displayPosition(
                 clock: LyricsState.PlaybackClockSnapshot(
                     anchorPosition: props.anchorPosition,
-                    anchorDate: props.anchorDate,
+                    anchorInstant: props.anchorInstant,
                     rate: props.playbackRate,
                     isPlaying: props.isPlaying
                 ),
                 offsetSeconds: props.offsetSeconds,
                 outputLatencyCompensation: props.outputLatencyCompensation,
-                at: scheduleDate
+                at: scheduleInstant
             )
             : line.timestamp
         let schedule = KaraokeSweepSchedule(
@@ -859,7 +859,7 @@ final class KaraokeSweepNSView: NSView {
             applyCaretAnimation(
                 schedule: schedule,
                 beginTime: beginTime,
-                scheduleDate: scheduleDate,
+                blinkPhaseReference: scheduleCA,
                 isPlaying: props.isPlaying && hasActiveLine,
                 frameRange: frameRange
             )
@@ -998,7 +998,7 @@ final class KaraokeSweepNSView: NSView {
     private func applyCaretAnimation(
         schedule: KaraokeSweepSchedule,
         beginTime: CFTimeInterval,
-        scheduleDate: Date,
+        blinkPhaseReference: CFTimeInterval,
         isPlaying: Bool,
         frameRange: CAFrameRateRange
     ) {
@@ -1025,7 +1025,7 @@ final class KaraokeSweepNSView: NSView {
             return
         }
 
-        let baseRefTime = scheduleDate.timeIntervalSinceReferenceDate
+        let baseRefTime = blinkPhaseReference
         func blinkOpacity(at offset: Double) -> Double {
             0.55 + 0.45 * cos((baseRefTime + offset) * 2.0 * .pi)
         }

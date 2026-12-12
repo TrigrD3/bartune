@@ -488,12 +488,12 @@ final class BrowserMediaMonitor: @unchecked Sendable {
 
     private let listTabsHandler: ((BrowserTarget) -> [BrowserTabDescriptor])?
     private let probeTabHandler: ((BrowserTarget, BrowserTabDescriptor) -> String?)?
-    private let now: () -> Date
+    private let now: () -> PlaybackClock.Instant
 
     init(
         listTabs: ((BrowserTarget) -> [BrowserTabDescriptor])? = nil,
         probeTab: ((BrowserTarget, BrowserTabDescriptor) -> String?)? = nil,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> PlaybackClock.Instant = PlaybackClock.now
     ) {
         listTabsHandler = listTabs
         probeTabHandler = probeTab
@@ -583,7 +583,7 @@ final class BrowserMediaMonitor: @unchecked Sendable {
             expectedRoundedDuration: parsed.roundedDuration
         )
         var snapshot = parsed.snapshot
-        snapshot.sampledAt = Date(timeIntervalSince1970: (t0.timeIntervalSince1970 + t1.timeIntervalSince1970) / 2.0)
+        snapshot.sampledAt = PlaybackClock.Instant.midpoint(t0, t1)
         snapshot.roundTrip = t1.timeIntervalSince(t0)
         return snapshot
     }

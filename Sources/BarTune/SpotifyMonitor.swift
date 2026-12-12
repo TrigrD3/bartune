@@ -124,7 +124,7 @@ struct PlaybackSnapshot {
     var playbackRate: Double = 1.0
     /// When the player reported `position` (the poll's midpoint), and how long the poll took;
     /// nil for interpolated snapshots.
-    var sampledAt: Date?
+    var sampledAt: PlaybackClock.Instant?
     var roundTrip: TimeInterval?
 
     func position(after elapsed: TimeInterval) -> Double {
@@ -149,16 +149,16 @@ final class SpotifyMonitor {
     private struct StalledPositionTracker {
         let trackId: String
         let position: Double
-        let firstObservedAt: Date
+        let firstObservedAt: PlaybackClock.Instant
         var unchangedPollCount: Int
     }
 
     private struct PollResult {
         let raw: String?
-        let nativeSampledAt: Date
+        let nativeSampledAt: PlaybackClock.Instant
         let nativeRoundTrip: TimeInterval
         let browserSnapshot: PlaybackSnapshot?
-        let browserSampledAt: Date
+        let browserSampledAt: PlaybackClock.Instant
         let browserRoundTrip: TimeInterval?
         let browserPollGeneration: UInt64
         let requestPlayerGenerations: [String: UInt64]
@@ -167,7 +167,7 @@ final class SpotifyMonitor {
     }
 
     private enum BrowserPollOutcome {
-        case accepted(PlaybackSnapshot, sampledAt: Date)
+        case accepted(PlaybackSnapshot, sampledAt: PlaybackClock.Instant)
         case expired
         case none
     }
@@ -178,7 +178,7 @@ final class SpotifyMonitor {
         var pollBrowser: @Sendable (Set<String>, Bool) -> PlaybackSnapshot?
         var executeTransportScript: @Sendable (String) -> Void
         var executeBrowserCommand: @Sendable (PlaybackCommand, Set<String>, String?) -> Void = { _, _, _ in }
-        var now: @Sendable () -> Date = { Date() }
+        var now: @Sendable () -> PlaybackClock.Instant = { PlaybackClock.now() }
         var observeSystemNotifications: Bool = true
 
         static func live() -> Dependencies {
@@ -216,7 +216,7 @@ final class SpotifyMonitor {
     private var pollTimer: Timer?
     private(set) var interpolationTimer: Timer?
     private var lastSnapshot: PlaybackSnapshot?
-    private var lastPollDate: Date = .now
+    private var lastPollInstant: PlaybackClock.Instant
     private var lowCPUMode: Bool = true
     private var browserMusicEnabled: Bool = true
     private var browserYouTubeVideosEnabled: Bool = false
@@ -310,6 +310,7 @@ final class SpotifyMonitor {
 
     init(dependencies: Dependencies = .live()) {
         self.dependencies = dependencies
+        self.lastPollInstant = dependencies.now()
     }
 
     func setLowCPUMode(_ enabled: Bool) {
@@ -328,7 +329,7 @@ final class SpotifyMonitor {
             if lastSnapshot?.track?.id.hasPrefix("browser:") == true {
                 let idleSnapshot = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
                 lastSnapshot = idleSnapshot
-                lastPollDate = dependencies.now()
+                lastPollInstant = dependencies.now()
                 if isStarted {
                     updatePollTimer(isPlaying: false)
                 }
@@ -348,7 +349,7 @@ final class SpotifyMonitor {
             browserPollGeneration &+= 1
             let idle = PlaybackSnapshot(isRunning: false, isPlaying: false, track: nil, position: 0)
             lastSnapshot = idle
-            lastPollDate = dependencies.now()
+            lastPollInstant = dependencies.now()
             if isStarted {
                 updatePollTimer(isPlaying: false)
             }
@@ -680,7 +681,7 @@ final class SpotifyMonitor {
             let minStep: TimeInterval = lowCPUMode ? 0.10 : 0.03
             let remainingStaleness = max(
                 minStep,
-                Self.maxInterpolationStaleness - max(0, dependencies.now().timeIntervalSince(lastPollDate))
+                Self.maxInterpolationStaleness - max(0, dependencies.now().timeIntervalSince(lastPollInstant))
             )
             let delay: TimeInterval = if let nextDelta = nextLineBoundaryInterval() {
                 min(max(minStep, nextDelta), remainingStaleness)
@@ -754,7 +755,7 @@ final class SpotifyMonitor {
             let raw: String? = hasNativePlayer ? executeNativeScript() : "IDLE"
             let pollEnd = nowProvider()
             // Midpoint compensates for AppleScript round-trip execution latency (~40-80ms)
-            let now = Date(timeIntervalSince1970: (pollStart.timeIntervalSince1970 + pollEnd.timeIntervalSince1970) / 2.0)
+            let now = PlaybackClock.Instant.midpoint(pollStart, pollEnd)
 
             let nativeIsIdle = (raw == nil || raw == "IDLE")
             if nativeIsIdle && allowBrowser && wasPlayingNative {
@@ -778,7 +779,7 @@ final class SpotifyMonitor {
                 browserSnap = pollBrowser(runningBundleIds, includeYouTubeVideos)
                 let bEnd = nowProvider()
                 browserNow = browserSnap?.sampledAt
-                    ?? Date(timeIntervalSince1970: (bStart.timeIntervalSince1970 + bEnd.timeIntervalSince1970) / 2.0)
+                    ?? PlaybackClock.Instant.midpoint(bStart, bEnd)
                 browserRoundTrip = browserSnap?.roundTrip ?? bEnd.timeIntervalSince(bStart)
             }
 
@@ -814,7 +815,7 @@ final class SpotifyMonitor {
         }
     }
 
-    private func publishEarlyNativeIdle(forToken token: UInt64, sampledAt: Date) {
+    private func publishEarlyNativeIdle(forToken token: UInt64, sampledAt: PlaybackClock.Instant) {
         guard activePollToken == token,
               lastSnapshot?.isPlaying == true,
               Self.isNativeTrack(lastSnapshot?.track)
@@ -1007,7 +1008,7 @@ final class SpotifyMonitor {
         publishPollSnapshot(snapshot, sampledAt: now)
     }
 
-    private func isStalledNativePosition(trackId: String, position: Double, at now: Date) -> Bool {
+    private func isStalledNativePosition(trackId: String, position: Double, at now: PlaybackClock.Instant) -> Bool {
         guard var tracker = stalledPositionTracker,
               tracker.trackId == trackId,
               abs(position - tracker.position) <= Self.stalledPositionTolerance
@@ -1029,9 +1030,9 @@ final class SpotifyMonitor {
 
     /// Publishes `snapshot` to observers before refreshing timers so `nextLineBoundaryInterval`
     /// always schedules against the post-poll playback state and active line.
-    private func publishPollSnapshot(_ snapshot: PlaybackSnapshot, sampledAt: Date) {
+    private func publishPollSnapshot(_ snapshot: PlaybackSnapshot, sampledAt: PlaybackClock.Instant) {
         lastSnapshot = snapshot
-        lastPollDate = sampledAt
+        lastPollInstant = sampledAt
         onUpdate?(snapshot)
         if isStarted {
             updatePollTimer(isPlaying: snapshot.isPlaying)
@@ -1045,7 +1046,7 @@ final class SpotifyMonitor {
             return
         }
         let now = dependencies.now()
-        let elapsed = now.timeIntervalSince(lastPollDate)
+        let elapsed = now.timeIntervalSince(lastPollInstant)
         if elapsed >= Self.maxInterpolationStaleness {
             if let bundleId = Self.bundleId(for: track), Self.nativePlayerBundleIds.contains(bundleId) {
                 playerGenerations[bundleId, default: 0] &+= 1

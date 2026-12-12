@@ -2790,8 +2790,7 @@ final class AudioSyncManager {
     }
 
     private func currentPlaybackPosition() -> Double {
-        let elapsed = max(0.0, Date().timeIntervalSince(state.playbackAnchorDate))
-        return state.playbackAnchorPosition + (state.isPlaying ? elapsed * state.playbackRate : 0.0)
+        state.extrapolatedPlaybackPosition()
     }
 
     /// Words from earlier plays fill only the stretches this play hasn't heard; this play's words win,

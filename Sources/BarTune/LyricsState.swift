@@ -485,19 +485,24 @@ final class LyricsState: ObservableObject {
 
     struct PlaybackClockSnapshot: Sendable {
         var anchorPosition: Double
-        var anchorDate: Date
+        var anchorInstant: PlaybackClock.Instant
         var rate: Double
         var isPlaying: Bool
 
-        func position(at now: Date = Date()) -> Double {
-            let elapsed = isPlaying ? max(0.0, now.timeIntervalSince(anchorDate)) : 0.0
+        func position(at now: PlaybackClock.Instant = PlaybackClock.now()) -> Double {
+            let elapsed = isPlaying ? max(0.0, now.timeIntervalSince(anchorInstant)) : 0.0
             return anchorPosition + elapsed * rate
         }
     }
 
     private final class PlaybackClockBox: @unchecked Sendable {
         private let lock = NSLock()
-        private var snapshot = PlaybackClockSnapshot(anchorPosition: 0.0, anchorDate: .now, rate: 1.0, isPlaying: false)
+        private var snapshot = PlaybackClockSnapshot(
+            anchorPosition: 0.0,
+            anchorInstant: PlaybackClock.now(),
+            rate: 1.0,
+            isPlaying: false
+        )
 
         func get() -> PlaybackClockSnapshot {
             lock.lock()
@@ -505,11 +510,11 @@ final class LyricsState: ObservableObject {
             return snapshot
         }
 
-        func update(anchorPosition: Double, anchorDate: Date, rate: Double, isPlaying: Bool) {
+        func update(anchorPosition: Double, anchorInstant: PlaybackClock.Instant, rate: Double, isPlaying: Bool) {
             lock.lock()
             snapshot = PlaybackClockSnapshot(
                 anchorPosition: anchorPosition,
-                anchorDate: anchorDate,
+                anchorInstant: anchorInstant,
                 rate: rate,
                 isPlaying: isPlaying
             )
@@ -517,6 +522,7 @@ final class LyricsState: ObservableObject {
         }
     }
 
+    let now: @Sendable () -> PlaybackClock.Instant
     private let playbackClockBox = PlaybackClockBox()
 
     nonisolated func currentPlaybackClock() -> PlaybackClockSnapshot {
@@ -530,7 +536,7 @@ final class LyricsState: ObservableObject {
         guard !defersPlaybackClockSync else { return }
         playbackClockBox.update(
             anchorPosition: playbackAnchorPosition,
-            anchorDate: playbackAnchorDate,
+            anchorInstant: playbackAnchorInstant,
             rate: playbackRate,
             isPlaying: isPlaying
         )
@@ -547,7 +553,7 @@ final class LyricsState: ObservableObject {
     var playbackAnchorPosition: Double = 0.0 {
         didSet { syncPlaybackClockSnapshot() }
     }
-    var playbackAnchorDate: Date = .now {
+    var playbackAnchorInstant: PlaybackClock.Instant = PlaybackClock.now() {
         didSet { syncPlaybackClockSnapshot() }
     }
     /// Incremented only when the playback clock re-anchors (seek, pause/resume, drift beyond deadband).
@@ -1008,8 +1014,13 @@ final class LyricsState: ObservableObject {
         return rawLines
     }
 
-    init(userDefaults: UserDefaults = .standard) {
+    init(
+        userDefaults: UserDefaults = .standard,
+        now: @escaping @Sendable () -> PlaybackClock.Instant = { PlaybackClock.now() }
+    ) {
         self.userDefaults = userDefaults
+        self.now = now
+        self.playbackAnchorInstant = now()
         let ud = userDefaults
         self.compensateOutputLatency = ud.object(forKey: Keys.compensateOutputLatency) as? Bool ?? true
 
@@ -1132,6 +1143,7 @@ final class LyricsState: ObservableObject {
         self.isSyncingLaunchAtLogin = true
         self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         self.isSyncingLaunchAtLogin = false
+        syncPlaybackClockSnapshot()
     }
 
     func lyricSourceChoice(for trackId: String) -> TrackLyricSource? {
@@ -1152,14 +1164,15 @@ final class LyricsState: ObservableObject {
     }
 
     /// Current player position in track seconds; the timing editor stamps it less the output latency.
-    func currentPlaybackPosition(at date: Date = Date()) -> Double {
-        let elapsed = isPlaying ? max(0.0, date.timeIntervalSince(playbackAnchorDate)) : 0.0
+    func currentPlaybackPosition(at instant: PlaybackClock.Instant? = nil) -> Double {
+        let current = instant ?? now()
+        let elapsed = isPlaying ? max(0.0, current.timeIntervalSince(playbackAnchorInstant)) : 0.0
         return max(0.0, playbackAnchorPosition + elapsed * playbackRate)
     }
 
-    func refreshActiveLineForCurrentPosition(at date: Date = Date()) {
+    func refreshActiveLineForCurrentPosition(at instant: PlaybackClock.Instant? = nil) {
         guard isPlaying, !activeLines.isEmpty else { return }
-        syncActiveLine(for: displayPosition(for: currentPlaybackPosition(at: date)), in: activeLines)
+        syncActiveLine(for: displayPosition(for: currentPlaybackPosition(at: instant)), in: activeLines)
     }
 
     func displayPosition(for playbackPosition: Double) -> Double {
@@ -1170,9 +1183,9 @@ final class LyricsState: ObservableObject {
         clock: PlaybackClockSnapshot,
         offsetSeconds: Double,
         outputLatencyCompensation: Double,
-        at date: Date = Date()
+        at instant: PlaybackClock.Instant = PlaybackClock.now()
     ) -> Double {
-        clock.position(at: date) + offsetSeconds - outputLatencyCompensation * clock.rate
+        clock.position(at: instant) + offsetSeconds - outputLatencyCompensation * clock.rate
     }
 
     func setTrack(_ track: TrackInfo?, lyrics: [LyricLine], isCustom: Bool = false) {
@@ -1763,14 +1776,15 @@ final class LyricsState: ObservableObject {
     /// Position reports closer than this to the running clock are poll jitter, not seeks.
     static let clockDeadband: Double = 0.075
 
-    func extrapolatedPlaybackPosition(at date: Date = Date()) -> Double {
-        let elapsed = isPlaying ? max(0.0, date.timeIntervalSince(playbackAnchorDate)) : 0.0
+    func extrapolatedPlaybackPosition(at instant: PlaybackClock.Instant? = nil) -> Double {
+        let current = instant ?? now()
+        let elapsed = isPlaying ? max(0.0, current.timeIntervalSince(playbackAnchorInstant)) : 0.0
         return playbackAnchorPosition + elapsed * playbackRate
     }
 
     /// How far ahead of the player the interpolated track clock was at the reported time. Nil while paused.
-    func clockError(reportedPosition: Double, at date: Date) -> Double? {
-        isPlaying ? extrapolatedPlaybackPosition(at: date) - reportedPosition : nil
+    func clockError(reportedPosition: Double, at instant: PlaybackClock.Instant) -> Double? {
+        isPlaying ? extrapolatedPlaybackPosition(at: instant) - reportedPosition : nil
     }
 
     /// `sampledAt` is when the player reported `position`, if earlier than now (a poll's midpoint):
@@ -1781,11 +1795,11 @@ final class LyricsState: ObservableObject {
         isPlaying: Bool,
         position: Double,
         playbackRate: Double = 1.0,
-        sampledAt: Date? = nil,
-        syncAt: Date? = nil
+        sampledAt: PlaybackClock.Instant? = nil,
+        syncAt: PlaybackClock.Instant? = nil
     ) {
-        let now = sampledAt ?? Date()
-        let predicted = extrapolatedPlaybackPosition(at: now)
+        let current = sampledAt ?? now()
+        let predicted = extrapolatedPlaybackPosition(at: current)
         let keepsClock = isPlaying && self.isPlaying
             && playbackRate == self.playbackRate
             && abs(position - predicted) < Self.clockDeadband
@@ -1799,7 +1813,7 @@ final class LyricsState: ObservableObject {
         }
         if !keepsClock {
             playbackAnchorPosition = position
-            playbackAnchorDate = now
+            playbackAnchorInstant = current
             if clockChanged {
                 playbackClockRevision &+= 1
             }
@@ -1816,7 +1830,7 @@ final class LyricsState: ObservableObject {
         }
         let lines = activeLines
         if isPlaying, !lines.isEmpty {
-            syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition(at: syncAt ?? now)), in: lines)
+            syncActiveLine(for: displayPosition(for: extrapolatedPlaybackPosition(at: syncAt ?? current)), in: lines)
         } else {
             clearActiveLineState()
         }
@@ -1825,12 +1839,12 @@ final class LyricsState: ObservableObject {
         }
     }
 
-    /// Wall-clock seconds until the next lyric line boundary, or `nil` when no transition timer is needed.
-    func nextLineTransitionInterval(at now: Date = Date()) -> TimeInterval? {
+    /// Monotonic seconds until the next lyric line boundary, or `nil` when no transition timer is needed.
+    func nextLineTransitionInterval(at instant: PlaybackClock.Instant? = nil) -> TimeInterval? {
         guard isEnabled, hasLyrics, isPlaying else { return nil }
         let lines = activeLines
         guard !lines.isEmpty else { return nil }
-        let displayPos = displayPosition(for: extrapolatedPlaybackPosition(at: now))
+        let displayPos = displayPosition(for: extrapolatedPlaybackPosition(at: instant))
         let selectionPos = displayPos + lineTransitionLead
         let tracks = partitionedTracks(for: lines)
         let usingSplit = separateBackingVocalSweep && !tracks.backing.isEmpty
@@ -2037,9 +2051,9 @@ final class LyricsState: ObservableObject {
     private var boundaryCache: (key: BoundaryKey, fractions: [Double]?)?
 
     /// `font` is the overlay's font; with it, the edge moves through measured glyph positions.
-    func liveProgress(at date: Date, font: NSFont? = nil) -> Double {
+    func liveProgress(at instant: PlaybackClock.Instant, font: NSFont? = nil) -> Double {
         guard isPlaying, let line = activeLine else { return 0.0 }
-        let effectivePos = displayPosition(for: extrapolatedPlaybackPosition(at: date))
+        let effectivePos = displayPosition(for: extrapolatedPlaybackPosition(at: instant))
         let boundaries = font.flatMap { wordBoundaries(for: line, font: $0) }
         return Self.computeLineProgress(
             line: line,
