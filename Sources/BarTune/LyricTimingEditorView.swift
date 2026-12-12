@@ -318,14 +318,14 @@ final class LyricTimingEditorModel: ObservableObject {
     private var rtlPreviewCache: [String: Bool] = [:]
     private struct InFlightLoopSeek {
         let target: Double
-        let issuedAt: Date
-        let anchorDateAtIssue: Date
+        let issuedAt: PlaybackClock.Instant
+        let anchorInstantAtIssue: PlaybackClock.Instant
     }
 
     private static let loopSeekRetryTimeout: TimeInterval = 1.0
 
     private var lastPlayingPosition: Double = 0.0
-    private var lastLoopSeekDate: Date = .distantPast
+    private var lastLoopSeekInstant: PlaybackClock.Instant?
     private var inFlightLoopSeek: InFlightLoopSeek?
     private var loopTimer: Timer?
     private var activeFieldEditCount = 0
@@ -676,11 +676,11 @@ final class LyricTimingEditorModel: ObservableObject {
     }
 
     /// Track time of the audio heard now, so taps stamp what the listener hears.
-    func currentEditorPlaybackPosition(at now: Date = Date()) -> Double {
+    func currentEditorPlaybackPosition(at now: PlaybackClock.Instant? = nil) -> Double {
         max(0.0, currentPlayerPosition(at: now) - heardAudioLag)
     }
 
-    private func currentPlayerPosition(at now: Date = Date()) -> Double {
+    private func currentPlayerPosition(at now: PlaybackClock.Instant? = nil) -> Double {
         if let scrubPreviewPosition {
             return scrubPreviewPosition
         }
@@ -1096,11 +1096,11 @@ final class LyricTimingEditorModel: ObservableObject {
         loopMode = loopMode.next
     }
 
-    private func issueLoopSeek(to target: Double, now: Date) {
-        let anchorDate = state.playbackAnchorDate
+    private func issueLoopSeek(to target: Double, now: PlaybackClock.Instant) {
+        let anchorInstant = state.playbackAnchorInstant
         guard seek(to: target) else { return }
-        lastLoopSeekDate = now
-        inFlightLoopSeek = InFlightLoopSeek(target: target, issuedAt: now, anchorDateAtIssue: anchorDate)
+        lastLoopSeekInstant = now
+        inFlightLoopSeek = InFlightLoopSeek(target: target, issuedAt: now, anchorInstantAtIssue: anchorInstant)
     }
 
     private func seekToLineLoopStartIfOutsideRange() {
@@ -1111,7 +1111,7 @@ final class LyricTimingEditorModel: ObservableObject {
         else { return }
         let playerPosition = currentPlayerPosition()
         if playerPosition < range.lowerBound || playerPosition - heardAudioLag >= range.upperBound {
-            issueLoopSeek(to: range.lowerBound, now: Date())
+            issueLoopSeek(to: range.lowerBound, now: state.now())
         }
     }
 
@@ -1160,7 +1160,8 @@ final class LyricTimingEditorModel: ObservableObject {
         }
     }
 
-    func checkLoop(at position: Double, now: Date = Date()) {
+    func checkLoop(at position: Double, now: PlaybackClock.Instant? = nil) {
+        let current = now ?? state.now()
         guard isPlaying,
               scrubPreviewPosition == nil,
               let range = activeLoopRange()
@@ -1173,8 +1174,8 @@ final class LyricTimingEditorModel: ObservableObject {
             let anchorInRange = state.playbackAnchorPosition < range.upperBound
                 && (loopMode != .line || state.playbackAnchorPosition >= range.lowerBound - 0.5)
             let acknowledged = !outOfRange
-                || (state.playbackAnchorDate != inFlight.anchorDateAtIssue && anchorInRange)
-            let timedOut = now.timeIntervalSince(inFlight.issuedAt) >= Self.loopSeekRetryTimeout
+                || (state.playbackAnchorInstant != inFlight.anchorInstantAtIssue && anchorInRange)
+            let timedOut = current.timeIntervalSince(inFlight.issuedAt) >= Self.loopSeekRetryTimeout
             if acknowledged || timedOut {
                 inFlightLoopSeek = nil
             } else {
@@ -1185,8 +1186,10 @@ final class LyricTimingEditorModel: ObservableObject {
         let rate = loopPlaybackRate
         let loopWallDuration = max(0.0, (range.upperBound - range.lowerBound) / rate)
         let cooldown = min(0.45, max(0.08 / max(1, rate), loopWallDuration * 0.5))
-        guard now.timeIntervalSince(lastLoopSeekDate) >= cooldown else { return }
-        issueLoopSeek(to: range.lowerBound, now: now)
+        if let lastLoopSeekInstant, current.timeIntervalSince(lastLoopSeekInstant) < cooldown {
+            return
+        }
+        issueLoopSeek(to: range.lowerBound, now: current)
     }
 
     func syncPlayingHighlight(at pos: Double, recordPlaybackPosition: Bool = true) {
@@ -1722,8 +1725,8 @@ struct LyricTimingEditorView: View {
                 }
                 .disabled(model.pendingNewTrack != nil)
 
-                TimelineView(.animation(minimumInterval: 0.10, paused: !model.isPlaying)) { context in
-                    let pos = model.currentEditorPlaybackPosition(at: context.date)
+                TimelineView(.animation(minimumInterval: 0.10, paused: !model.isPlaying)) { _ in
+                    let pos = model.currentEditorPlaybackPosition()
                     Text(LyricTimingSession.formatTime(pos))
                         .font(.system(.body, design: .monospaced))
                         .monospacedDigit()
@@ -3061,7 +3064,7 @@ private struct LyricTimelinePane: View {
     }
 
     private func resolvedViewportStart(
-        at date: Date,
+        at instant: PlaybackClock.Instant? = nil,
         visibleDuration: Double,
         maxStart: Double
     ) -> Double {
@@ -3072,7 +3075,7 @@ private struct LyricTimelinePane: View {
         }
         if model.followPlayback {
             return TimelineLayoutMath.followedViewportStart(
-                playhead: model.currentEditorPlaybackPosition(at: date),
+                playhead: model.currentEditorPlaybackPosition(at: instant),
                 visibleDuration: visibleDuration,
                 maxStart: maxStart
             )
@@ -3114,10 +3117,11 @@ private struct LyricTimelinePane: View {
                     // Stable gesture container stays mounted across Follow/Play mode changes so panning never drops.
                     ZStack(alignment: .topLeading) {
                         if model.followPlayback, model.isPlaying {
-                            TimelineView(.animation(minimumInterval: frameInterval, paused: false)) { context in
-                                let playheadTime = model.currentEditorPlaybackPosition(at: context.date)
+                            TimelineView(.animation(minimumInterval: frameInterval, paused: false)) { _ in
+                                let now = state.now()
+                                let playheadTime = model.currentEditorPlaybackPosition(at: now)
                                 let viewportStart = resolvedViewportStart(
-                                    at: context.date,
+                                    at: now,
                                     visibleDuration: visibleDuration,
                                     maxStart: maxStart
                                 )
@@ -3131,13 +3135,12 @@ private struct LyricTimelinePane: View {
                             }
                         } else {
                             let viewportStart = resolvedViewportStart(
-                                at: Date(),
                                 visibleDuration: visibleDuration,
                                 maxStart: maxStart
                             )
                             ZStack(alignment: .topLeading) {
-                                TimelineView(.animation(minimumInterval: waveformInterval, paused: !model.isPlaying)) { context in
-                                    let currentPos = model.currentEditorPlaybackPosition(at: context.date)
+                                TimelineView(.animation(minimumInterval: waveformInterval, paused: !model.isPlaying)) { _ in
+                                    let currentPos = model.currentEditorPlaybackPosition()
                                     canvasView(
                                         viewportWidth: viewportWidth,
                                         canvasHeight: canvasHeight,
@@ -3147,8 +3150,8 @@ private struct LyricTimelinePane: View {
                                     )
                                 }
 
-                                TimelineView(.animation(minimumInterval: frameInterval, paused: !model.isPlaying)) { context in
-                                    let playheadTime = model.currentEditorPlaybackPosition(at: context.date)
+                                TimelineView(.animation(minimumInterval: frameInterval, paused: !model.isPlaying)) { _ in
+                                    let playheadTime = model.currentEditorPlaybackPosition()
                                     let px = TimelineLayoutMath.viewportX(
                                         forTime: playheadTime,
                                         viewportStart: viewportStart,
@@ -3184,7 +3187,6 @@ private struct LyricTimelinePane: View {
                                 let primaryDelta = abs(deltaX) > 0.1 ? deltaX : deltaY
                                 guard abs(primaryDelta) > 0.1 else { return }
                                 let currentStart = resolvedViewportStart(
-                                    at: Date(),
                                     visibleDuration: visibleDuration,
                                     maxStart: maxStart
                                 )
@@ -3201,7 +3203,6 @@ private struct LyricTimelinePane: View {
                             }
                             .onChanged { value in
                                 let currentStart = resolvedViewportStart(
-                                    at: Date(),
                                     visibleDuration: visibleDuration,
                                     maxStart: maxStart
                                 )
@@ -3226,7 +3227,6 @@ private struct LyricTimelinePane: View {
                             viewportWidth: viewportWidth,
                             canvasHeight: canvasHeight,
                             viewportStart: resolvedViewportStart(
-                                at: Date(),
                                 visibleDuration: visibleDuration,
                                 maxStart: maxStart
                             )
@@ -3234,10 +3234,11 @@ private struct LyricTimelinePane: View {
                     }
                     .accessibilityLabel("Timeline")
 
-                    TimelineView(.animation(minimumInterval: waveformInterval, paused: !model.isPlaying)) { context in
-                        let currentPos = model.currentEditorPlaybackPosition(at: context.date)
+                    TimelineView(.animation(minimumInterval: waveformInterval, paused: !model.isPlaying)) { _ in
+                        let now = state.now()
+                        let currentPos = model.currentEditorPlaybackPosition(at: now)
                         let currentStart = resolvedViewportStart(
-                            at: context.date,
+                            at: now,
                             visibleDuration: visibleDuration,
                             maxStart: maxStart
                         )
@@ -3939,8 +3940,8 @@ private struct LiveEditorKaraokePreview: View {
 
     var body: some View {
         let interval = state.lowCPUMode ? (1.0 / 6.0) : (1.0 / 12.0)
-        TimelineView(.animation(minimumInterval: interval, paused: !model.isPlaying)) { context in
-            let pos = model.currentEditorPlaybackPosition(at: context.date)
+        TimelineView(.animation(minimumInterval: interval, paused: !model.isPlaying)) { _ in
+            let pos = model.currentEditorPlaybackPosition()
             if let active = model.activeLineAndProgress(at: pos) {
                 KaraokePreviewText(text: active.text, progress: active.progress, isRTL: active.isRTL)
             } else {

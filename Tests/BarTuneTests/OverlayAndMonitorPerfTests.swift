@@ -56,8 +56,9 @@ final class OverlayAndMonitorPerfTests: XCTestCase {
             playingTab.url,
         ].joined(separator: sep)
 
-        // Deterministic clock: idle probe takes 200ms (100.000 -> 100.200), winning probe takes 10ms (100.200 -> 100.210).
-        var currentTime: TimeInterval = 100.000
+        // Deterministic clock: idle probe takes 200ms (0.000 -> 0.200), winning probe takes 10ms (0.200 -> 0.210).
+        let baseInstant = PlaybackClock.now()
+        var currentTime: TimeInterval = 0.000
         let monitor = BrowserMediaMonitor(
             listTabs: { browser in
                 browser.bundleId == "com.google.Chrome" ? [idleTab, playingTab] : []
@@ -71,14 +72,14 @@ final class OverlayAndMonitorPerfTests: XCTestCase {
                 return payload
             },
             now: {
-                Date(timeIntervalSince1970: currentTime)
+                baseInstant.addingTimeInterval(currentTime)
             }
         )
 
         let snap = monitor.poll(runningBundleIds: ["com.google.Chrome"])
         XCTAssertNotNil(snap)
         XCTAssertEqual(snap?.roundTrip ?? -1, 0.010, accuracy: 0.0001)
-        XCTAssertEqual(snap?.sampledAt?.timeIntervalSince1970 ?? -1, 100.205, accuracy: 0.0001)
+        XCTAssertEqual(snap?.sampledAt?.timeIntervalSince(baseInstant) ?? -1, 0.205, accuracy: 0.0001)
     }
 
     @MainActor

@@ -362,7 +362,7 @@ final class BrowserMediaParserTests: XCTestCase {
             nextTimestamp: state.activeLineNextTimestamp,
             position: 21.0
         )
-        XCTAssertEqual(state.liveProgress(at: state.playbackAnchorDate.addingTimeInterval(0.5)), expected, accuracy: 0.001)
+        XCTAssertEqual(state.liveProgress(at: state.playbackAnchorInstant.addingTimeInterval(0.5)), expected, accuracy: 0.001)
     }
 
     func testDistinctRecordingsHaveDistinctIDs() throws {

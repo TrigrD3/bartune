@@ -350,7 +350,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let fakeCapture = FakeAudioCapture()
         let peaks = LockedBox<[Float]>([])
@@ -380,7 +380,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let fakeCapture = FakeAudioCapture()
         let launchedWith = LockedBox<[String]>([])
@@ -418,7 +418,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.syllableTiming = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let fakeCapture = FakeAudioCapture()
         let aligned = [
@@ -458,7 +458,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let source = threeLines()
         // An earlier play aligned lines 0 and 1 (0.7 s late); line 2 kept its LRC time.
@@ -516,7 +516,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let words = ["Alpha", "beta", "Gamma", "delta"].enumerated().map { index, word in
             RecognizedAudioWord(text: word, startTime: [10.7, 11.1, 15.7, 16.1][index], duration: 0.3, confidence: 0.5)
         }
@@ -542,7 +542,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         // The play covers every line, but only two align.
         let words = ["Alpha", "beta", "Gamma", "delta"].enumerated().map { index, word in
@@ -577,7 +577,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let words = ["Alpha", "beta", "Gamma", "delta"].enumerated().map { index, word in
             RecognizedAudioWord(text: word, startTime: [10.7, 11.1, 15.7, 16.1][index], duration: 0.3, confidence: 0.5)
@@ -631,7 +631,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.vocalIsolationMode = isolateVocals ? .on : .off
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let words = ["Alpha", "beta", "Gamma", "delta"].enumerated().map { index, word in
@@ -667,7 +667,7 @@ final class AudioSyncManagerTests: XCTestCase {
             }
             return tone
         }
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         for second in 0..<7 {
             let samples = Array(audio[(second * rate)..<((second + 1) * rate)])
             let side: [Float] = if wideTone {
@@ -921,7 +921,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let words = [
             RecognizedAudioWord(text: "Stay", startTime: 10, duration: 0.7, confidence: 0.9, sourceLineId: 0),
             RecognizedAudioWord(text: "with", startTime: 12.5, duration: 0.5, confidence: 0.9, sourceLineId: 0),
@@ -971,7 +971,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 15
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let fakeCapture = FakeAudioCapture()
         var deps = makeDependencies(capture: fakeCapture)
         deps.chunkDurationSeconds = 1
@@ -1018,7 +1018,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 15
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let capture = FakeAudioCapture()
         let launches = LockedBox<[[Int: ClosedRange<Double>]]>([])
         var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1)
@@ -1112,7 +1112,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         // An earlier play locked lines 0 and 1, so line 2 is worth another listen.
         let saved = [
@@ -1367,7 +1367,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 178.2 // the track is 180 s long
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let requests = LockedBox<[(samples: Int, isFinal: Bool)]>([])
         let fakeCapture = FakeAudioCapture()
         var deps = makeDependencies(capture: fakeCapture)
@@ -1400,7 +1400,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 178.2 // the track is 180 s long
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let requests = LockedBox<[(samples: Int, isFinal: Bool)]>([])
         let fakeCapture = FakeAudioCapture()
         var deps = makeDependencies(capture: fakeCapture)
@@ -1431,7 +1431,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let words = ["Alpha", "beta"].enumerated().map { index, word in
             RecognizedAudioWord(text: word, startTime: [10.7, 11.1][index], duration: 0.3, confidence: 0.5)
@@ -1488,7 +1488,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let fakeCapture = FakeAudioCapture()
         var deps = makeDependencies(capture: fakeCapture)
         deps.chunkDurationSeconds = 1.0
@@ -1561,7 +1561,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
 
         let cache = AudioSyncedLyricsCache(directory: tempDir)
@@ -1605,7 +1605,7 @@ final class AudioSyncManagerTests: XCTestCase {
 
         // While chunk 1 is busy, feed 500 samples (5x targetFrames) starting at playback position 20.0.
         state.playbackAnchorPosition = 20.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         for batch in 0..<5 {
             fakeCapture.emit(samples: [Float](repeating: Float(batch + 1) * 0.1, count: chunkFrames), sampleRate: sampleRate)
         }
@@ -1677,7 +1677,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let fakeCapture = FakeAudioCapture()
@@ -1772,7 +1772,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let fakeCapture = FakeAudioCapture()
@@ -1795,7 +1795,7 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertTrue(started)
 
         // Emit half of a 1.0s chunk (50 of 100 frames) at position 10.0.
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         fakeCapture.emit(samples: [Float](repeating: 0.1, count: 50), sampleRate: 100.0)
         let firstBuffered = await waitUntil { manager.bufferedSampleCount == 50 }
         XCTAssertTrue(firstBuffered)
@@ -1831,7 +1831,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let fakeCapture = FakeAudioCapture()
@@ -1874,7 +1874,7 @@ final class AudioSyncManagerTests: XCTestCase {
     func testAlignerDropsQueuedPreSeekSamplesWhenBufferIsEmpty() async {
         let requests = await runEmptyBufferDiscontinuity { state in
             state.playbackAnchorPosition = 90.0
-            state.playbackAnchorDate = Date()
+            state.playbackAnchorInstant = PlaybackClock.now()
         }
         XCTAssertEqual(requests.count, 1)
         XCTAssertEqual(requests.first?.chunkStartTime ?? -1, 90.0, accuracy: 0.01)
@@ -1897,7 +1897,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let fakeCapture = FakeAudioCapture()
@@ -1933,7 +1933,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let fakeCapture = FakeAudioCapture()
@@ -1961,10 +1961,10 @@ final class AudioSyncManagerTests: XCTestCase {
 
         // Seek to 90 s, then to 140 s before the next buffer; the caller updates live state first.
         state.playbackAnchorPosition = 90.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         manager.handlePlaybackStateChanged(isPlaying: true, position: 90.0)
         state.playbackAnchorPosition = 140.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         manager.handlePlaybackStateChanged(isPlaying: true, position: 140.0)
 
         fakeCapture.emit(samples: [Float](repeating: 0.95, count: 100), sampleRate: 100.0)
@@ -1980,7 +1980,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         state.playbackRate = 2.0
         let cache = AudioSyncedLyricsCache(directory: tempDir)
@@ -2016,7 +2016,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let fakeCapture = FakeAudioCapture()
         let feed = LockedBox<[[RecognizedAudioWord]]>([])
@@ -2175,7 +2175,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let fakeCapture = FakeAudioCapture()
         let feed = LockedBox<[[RecognizedAudioWord]]>([])
@@ -2280,7 +2280,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let track = TrackInfo(
             id: "spotify:track:repeated-chorus", title: "Repeat", artist: "Artist", album: "",
@@ -2321,7 +2321,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let rate = ChromaTestAudio.sampleRate
         let audio = ChromaTestAudio.repeatedPhrase(transposeSecondBy: transposeSecondBy)
         let firstChunk = Array(audio[..<Int(12 * rate)])
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         capture.emit(samples: firstChunk, sampleRate: rate)
         let firstLocked = await waitUntil(timeout: 5) { cache.load(trackId: track.id)?.lockedLineIDs == [0] }
         XCTAssertTrue(firstLocked)
@@ -2329,17 +2329,17 @@ final class AudioSyncManagerTests: XCTestCase {
         state.playbackAnchorPosition = 12
         if captureGap > 0 {
             let preGap = Array(audio[Int(12 * rate)..<Int(15 * rate)])
-            state.playbackAnchorDate = Date()
+            state.playbackAnchorInstant = PlaybackClock.now()
             capture.emit(samples: preGap, sampleRate: rate, captureDelay: 0)
             let buffered = await waitUntil { manager.bufferedSampleCount == Int(3 * rate) }
             XCTAssertTrue(buffered)
             let postGap = Array(audio[Int((15 + captureGap) * rate)..<Int((24 + captureGap) * rate)])
             state.playbackAnchorPosition = 15 + captureGap
-            state.playbackAnchorDate = Date()
+            state.playbackAnchorInstant = PlaybackClock.now()
             capture.emit(samples: postGap, sampleRate: rate, captureDelay: 0)
         } else {
             let secondChunk = Array(audio[Int(12 * rate)..<Int(24 * rate)])
-            state.playbackAnchorDate = Date()
+            state.playbackAnchorInstant = PlaybackClock.now()
             capture.emit(samples: secondChunk, sampleRate: rate)
         }
         let processed = await waitUntil(timeout: 5) { manager.diagnostics.snapshot?.resultCount == 2 }
@@ -2507,7 +2507,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let capture = FakeAudioCapture()
         var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1)
         deps.launchLyricsAligner = { _, _ in FakeChunkEngine(attempted: [0], confident: []) { _ in [] } }
@@ -2544,7 +2544,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let capture = FakeAudioCapture()
         let processed = LockedBox<Int>(0)
         var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1)
@@ -2772,7 +2772,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let fakeCapture = FakeAudioCapture()
@@ -2865,7 +2865,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let fakeCapture = FakeAudioCapture()
         let recordedRequests = LockedBox<[AudioSyncManager.AudioChunkRequest]>([])
@@ -2904,7 +2904,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 50.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let fakeCapture = FakeAudioCapture()
         let deps = alignerDependencies(capture: fakeCapture, feed: LockedBox([]))
@@ -2927,7 +2927,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let fakeCapture = FakeAudioCapture()
         let words = ["Hello", "world", "from", "test"].enumerated().map {
@@ -2947,7 +2947,7 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertTrue(started)
 
         // One 6 s chunk: a note sung from 10 s to 12 s, then 4 s of silence.
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let rate = 16000
         let note = (0..<(2 * rate)).map { 0.5 * sin(2 * Float.pi * 440 * Float($0) / Float(rate)) }
         let audio = note + [Float](repeating: 0, count: 4 * rate)
@@ -3068,7 +3068,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 14.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
 
         let track = TrackInfo(id: "spotify:track:two-chunk-trim", title: "Trim", artist: "Artist", album: "", duration: 60, artworkURL: nil)
@@ -3145,7 +3145,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 8
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
 
         let track = sampleTrack()
@@ -3212,7 +3212,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
 
         let track = TrackInfo(id: "spotify:track:shifted-locked-blank", title: "BlankOrder", artist: "Artist", album: "", duration: 60, artworkURL: nil)
@@ -3400,7 +3400,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
 
         let capture = FakeAudioCapture()
@@ -3443,7 +3443,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
 
         let capture = FakeAudioCapture()
@@ -3487,7 +3487,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
 
         let track = TrackInfo(id: "spotify:track:many-blanks-bound", title: "ManyBlanks", artist: "Artist", album: "", duration: 60, artworkURL: nil)
@@ -3573,7 +3573,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
 
         let capture = FakeAudioCapture()
@@ -3624,7 +3624,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 5.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
 
         let track = TrackInfo(id: "spotify:track:envelope-resume", title: "Resume", artist: "Artist", album: "", duration: 60, artworkURL: nil)
@@ -3651,7 +3651,7 @@ final class AudioSyncManagerTests: XCTestCase {
 
         // Pause -> reload same track at t = 25.0 s -> emit second segment.
         state.playbackAnchorPosition = 25.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         manager.handleTrackLoaded(track: track, rawLines: sampleLines())
         let startedSecond = await waitUntil { manager.isLiveSyncActive && fakeCapture.startCount == 2 }
         XCTAssertTrue(startedSecond)
@@ -3676,7 +3676,7 @@ final class AudioSyncManagerTests: XCTestCase {
             let state = LyricsState(userDefaults: defaults)
             state.audioSyncEngine = .lyricsAlignment
             state.playbackAnchorPosition = 12.0
-            state.playbackAnchorDate = Date()
+            state.playbackAnchorInstant = PlaybackClock.now()
             state.isPlaying = true
 
             let track = TrackInfo(id: "spotify:track:bound-conflict", title: "Conflict", artist: "Artist", album: "", duration: 60, artworkURL: nil)
@@ -3756,7 +3756,7 @@ final class AudioSyncManagerTests: XCTestCase {
             let state = LyricsState(userDefaults: defaults)
             state.audioSyncEngine = .lyricsAlignment
             state.playbackAnchorPosition = 12.0
-            state.playbackAnchorDate = Date()
+            state.playbackAnchorInstant = PlaybackClock.now()
             state.isPlaying = true
 
             let track = TrackInfo(id: "spotify:track:bound-tight-valid", title: "TightValid", artist: "Artist", album: "", duration: 60, artworkURL: nil)
@@ -3915,7 +3915,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 16.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let fakeCapture = FakeAudioCapture()
         let freshLine1Words = [
             RecognizedAudioWord(text: "Beta", startTime: 16.0, duration: 0.3, confidence: 0.95, sourceLineId: 1),
@@ -3962,7 +3962,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 0.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let fakeCapture = FakeAudioCapture()
         let sparseWords = [
             RecognizedAudioWord(text: "Line", startTime: 3.0, duration: 0.2, confidence: 0.95, sourceLineId: 2),
@@ -4143,7 +4143,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.vocalIsolationMode = .on
         state.playbackAnchorPosition = 10
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let capture = FakeAudioCapture()
         let request = LockedBox<AudioSyncManager.AudioChunkRequest?>(nil)
@@ -4160,13 +4160,13 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertTrue(started)
 
         // The right-channel stem is silent before the 200 ms gap and audible after it.
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let firstHalf = [Float](repeating: 0.3, count: 24000)
         capture.emit(samples: firstHalf, sampleRate: 48000, side: firstHalf, captureDelay: 0)
         let buffered = await waitUntil { manager.bufferedSampleCount == firstHalf.count }
         XCTAssertTrue(buffered)
         state.playbackAnchorPosition = 10.7
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         capture.emit(samples: [Float](repeating: 0.5, count: 24000), sampleRate: 48000, side: firstHalf, captureDelay: 0)
         let processed = await waitForVocalIsolationChunk { manager.diagnostics.snapshot?.resultCount == 1 }
         XCTAssertTrue(processed)
@@ -4187,7 +4187,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let capture = FakeAudioCapture()
         let requests = LockedBox<[AudioSyncManager.AudioChunkRequest]>([])
@@ -4201,13 +4201,13 @@ final class AudioSyncManagerTests: XCTestCase {
         let started = await waitUntil { capture.startCount == 1 }
         XCTAssertTrue(started)
 
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let halfSecond = [Float](repeating: 0.3, count: 8000)
         capture.emit(samples: halfSecond, sampleRate: 16000, captureDelay: 0)
         let buffered = await waitUntil { manager.bufferedSampleCount == halfSecond.count }
         XCTAssertTrue(buffered)
         state.playbackAnchorPosition = 10.51
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         capture.emit(samples: halfSecond + halfSecond, sampleRate: 16000, captureDelay: 0, startsNewSpan: true)
 
         let processed = await waitUntil { requests.withLock(\.count) == 2 }
@@ -4228,7 +4228,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let fakeCapture = FakeAudioCapture()
         let observedPriority = LockedBox<TaskPriority?>(nil)
@@ -4836,7 +4836,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let capture = FakeAudioCapture()
         let source = [
@@ -4882,7 +4882,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let capture = FakeAudioCapture()
         let source = [
             LyricLine(id: 0, timestamp: 10.0, text: "Alpha beta", timingCorroborated: true),
@@ -5240,7 +5240,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let words = [
@@ -5265,7 +5265,7 @@ final class AudioSyncManagerTests: XCTestCase {
         // Emit steady audio with no vocal onset rise at 20.8 s.
         let rate = 16000
         let steady = (0..<(12 * rate)).map { index in Float(0.25) * sin(2 * Float.pi * 440 * Float(index) / Float(rate)) }
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         for second in 0..<12 {
             fakeCapture.emit(samples: Array(steady[(second * rate)..<((second + 1) * rate)]), sampleRate: Double(rate))
         }
@@ -5423,7 +5423,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = aligned[9].timestamp
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let launches = LockedBox<Int>(0)
         let capture = FakeAudioCapture()
         var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1.0)
@@ -5488,7 +5488,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 172.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let seenFinalRequests = LockedBox<[Bool]>([])
         let launches = LockedBox<Int>(0)
         let capture = FakeAudioCapture()
@@ -5539,7 +5539,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 100.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let cutting = DispatchSemaphore(value: 0)
         let seen = LockedBox<[(count: Int, isFinal: Bool)]>([])
         let capture = FakeAudioCapture()
@@ -5604,7 +5604,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 178.5
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let chunkStarted = LockedBox(false)
         let allowFinish = DispatchSemaphore(value: 0)
         let capture = FakeAudioCapture()
@@ -5650,7 +5650,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let launches = LockedBox<Int>(0)
         let capture = FakeAudioCapture()
         var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1.0)
@@ -5688,7 +5688,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 172.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let seenFinalRequests = LockedBox<[Bool]>([])
         let capture = FakeAudioCapture()
         var deps = makeDependencies(capture: capture, chunkDurationSeconds: 12.0)
@@ -5737,7 +5737,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 100.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let tailEntered = LockedBox(false)
         let allowTail = DispatchSemaphore(value: 0)
         let launches = LockedBox<Int>(0)
@@ -5794,7 +5794,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 19.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let engine = FakeChunkEngine(confident: [2], finishRun: { Self.words(for: source[2], at: 20.7) }, transcribe: { _ in [] })
         let capture = FakeAudioCapture()
         var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1.0)
@@ -5875,7 +5875,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 100.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let engine = FakeChunkEngine(confident: [], finishRun: { [] }, transcribe: { _ in [] })
         let capture = FakeAudioCapture()
         var deps = makeDependencies(capture: capture, chunkDurationSeconds: 12.0)
@@ -5937,7 +5937,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 100.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let seen = LockedBox<[(count: Int, start: Double, isFinal: Bool)]>([])
         let allowFirst = DispatchSemaphore(value: 0)
         let capture = FakeAudioCapture()
@@ -5991,7 +5991,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 172.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let entered = LockedBox(0)
         let engines = LockedBox<[FakeChunkEngine]>([])
         let allowTails = DispatchSemaphore(value: 0)
@@ -6053,7 +6053,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.isPlaying = true
         state.setLyricSourceChoice(.custom, for: trackB.id)
         state.playbackAnchorPosition = 172.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let tailEntered = LockedBox(false)
         let allowTail = DispatchSemaphore(value: 0)
         let capture = FakeAudioCapture()
@@ -6121,7 +6121,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 15.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let capture = FakeAudioCapture()
         var deps = makeDependencies(capture: capture, chunkDurationSeconds: 1.0)
         deps.launchLyricsAligner = { _, _ in FakeChunkEngine(attempted: [1, 2], confident: []) { _ in [] } }
@@ -6152,7 +6152,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 172.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let gateUsed = LockedBox(false)
         let discardEntered = LockedBox(false)
         let firstEngine = LockedBox<FakeChunkEngine?>(nil)
@@ -6206,7 +6206,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let fakeCapture = FakeAudioCapture()
         let transcribeCount = LockedBox(0)
@@ -6230,7 +6230,7 @@ final class AudioSyncManagerTests: XCTestCase {
 
         let prePauseHandler = try XCTUnwrap(fakeCapture.onAudioSamples)
         let stopCountBeforePause = fakeCapture.stopCount
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         // Emit 0.5 s of audible audio at 1000 Hz (50 frames in VocalEnvelope, half of a 1.0 s chunk).
         fakeCapture.emit(samples: [Float](repeating: 0.2, count: 500), sampleRate: 1000)
         let bufferedPrePause = await waitUntil { manager.bufferedSampleCount == 500 }
@@ -6284,7 +6284,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let fakeCapture = FakeAudioCapture()
         let firstStarted = expectation(description: "First chunk started")
@@ -6345,7 +6345,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let fakeCapture = FakeAudioCapture()
         let engine = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
@@ -6376,7 +6376,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let fakeCapture = FakeAudioCapture()
         let engine = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
@@ -6411,7 +6411,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let fakeCapture = FakeAudioCapture()
         let first = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
@@ -6463,7 +6463,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let fakeCapture = FakeAudioCapture()
         let engine = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
@@ -6501,7 +6501,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 19.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let requests = LockedBox<[AudioSyncManager.AudioChunkRequest]>([])
         let engine = FakeChunkEngine(
@@ -6583,7 +6583,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 19.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let requests = LockedBox<[AudioSyncManager.AudioChunkRequest]>([])
         let askedStarts = LockedBox<[Double]>([])
@@ -6680,7 +6680,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = false
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let fakeCapture = FakeAudioCapture()
         let transcribeCount = LockedBox(0)
@@ -6731,7 +6731,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.vocalIsolationMode = .on
         state.isPlaying = true
         state.playbackAnchorPosition = 5.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let fakeCapture = FakeAudioCapture()
         let releaseCount = LockedBox(0)
@@ -6825,7 +6825,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let source = threeLines()
@@ -6888,7 +6888,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         let track = sampleTrack()
@@ -6959,7 +6959,7 @@ final class AudioSyncManagerTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
 
         // The cache was built with the launch-time limit; a raised or lowered Settings limit must still apply.
         let cache = AudioSyncedLyricsCache(directory: tempDir, maxEntries: 1000)
@@ -7087,7 +7087,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
 
         let lines = threeLines()
@@ -7180,7 +7180,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.playbackAnchorPosition = 10.0
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         state.isPlaying = true
 
         let trackA = sampleTrack()

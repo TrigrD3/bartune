@@ -522,7 +522,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         state.setTrack(track, lyrics: [LyricLine(id: 0, timestamp: 10.0, text: "Line")])
         state.offsetSeconds = 1.5
         state.updatePlayback(isPlaying: true, position: 25.0, playbackRate: 1.0)
-        let halfSecondLater = state.playbackAnchorDate.addingTimeInterval(0.5)
+        let halfSecondLater = state.playbackAnchorInstant.addingTimeInterval(0.5)
 
         XCTAssertEqual(state.currentPlaybackPosition(at: halfSecondLater), 25.5, accuracy: 0.001)
     }
@@ -838,7 +838,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.loopMode, .line)
         XCTAssertEqual(model.activeLoopRange(), 10.0...14.0)
 
-        let t0 = Date()
+        let t0 = PlaybackClock.now()
         model.checkLoop(at: 14.1, now: t0)
         XCTAssertEqual(soughtTimes, [10.0])
         // Cooldown prevents spamming repeated seeks immediately.
@@ -1381,7 +1381,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         try await Task.sleep(nanoseconds: 40_000_000)
         model.loopMode = .line
         XCTAssertEqual(seekCalls, [50.0])
-        model.checkLoop(at: 10.0, now: Date().addingTimeInterval(1.0))
+        model.checkLoop(at: 10.0, now: PlaybackClock.now().addingTimeInterval(1.0))
         XCTAssertEqual(seekCalls, [50.0, 50.0])
         model.loopMode = .off
 
@@ -1515,11 +1515,11 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         try await Task.sleep(nanoseconds: 40_000_000)
         // Re-anchor inside [10.0, 11.0) right before entering line loop so entry never seeks even under CI load.
         state.playbackAnchorPosition = 10.2
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         seekCalls.removeAll()
         model.loopMode = .line
         XCTAssertTrue(seekCalls.isEmpty, "entering line loop inside range must not trigger an entry seek")
-        let t0 = Date()
+        let t0 = PlaybackClock.now()
         model.checkLoop(at: 11.05, now: t0)
         XCTAssertEqual(seekCalls, [10.0])
         // Still unacknowledged at +250 ms: does not stack another seek before the player responds.

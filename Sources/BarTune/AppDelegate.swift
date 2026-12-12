@@ -464,7 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let clockError = track.id == lastFetchedTrackId
             ? snapshot.sampledAt.flatMap { state.clockError(reportedPosition: snapshot.position, at: $0) }
             : nil
-        let anchorBefore = state.playbackAnchorDate
+        let anchorBefore = state.playbackAnchorInstant
 
         if track.id != lastFetchedTrackId {
             lastFetchedTrackId = track.id
@@ -494,17 +494,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             audioSyncManager.updateSourceBundle(for: track)
         }
 
-        let displayDate = Date()
+        let displayInstant = state.now()
         state.updatePlayback(
             isPlaying: snapshot.isPlaying,
             position: snapshot.position,
             playbackRate: snapshot.playbackRate,
             sampledAt: snapshot.sampledAt,
-            syncAt: snapshot.sampledAt.map { max($0, displayDate) }
+            syncAt: snapshot.sampledAt.map { max($0, displayInstant) }
         )
         if let clockError, snapshot.isPlaying {
             let roundTrip = (snapshot.roundTrip ?? 0) * 1000
-            let reanchored = state.playbackAnchorDate != anchorBefore
+            let reanchored = state.playbackAnchorInstant != anchorBefore
             Self.clockLogger.debug(
                 "clock track=\(track.id, privacy: .public) error_ms=\(clockError * 1000, format: .fixed(precision: 1), privacy: .public) rtt_ms=\(roundTrip, format: .fixed(precision: 1), privacy: .public) reanchored=\(reanchored, privacy: .public)"
             )

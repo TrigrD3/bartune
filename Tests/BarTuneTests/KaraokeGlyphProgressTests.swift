@@ -133,8 +133,8 @@ final class KaraokeGlyphProgressTests: XCTestCase {
         state.setTrack(track, lyrics: [LyricLine(id: 0, timestamp: 10, duration: 2, text: "iiii WWWW", words: words(["iiii ", "WWWW"]))])
         state.updatePlayback(isPlaying: true, position: 11.5)
 
-        let measured = state.liveProgress(at: state.playbackAnchorDate, font: font)
-        let characterShare = state.liveProgress(at: state.playbackAnchorDate)
+        let measured = state.liveProgress(at: state.playbackAnchorInstant, font: font)
+        let characterShare = state.liveProgress(at: state.playbackAnchorInstant)
 
         XCTAssertNotEqual(measured, characterShare, accuracy: 0.05)
     }
@@ -188,7 +188,7 @@ final class KaraokeGlyphProgressTests: XCTestCase {
         state.setTrack(track, lyrics: lines)
         state.updatePlayback(isPlaying: true, position: 10.0)
         // Simulate 20 seconds elapsing while reports stay within the clock deadband and retain the anchor.
-        state.playbackAnchorDate = Date().addingTimeInterval(-20.0)
+        state.playbackAnchorInstant = PlaybackClock.now().addingTimeInterval(-20.0)
         state.updatePlayback(isPlaying: true, position: 30.02)
         XCTAssertEqual(state.playbackAnchorPosition, 10.0, "deadband must retain the earlier anchor")
         XCTAssertEqual(state.currentLineId, 1)
@@ -214,10 +214,10 @@ final class KaraokeGlyphProgressTests: XCTestCase {
         state.setTrack(track, lyrics: [LyricLine(id: 0, timestamp: 0, text: "line")])
 
         state.updatePlayback(isPlaying: true, position: 20.0)
-        let anchorDate = state.playbackAnchorDate
+        let anchorInstant = state.playbackAnchorInstant
 
         state.updatePlayback(isPlaying: true, position: 20.05)
-        XCTAssertEqual(state.playbackAnchorDate, anchorDate, "a 50 ms report is jitter")
+        XCTAssertEqual(state.playbackAnchorInstant, anchorInstant, "a 50 ms report is jitter")
         XCTAssertEqual(state.playbackAnchorPosition, 20.0)
 
         state.updatePlayback(isPlaying: true, position: 20.3)

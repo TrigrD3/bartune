@@ -128,7 +128,7 @@ final class LineTransitionTests: XCTestCase {
             line: line,
             nextTimestamp: 14.5,
             anchorPosition: state.playbackAnchorPosition,
-            anchorDate: state.playbackAnchorDate,
+            anchorInstant: state.playbackAnchorInstant,
             playbackRate: state.playbackRate,
             offsetSeconds: state.offsetSeconds,
             outputLatencyCompensation: state.activeOutputLatencyCompensation,

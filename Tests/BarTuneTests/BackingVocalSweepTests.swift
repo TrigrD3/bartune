@@ -187,7 +187,7 @@ final class BackingVocalSweepTests: XCTestCase {
             lyrics: lines
         )
 
-        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t0 = PlaybackClock.now()
         // At 1.0s, next boundary is backing start at 6.0s (5.0s away, > 2.0s).
         state.updatePlayback(isPlaying: true, position: 1.0, sampledAt: t0)
         let toBackingStart = state.nextLineTransitionInterval(at: t0)
@@ -214,7 +214,7 @@ final class BackingVocalSweepTests: XCTestCase {
             lyrics: lines
         )
 
-        let t0 = Date()
+        let t0 = PlaybackClock.now()
         state.updatePlayback(isPlaying: true, position: 12.0, playbackRate: 1.0, sampledAt: t0)
         XCTAssertEqual(state.activeLine?.id, 0)
 
@@ -281,7 +281,7 @@ final class BackingVocalSweepTests: XCTestCase {
         )
 
         // Anchor at 11.0s, then advance clock past 12.0s without another poll.
-        let pastAnchor = Date().addingTimeInterval(-1.5)
+        let pastAnchor = PlaybackClock.now().addingTimeInterval(-1.5)
         state.updatePlayback(isPlaying: true, position: 11.0, playbackRate: 1.0, sampledAt: pastAnchor)
         XCTAssertEqual(state.nextLineTransitionInterval(), 0.02)
     }

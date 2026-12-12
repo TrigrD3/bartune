@@ -915,7 +915,7 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
         state.playbackAnchorPosition = 178.75
-        state.playbackAnchorDate = Date()
+        state.playbackAnchorInstant = PlaybackClock.now()
         let capture = StubAudioCapture()
         let started = expectation(description: "Process tap capture started")
         capture.onStart = { started.fulfill() }

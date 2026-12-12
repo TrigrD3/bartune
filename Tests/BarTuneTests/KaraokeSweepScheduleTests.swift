@@ -333,7 +333,7 @@ final class KaraokeSweepScheduleTests: XCTestCase {
         )
         state.setTrack(track, lyrics: [line])
 
-        let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        let t0 = PlaybackClock.now()
         state.updatePlayback(isPlaying: true, position: 10.2, playbackRate: 1.0, sampledAt: t0)
 
         func makeKey(line overrideLine: LyricLine? = nil) -> KaraokeSweepSchedule.ScheduleKey {
@@ -341,7 +341,7 @@ final class KaraokeSweepScheduleTests: XCTestCase {
                 line: overrideLine ?? state.activeLine ?? line,
                 nextTimestamp: state.activeLineNextTimestamp,
                 anchorPosition: state.playbackAnchorPosition,
-                anchorDate: state.playbackAnchorDate,
+                anchorInstant: state.playbackAnchorInstant,
                 playbackRate: state.playbackRate,
                 offsetSeconds: state.offsetSeconds,
                 outputLatencyCompensation: state.activeOutputLatencyCompensation,
