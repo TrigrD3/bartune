@@ -598,7 +598,7 @@ final class AppUpdaterTests: XCTestCase {
 
         let headers = capturedHeaders.withLock { $0 }
         XCTAssertEqual(headers["Accept"], "application/vnd.github+json")
-        XCTAssertEqual(headers["User-Agent"], "BarTune/0.3.0")
+        XCTAssertEqual(headers["User-Agent"], "BarTune/0.3.0 (macOS)")
 
         await outdatedModel.downloadLatestUpdate()?.value
         guard case let .failed(_, failedRelease) = outdatedModel.state else {

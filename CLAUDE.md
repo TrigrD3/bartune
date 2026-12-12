@@ -22,6 +22,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   LyricsMatcher.swift      # NetEase & LRCLIB candidate ranking (title/artist/duration match, karaoke/cover/remix and instrumental detection) and fan-annotated line cleanup
   LyricsDiskCache.swift    # On-disk lyrics & translation cache (song limit, default 1000), in-memory LRU cache, per-song cache removal
   LyricsTranslator.swift   # Lyric line translation on the Mac via Apple's Translation framework (macOS 26+, downloaded language pairs only), else Google Translate's `translate_a/single` endpoint, with memory & disk caches
+  HTTPUserAgent.swift      # `URLRequest.setBarTuneUserAgent(version:)`, the one place requests set `BarTune/<version> (macOS)`
   CustomLyricsStore.swift  # Application Support persistence for user-timed Custom lyrics & per-song source resolution
   LyricTimingSession.swift # Pure tap-stamping, word-splitting, nudging & duration-derivation model for the timing editor
   LyricTimingEditorView.swift # Manual Lyric Timing Editor window (tap-to-time lines/words on the heard clock, player position − output latency, while seeks stay in player time; fine-tune, per-song source picker, snapshot undo/redo ⌘Z/⇧⌘Z)
@@ -47,6 +48,7 @@ Casks/
 scripts/
   lint.sh                  # Runs SwiftFormat (--lint) and SwiftLint (strict via .swiftlint.yml); --files lints only given or changed Swift files; --repo-only runs the repository checks (see Enforced Rules)
   check-claude-map.sh      # Fails when a file under Sources/BarTune, scripts or .github/{workflows,scripts} has no line in this map, or the map names a missing Swift file
+  check-min-macos.sh       # Fails when a doc states a macOS version below Package.swift's minimum, or build.sh's LSMinimumSystemVersion differs from it
   convert-lyrics-aligner.py # Builds LyricsAligner.mlpackage (MMS forced-aligner → Core ML, 8-bit), the older Lyrics Alignment model
   convert-music-lyrics-aligner.py # Builds the Neural Engine and GPU alignment models (w2v-BERT 2.0 music lyrics CTC → Core ML, 8-bit) users pick between
   convert-vocal-separator.py # Converts SigSep Open-Unmix UMX-HQ vocals-only model to an 8-bit Core ML package for optional vocal isolation (macOS 14+)
@@ -186,7 +188,7 @@ swiftformat Sources Tests
 
 ## Critical Notes
 
-- **Minimum OS & Swift:** `Package.swift` targets `.macOS(.v13)` with `swift-tools-version: 5.9`; `build.sh` sets `LSMinimumSystemVersion` to `13.0`. CI and release workflows run on `macos-26` (Apple Silicon).
+- **Minimum OS & Swift:** `Package.swift` targets `.macOS(.v13)` with `swift-tools-version: 5.9`; `build.sh` sets `LSMinimumSystemVersion` to `13.0` (`scripts/check-min-macos.sh` checks `build.sh` and docs against `Package.swift`). CI and release workflows run on `macos-26` (Apple Silicon).
 - **Linting:** CI runs `bash scripts/lint.sh --format-only` and `swiftlint lint`; `strict: true` in `.swiftlint.yml` makes warnings fail every run, so no `--strict` flag is needed. Run `bash scripts/lint.sh` locally before committing Swift changes. `swiftlint_version` in `.swiftlint.yml` pins SwiftLint (any other version refuses to run) and CI installs that release's checksum-verified binary, so a SwiftLint bump changes `.swiftlint.yml` and `SWIFTLINT_VERSION`/`SWIFTLINT_SHA256` in `ci.yml` together. `force_try` is on, so build regexes written in source with `NSRegularExpression.literal(pattern:options:)`, which stops with a `fatalError` on an invalid pattern.
 - **Permissions:** BarTune is an `LSUIElement` menu-bar utility that requires macOS Automation (`NSAppleEventsUsageDescription`) access to query Spotify, Apple Music, and supported browsers (browsers also need *Allow JavaScript from Apple Events* enabled).
 - **Signing keeps permissions:** macOS ties Screen & System Audio Recording and Speech grants to the signing certificate (ad hoc: to the exact binary). `build.sh` re-signs with the certificate `/Applications/BarTune.app` already carries, else Developer ID, else Apple Development; CI DMGs (and the in-app updater's main-channel builds) are ad-hoc, so installing one over a locally signed app, or the reverse, asks for those permissions again.
@@ -200,3 +202,5 @@ Each rule below fails a check instead of waiting for review. `bash scripts/lint.
 | Rule | Enforced by |
 |---|---|
 | Every file under `Sources/BarTune`, `scripts`, `.github/workflows` and `.github/scripts` has a Project Structure line, and the map names no missing Swift file | `scripts/check-claude-map.sh` (`lint.sh --repo-only`) |
+| No doc states a macOS version below `Package.swift`'s minimum, and `build.sh`'s `LSMinimumSystemVersion` equals it | `scripts/check-min-macos.sh` (`lint.sh --repo-only`) |
+| Requests set the User-Agent only with `URLRequest.setBarTuneUserAgent(version:)` (`HTTPUserAgent.swift`) | SwiftLint `user_agent_owner` |

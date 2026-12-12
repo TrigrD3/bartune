@@ -75,11 +75,6 @@ actor LyricsTranslator {
     /// Which route (on-device or Google) translated each batch.
     private static let logger = Logger(subsystem: "com.arya.BarTune", category: "translation")
 
-    private static let userAgent: String = {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-        return "BarTune/\(version) (macOS)"
-    }()
-
     /// Apple's Translation framework on macOS 26+, only for language pairs already downloaded to the Mac.
     static let appleOnDeviceTranslator: OnDeviceTranslator = { texts, target in
         #if canImport(Translation) && compiler(>=6.2)
@@ -343,7 +338,7 @@ actor LyricsTranslator {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setBarTuneUserAgent()
 
         do {
             let (data, response) = try await dataLoader(request)
