@@ -547,8 +547,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
             cache: syncCache,
             dependencies: AudioSyncManager.Dependencies(
                 capture: NoopAudioCapture(),
-                hasScreenCaptureAccess: { false },
-                requestScreenCaptureAccess: {},
                 chunkDurationSeconds: 12.0,
                 launchLyricsAligner: { _, _ in nil }
             )

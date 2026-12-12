@@ -87,7 +87,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>BarTuneReleaseChannel</key>
     <string>$RELEASE_CHANNEL</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>14.2</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>

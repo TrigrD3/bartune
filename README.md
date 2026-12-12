@@ -16,7 +16,7 @@
   <a href="https://github.com/TrigrD3/bartune/actions/workflows/secret-scan.yml"><img src="https://github.com/TrigrD3/bartune/actions/workflows/secret-scan.yml/badge.svg" alt="Secret Scan" /></a>
   <a href="https://coderabbit.ai"><img src="https://img.shields.io/coderabbit/prs/github/TrigrD3/bartune?utm_source=oss&utm_medium=github&utm_campaign=TrigrD3%2Fbartune&labelColor=171717&color=FF570A&label=CodeRabbit" alt="CodeRabbit Pull Request Reviews" /></a>
   <br/>
-  <img src="https://img.shields.io/badge/macOS-13.0%2B-black?logo=apple" alt="macOS 13+" />
+  <img src="https://img.shields.io/badge/macOS-14.2%2B-black?logo=apple" alt="macOS 14.2+" />
   <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white" alt="Swift 5.9+" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="GPLv3 License" /></a>
 </p>
@@ -48,7 +48,7 @@ Most desktop lyrics apps float over your editor, browser tabs, or terminal. **Ba
 
 ### Homebrew (Recommended)
 
-Requires **macOS 13.0 (Ventura)+** on **Apple Silicon** (Intel Macs can build from source below).
+Requires **macOS 14.2 (Sonoma)+** on **Apple Silicon** (Intel Macs can build from source below).
 
 ```bash
 brew install --cask TrigrD3/tap/bartune
@@ -56,7 +56,7 @@ brew install --cask TrigrD3/tap/bartune
 
 ### Build from Source
 
-Requires **macOS 13.0 (Ventura)+** and **Swift 5.9+** (Xcode or Xcode Command Line Tools).
+Requires **macOS 14.2 (Sonoma)+** and **Swift 5.9+** (Xcode or Xcode Command Line Tools).
 
 ```bash
 git clone https://github.com/TrigrD3/bartune.git
@@ -76,14 +76,14 @@ BarTune runs as a lightweight menu bar utility (`LSUIElement`) with a 7-pane nat
 | **Appearance** | Live Preview, Theme (*System*, *Album Accent*, *Album Tint*; Sung Text Color presets & custom), Bar (Background Opacity, Corner Radius, Show Track Title), Text (Font, Weight, Size), Visualizer (Show & Animate, Style *Bars / Wave / Dots / Vinyl / Note*, Color, Width) |
 | **Animation** | Karaoke Sweep Highlight with Sung Text Glow, Word Pop and Typing Caret (disabled while the sweep is off), Line Transition (*Subtle*, *Slide*, *Blur Fade*, *Pop*, *Push*, *None*; Speed, Start Early), Smoothness (*Low CPU 15fps* vs *High Precision* at 30, 60 or 120 fps, capped to what the display can show) |
 | **Lyrics** | Translation & Target Language, Romanization (*Japanese / Korean / Chinese*), Timing (offset for the current track's fetched lyrics, output latency compensation), **Edit Lyric Timing…** |
-| **Audio Sync** | Sync lyrics to the song's audio (Lyrics Alignment), status, Screen & System Audio Recording permission, Re-sync Current Track, per-syllable highlighting, lyrics-bar sync badge, Models (required alignment model, Neural Engine or GPU with a preferred-model picker, and optional vocal isolation model, each with Download and Remove; Isolate Vocals *Off / Automatic / On*, default Off, where Automatic and On need the vocal isolation model and Off is always available), collapsed **Advanced** section with diagnostics and model licences |
+| **Audio Sync** | Sync lyrics to the song's audio (Lyrics Alignment), status, System Audio Recording permission, Re-sync Current Track, per-syllable highlighting, lyrics-bar sync badge, Models (required alignment model, Neural Engine or GPU with a preferred-model picker, and optional vocal isolation model, each with Download and Remove; Isolate Vocals *Off / Automatic / On*, default Off, where Automatic and On need the vocal isolation model and Off is always available), collapsed **Advanced** section with diagnostics and model licences |
 | **Storage** | Cached song & audio-synced counts, storage usage, cache limit, Reveal in Finder, **Clear Audio Sync Cache** and **Clear Offline Cache** (grouped apart, each confirmed), searchable **Cached Songs** list (inspect, reveal in Finder, remove) |
 | **About** | Installed version, **Update Channel** (*Stable* releases or *Latest from main*), **Check for Updates**, DMG download verified by SHA-256 and BarTune's release signature, with **Install & Relaunch** (in-place update for non-Homebrew installs; `Reveal in Finder` / `Open DMG` for Homebrew installs), GitHub links, collapsed **Diagnostics** section with live & average CPU/memory usage. Also reachable from the version label under the sidebar. |
 
 ## Permissions
 
 - **Automation (Spotify / Apple Music / Browsers):** On first launch, macOS prompts for Automation access so BarTune can read the current track and playback position. Manage this anytime under **System Settings → Privacy & Security → Automation**.
-- **Screen & System Audio Recording (Optional):** Only needed if you turn on **Sync lyrics to the song's audio** (*Audio Sync* pane). BarTune captures system playback audio only — never your microphone.
+- **System Audio Recording (Optional):** Only needed if you turn on **Sync lyrics to the song's audio** (*Audio Sync* pane). BarTune captures system playback audio only — never your microphone.
 - **Browser Music (Optional):** To read playback from YouTube Music or web players, enable **Allow JavaScript from Apple Events** once in your browser:
   - **Chrome / Arc / Brave / Edge:** *View → Developer → Allow JavaScript from Apple Events*
   - **Safari:** *Safari → Settings → Advanced → Show features for web developers*, then *Develop → Allow JavaScript from Apple Events*
@@ -92,7 +92,7 @@ BarTune runs as a lightweight menu bar utility (`LSUIElement`) with a 7-pane nat
 
 Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, Conventional Commits, and testing guidelines.
 
-The audio-sync pipeline includes optional vocal isolation for Lyrics Alignment on macOS 14 or later. BarTune uses SigSep's Open-Unmix UMX-HQ vocals-only model (5.96 MB download), with 8-bit Core ML weights and a spectral mask applied in Swift. In *Automatic* mode it runs only for tracks whose saved alignment locked under 40% of at least 10 attempted lines, including when that track is re-synced. If the model is unavailable or isolation fails, alignment continues with the full mix. Build the model package with `scripts/convert-vocal-separator.py`, following the local setup and usage pattern in `scripts/convert-lyrics-aligner.py`.
+The audio-sync pipeline includes optional vocal isolation for Lyrics Alignment. BarTune uses SigSep's Open-Unmix UMX-HQ vocals-only model (5.96 MB download), with 8-bit Core ML weights and a spectral mask applied in Swift. In *Automatic* mode it runs only for tracks whose saved alignment locked under 40% of at least 10 attempted lines, including when that track is re-synced. If the model is unavailable or isolation fails, alignment continues with the full mix. Build the model package with `scripts/convert-vocal-separator.py`, following the local setup and usage pattern in `scripts/convert-lyrics-aligner.py`.
 
 ## License
 
