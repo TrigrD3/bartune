@@ -72,6 +72,8 @@ jobs:
         run: bash scripts/lint.sh --format-only
       - name: SwiftLint
         run: swiftlint lint --reporter github-actions-logging
+      - name: Mutation script tests
+        run: python3 -m unittest -v scripts/test_mutation_check.py
 
   test:
     needs: changes
@@ -107,3 +109,31 @@ jobs:
           fail_ci_if_error: false
       - name: Verify .app bundle build
         run: ./build.sh
+
+  mutation:
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Plan diff-scoped mutants
+        id: plan
+        run: |
+          git rev-parse --verify "origin/${{ github.base_ref }}" >/dev/null 2>&1 || git fetch --no-tags origin "${{ github.base_ref }}"
+          python3 scripts/mutation-check.py --base "origin/${{ github.base_ref }}" --head HEAD --check-plan >> "$GITHUB_OUTPUT"
+      - name: Cache SwiftPM build
+        if: steps.plan.outputs.has_mutants == 'true'
+        uses: actions/cache@v6
+        with:
+          path: .build
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+      - name: Run diff-scoped mutation check
+        if: steps.plan.outputs.has_mutants == 'true'
+        run: python3 scripts/mutation-check.py --base "origin/${{ github.base_ref }}" --head HEAD

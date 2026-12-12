@@ -89,7 +89,7 @@ All new features and bug fixes that change runtime behaviour must include unit t
 swift test
 ```
 
-A test counts when it fails without your change:
+A test counts when it fails without your change (enforced on PRs by `python3 scripts/mutation-check.py` and the CI `mutation` job; run it locally against `origin/main` before pushing, and mark genuinely untestable lines like logging with `// mutation-exempt: <reason>, expires YYYY-MM-DD, approved by @<owner>`):
 - For a bug fix, revert the fix and confirm the new test goes red, then passes with the fix restored.
 - For something new (a type, a setting, a code path), a full revert is not that check: it also removes the new type, so its own tests fail even when nothing calls it. Replace the one line that carries the change into the running app (the argument that passes a new setting on, the condition that gates the new path) with a constant that still compiles, and confirm a test goes red; a build error does not count.
 - Name that line and the test that went red in the PR template's **Tests** section, and fill in its "Not checked" line. A change with no behaviour to test (docs, CI, a pure refactor) writes "n/a" there.
