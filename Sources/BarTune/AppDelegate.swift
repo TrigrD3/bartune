@@ -359,11 +359,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(offsetHeader)
         self.offsetMenuItem = offsetHeader
 
-        let earlierItem = NSMenuItem(title: "Lyrics Earlier (+0.5s)", action: #selector(nudgeEarlier), keyEquivalent: "")
+        let earlierItem = NSMenuItem(title: "Lyrics 0.5s Earlier", action: #selector(nudgeEarlier), keyEquivalent: "")
         earlierItem.target = self
         menu.addItem(earlierItem)
 
-        let laterItem = NSMenuItem(title: "Lyrics Later (-0.5s)", action: #selector(nudgeLater), keyEquivalent: "")
+        let laterItem = NSMenuItem(title: "Lyrics 0.5s Later", action: #selector(nudgeLater), keyEquivalent: "")
         laterItem.target = self
         menu.addItem(laterItem)
 
