@@ -208,7 +208,7 @@ final class KaraokeSweepNSView: NSView {
     }
 
     override func accessibilityLabel() -> String? {
-        accessibilityLyricText.isEmpty ? nil : accessibilityLyricText
+        nil
     }
 
     override func accessibilityValue() -> Any? {
