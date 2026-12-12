@@ -31,7 +31,7 @@ No behaviour to test (docs, CI, pure refactor): write "n/a". See CONTRIBUTING.md
       already on `main` into this branch and the review reads it commit by commit:
       `git fetch https://github.com/TrigrD3/bartune main && git rebase FETCH_HEAD`
       (the URL spelled out because in a fork clone `origin` is your fork)
-- [ ] `bash scripts/lint.sh` is clean (CI runs SwiftFormat `--lint` and SwiftLint `--strict`)
+- [ ] `bash scripts/lint.sh` is clean (CI runs SwiftFormat `--lint` and SwiftLint in strict mode)
 - [ ] Tests pass: `swift test`
 - [ ] `./build.sh` packages `BarTune.app` cleanly
 - [ ] Conventional Commits, one logical change per commit

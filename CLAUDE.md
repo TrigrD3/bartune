@@ -43,7 +43,7 @@ Tests/BarTuneTests/        # XCTest unit tests (LRCParserTests, BrowserMediaPars
 Casks/
   bartune.rb               # Homebrew Cask template synced to TrigrD3/homebrew-tap on v* tags
 scripts/
-  lint.sh                  # Runs SwiftFormat (--lint) and SwiftLint (--strict)
+  lint.sh                  # Runs SwiftFormat (--lint) and SwiftLint (strict via .swiftlint.yml)
   convert-lyrics-aligner.py # Builds LyricsAligner.mlpackage (MMS forced-aligner → Core ML, 8-bit), the older Lyrics Alignment model
   convert-music-lyrics-aligner.py # Builds the Neural Engine and GPU alignment models (w2v-BERT 2.0 music lyrics CTC → Core ML, 8-bit) users pick between
   convert-vocal-separator.py # Converts SigSep Open-Unmix UMX-HQ vocals-only model to an 8-bit Core ML package for optional vocal isolation (macOS 14+)
@@ -173,7 +173,7 @@ swiftformat Sources Tests
 ## Critical Notes
 
 - **Minimum OS & Swift:** `Package.swift` targets `.macOS(.v13)` with `swift-tools-version: 5.9`; `build.sh` sets `LSMinimumSystemVersion` to `13.0`. CI and release workflows run on `macos-26` (Apple Silicon).
-- **Linting:** CI runs `bash scripts/lint.sh --format-only` and `swiftlint lint --strict`. Run `bash scripts/lint.sh` locally before committing Swift changes. `swiftlint_version` in `.swiftlint.yml` pins SwiftLint (any other version refuses to run) and CI installs that release's checksum-verified binary, so a SwiftLint bump changes `.swiftlint.yml` and `SWIFTLINT_VERSION`/`SWIFTLINT_SHA256` in `ci.yml` together.
+- **Linting:** CI runs `bash scripts/lint.sh --format-only` and `swiftlint lint`; `strict: true` in `.swiftlint.yml` makes warnings fail every run, so no `--strict` flag is needed. Run `bash scripts/lint.sh` locally before committing Swift changes. `swiftlint_version` in `.swiftlint.yml` pins SwiftLint (any other version refuses to run) and CI installs that release's checksum-verified binary, so a SwiftLint bump changes `.swiftlint.yml` and `SWIFTLINT_VERSION`/`SWIFTLINT_SHA256` in `ci.yml` together.
 - **Permissions:** BarTune is an `LSUIElement` menu-bar utility that requires macOS Automation (`NSAppleEventsUsageDescription`) access to query Spotify, Apple Music, and supported browsers (browsers also need *Allow JavaScript from Apple Events* enabled).
 - **Signing keeps permissions:** macOS ties Screen & System Audio Recording and Speech grants to the signing certificate (ad hoc: to the exact binary). `build.sh` re-signs with the certificate `/Applications/BarTune.app` already carries, else Developer ID, else Apple Development; CI DMGs (and the in-app updater's main-channel builds) are ad-hoc, so installing one over a locally signed app, or the reverse, asks for those permissions again.
 - **Locale-safe AppleScript parsing:** Playback position parsing must handle comma-decimal locales (`en_ID`, `de_DE`, `uk_UA`, etc.).

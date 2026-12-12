@@ -14,5 +14,5 @@ fi
 
 if [[ "$MODE" == "--lint-only" || "$MODE" == "all" ]]; then
     echo "==> Running SwiftLint..."
-    swiftlint lint --strict
+    swiftlint lint
 fi
