@@ -636,7 +636,7 @@ final class SpotifyMonitor {
     }
 
     private func updatePollTimer(isPlaying: Bool) {
-        // Event-driven via DistributedNotificationCenter; progressively back off when idle (5s -> 8s).
+        // Event-driven via DistributedNotificationCenter; progressively back off when idle (5s -> 8s -> 15s).
         let desiredInterval: TimeInterval
         if isPlaying {
             consecutiveIdlePolls = 0
