@@ -1,5 +1,7 @@
 # Changelog
 
+Release notes for every version are on [GitHub Releases](https://github.com/TrigrD3/bartune/releases). This file stopped at 0.4.0 and is no longer updated.
+
 ## [0.4.0](https://github.com/TrigrD3/bartune/compare/v0.3.0...v0.4.0) (2026-11-21)
 
 
