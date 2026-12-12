@@ -361,8 +361,12 @@ struct SettingsView: View {
 
     private var generalTab: some View {
         Form {
-            Section("Startup") {
+            Section {
                 Toggle("Launch BarTune at Login", isOn: $state.launchAtLogin)
+            } header: {
+                Text("Startup")
+            } footer: {
+                Text("Open BarTune again from Spotlight or Finder to show Settings.")
             }
 
             Section {
