@@ -28,7 +28,7 @@ swift test
 bash scripts/lint.sh
 ```
 
-Enable the repository's local git hooks once per clone: `commit-msg` checks the Conventional Commits format, and `pre-commit` runs `bash scripts/lint.sh --files` on what you staged of your Swift files, so it needs SwiftLint and SwiftFormat installed:
+Enable the repository's local git hooks once per clone: `commit-msg` checks the Conventional Commits format, and `pre-commit` runs `bash scripts/lint.sh --repo-only --staged` (see [`CLAUDE.md`](CLAUDE.md) → Enforced Rules) and then `bash scripts/lint.sh --files` on what you staged of your Swift files, so it needs SwiftLint and SwiftFormat installed:
 
 ```bash
 git config core.hooksPath scripts/hooks

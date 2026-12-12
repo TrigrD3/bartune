@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
-# Usage: lint.sh [--format-only | --lint-only | --files [path ...]]
+# Usage: lint.sh [--format-only | --lint-only | --repo-only [--staged] | --files [path ...]]
 # --files lints only the given Swift files, or with no paths the ones changed since HEAD
 # (staged, unstaged or untracked), with the same SwiftFormat and SwiftLint config.
+# --repo-only runs the repository checks (CLAUDE.md map), which need only bash and git;
+# --staged checks what the next commit holds instead of the working tree.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 
 MODE="${1:-all}"
+
+run_repo_checks() {
+    echo "==> Checking the CLAUDE.md project map..."
+    bash "$SCRIPT_DIR/check-claude-map.sh" "$@"
+}
+
+if [[ "$MODE" == "--repo-only" ]]; then
+    shift
+    run_repo_checks "$@"
+    exit 0
+fi
 
 if [[ "$MODE" == "--files" ]]; then
     shift
@@ -53,4 +66,8 @@ fi
 if [[ "$MODE" == "--lint-only" || "$MODE" == "all" ]]; then
     echo "==> Running SwiftLint..."
     swiftlint lint
+fi
+
+if [[ "$MODE" == "all" ]]; then
+    run_repo_checks
 fi
