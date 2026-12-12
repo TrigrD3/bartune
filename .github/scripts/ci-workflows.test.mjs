@@ -208,6 +208,15 @@ test('export-coverage.sh fails visibly when test binary, profdata, or LCOV outpu
   }
 });
 
+test('ci.yml mutation job checks PR diff with contents: read and full fetch-depth', () => {
+  const ci = readWorkflow('ci.yml');
+  const mutationJob = extractJobBlock(ci, 'mutation');
+  assert.match(mutationJob, /^\s{4}permissions:\s*$/m);
+  assert.match(mutationJob, /^\s{6}contents:\s*read\s*$/m);
+  assert.match(mutationJob, /fetch-depth:\s*0/);
+  assert.match(mutationJob, /scripts\/mutation-check\.py/);
+});
+
 test('release.yml publish-stable builds descriptive release notes with PR read permissions', () => {
   const release = readWorkflow('release.yml');
   const publishJob = extractJobBlock(release, 'publish-stable');
