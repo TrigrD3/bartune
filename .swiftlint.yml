@@ -126,3 +126,11 @@ custom_rules:
     regex: 'NSRegularExpression\('
     message: "Use NSRegularExpression.literal(pattern:options:) in Models.swift: try? hides an invalid pattern and try! is banned."
     severity: error
+
+  menu_safe_scheduling:
+    name: "Menu-safe main-thread scheduling"
+    included: 'Sources/.*\.swift'
+    excluded: 'Sources/BarTune/MainModeScheduling\.swift'
+    regex: 'Timer\.scheduledTimer|Timer\.publish\(|receive\(on: *RunLoop\.main|scheduler: *RunLoop\.main|RunLoop\.main\.add\('
+    message: "Use MainModeScheduling.scheduledTimer(...) or .receive(on: MainModeScheduling.scheduler) in MainModeScheduling.swift: .default-mode timers and RunLoop.main deliveries stop while a menu is open."
+    severity: error

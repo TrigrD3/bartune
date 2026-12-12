@@ -2254,7 +2254,12 @@ private struct CachedSongFileSheet: View {
 @MainActor
 final class ResourceMetricsModel: ObservableObject {
     @Published var tracker = ResourceMetricsTracker()
+    private let sampleInterval: TimeInterval
     private var timer: Timer?
+
+    init(sampleInterval: TimeInterval = 2.0) {
+        self.sampleInterval = sampleInterval
+    }
 
     func sample() {
         let metrics = AppResourceMetrics.sample()
@@ -2264,13 +2269,15 @@ final class ResourceMetricsModel: ObservableObject {
     func startSampling() {
         guard timer == nil else { return }
         sample()
-        let t = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        timer = MainModeScheduling.scheduledTimer(
+            timeInterval: sampleInterval,
+            repeats: true,
+            tolerance: sampleInterval * 0.15
+        ) { [weak self] _ in
             Task { @MainActor in
                 self?.sample()
             }
         }
-        t.tolerance = 0.3
-        timer = t
     }
 
     func stopSampling() {

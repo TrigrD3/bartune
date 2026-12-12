@@ -206,3 +206,4 @@ Each rule below fails a check instead of waiting for review. `bash scripts/lint.
 | Requests set the User-Agent only with `URLRequest.setBarTuneUserAgent(version:)` (`HTTPUserAgent.swift`) | SwiftLint `user_agent_owner` |
 | No `SendableClosureCaptures` warnings in `Sources/` or `Tests/` | `-Xswiftc -Werror -Xswiftc SendableClosureCaptures` (`lint.sh`, `build.sh`, CI `test` job) |
 | Regexes written in source use `NSRegularExpression.literal(pattern:options:)` (`Models.swift`) | SwiftLint `regex_literal_helper` |
+| Main-thread timers and Combine deliveries stay active while menus are open (`MainModeScheduling.swift`) | SwiftLint `menu_safe_scheduling` |
