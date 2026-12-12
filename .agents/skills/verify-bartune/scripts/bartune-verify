@@ -1,0 +1,526 @@
+#!/usr/bin/env bash
+# Builds, launches, drives and cleans up BarTune Dev, an isolated debug copy of BarTune, for verification.
+# Run with no arguments for usage. It only ever touches the process it launched, found by PID file and path.
+set -euo pipefail
+
+SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(git -C "$SKILL_DIR" rev-parse --show-toplevel)"
+VERIFY_DIR="${BARTUNE_VERIFY_DIR:-$REPO/.verify-bartune}"
+APP="$VERIFY_DIR/BarTuneDev.app"
+EXE="$APP/Contents/MacOS/BarTune"
+RUN="$VERIFY_DIR/run"
+FIXTURE="$SKILL_DIR/fixture.json"
+FIXTURE_SUMMARY="BarTune Dev — Verify Fixture"
+FIXTURE_TRACK_ID="bartune-debug-fixture"
+DEV_BUNDLE_ID="com.arya.BarTune.dev"
+INSTALLED_BUNDLE_ID="com.arya.BarTune"
+AX_SRC="$SKILL_DIR/scripts/ax.swift"
+AX_BIN="$VERIFY_DIR/bartune-ax"
+OVERLAY_LAYER=26
+MENU_LAYER=101
+
+die() {
+    echo "error: $*" >&2
+    exit 1
+}
+note() { echo "==> $*"; }
+
+usage() {
+    cat << EOF
+usage: bartune-verify <command> [args]
+
+  build                  debug build into $APP (bundle ID $DEV_BUNDLE_ID)
+  launch [--live]        start BarTune Dev playing the fixture track; --live polls the real players instead
+  doctor                 is BarTune Dev healthy and isolated? read-only; exit 1 on a failure
+  menu                   the status menu as text: one item per line, ✓ checked, (off) disabled
+  click <item> [<sub>]   choose a status menu item, e.g. click "Hover Mode" "Hide Entire Bar"
+  open-menu | close-menu open the status menu and leave it open (for shot menu), or close it with Escape
+  wait-fixture <s>       sleep until the fixture track is <s> seconds in, give or take a second
+  windows                BarTune Dev's on-screen windows: id, layer, alpha, x, y, width, height, title
+  describe [<title>]     accessibility outline of a BarTune Dev window (default: its first titled window)
+  press <title> <name>   press the button, checkbox or radio button named <name> in window <title>,
+                         or select the sidebar row named <name>
+  shot <name> [<target>] window screenshot into the evidence folder; target: overlay (default), menu, or a window title
+  logs [--all]           app log lines since launch into the evidence folder (--all: every subsystem)
+  watch-logs start|stop  stream app debug logs into the evidence folder until stopped
+  quit                   quit BarTune Dev and stop the log stream
+  cleanup                quit, then delete the run's home folder and state; evidence stays
+
+State: $RUN   Evidence: $VERIFY_DIR/evidence/<run id>/
+EOF
+}
+
+# --- identity and lookups ---------------------------------------------------------------------
+
+# PID of the BarTune Dev this tool launched, or nothing. Never matches the installed app.
+dev_pid() {
+    [[ -f "$RUN/pid" ]] || return 0
+    local pid
+    pid="$(cat "$RUN/pid")"
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+    if [[ "$(ps -o comm= -p "$pid" 2> /dev/null || true)" == "$EXE" ]]; then
+        echo "$pid"
+    fi
+}
+
+# Every process running BarTune Dev's executable, matched on the executable path rather than arguments.
+dev_exe_pids() {
+    ps -axo pid=,comm= | awk -v exe="$EXE" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if ($0 == exe) print pid }'
+}
+
+require_pid() {
+    PID="$(dev_pid)"
+    [[ -n "$PID" ]] || die "BarTune Dev is not running; run: bartune-verify launch"
+}
+
+installed_pids() {
+    osascript -e "tell application \"System Events\" to get unix id of every process whose bundle identifier is \"$INSTALLED_BUNDLE_ID\"" 2> /dev/null \
+        | tr -d ' ' | tr ',' '\n' | sed '/^$/d' | sort -n
+}
+
+evidence_dir() {
+    [[ -f "$RUN/evidence-dir" ]] || die "no run recorded; run: bartune-verify launch"
+    local dir
+    dir="$(cat "$RUN/evidence-dir")"
+    mkdir -p "$dir"
+    echo "$dir"
+}
+
+# System Events addressed by unix id: the installed app has the same process name. Extra args are argv 2...
+ax() {
+    local script="$1"
+    shift
+    osascript - "$PID" "$@" <<< "on run argv
+set pid to (item 1 of argv) as integer
+tell application \"System Events\"
+tell (first process whose unix id is pid)
+$script
+end tell
+end tell
+end run"
+}
+
+status_menu_reachable() {
+    [[ "$(ax 'count of menu bar items of menu bar 2' 2> /dev/null || echo 0)" -ge 1 ]]
+}
+
+# While an app is full screen, macOS hides every status item from System Events. Any other route to
+# BarTune Dev's windows switches Spaces and pulls the owner out of that app, so drives stop instead.
+fullscreen_note() {
+    if osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0))).some(w => w.kCGWindowName === "Fullscreen Backdrop")' 2> /dev/null | grep -q true; then
+        local front
+        front="$(osascript -e 'tell application "System Events" to get name of first process whose frontmost is true' 2> /dev/null || echo '?')"
+        echo "'$front' is full screen, which hides status items from System Events; wait until no app is full screen, then run this again"
+    fi
+}
+
+stop_if_fullscreen() {
+    local reason
+    reason="$(fullscreen_note)"
+    [[ -z "$reason" ]] || die "stopped: $reason"
+}
+
+windows_tsv() {
+    osascript -l JavaScript - "$PID" << 'EOF'
+ObjC.import('CoreGraphics');
+function run(argv) {
+  const pid = parseInt(argv[0], 10);
+  return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0)))
+    .filter(w => w.kCGWindowOwnerPID === pid)
+    .map(w => [w.kCGWindowNumber, w.kCGWindowLayer, w.kCGWindowAlpha, w.kCGWindowBounds.X, w.kCGWindowBounds.Y,
+               w.kCGWindowBounds.Width, w.kCGWindowBounds.Height, w.kCGWindowName || ''].join('\t'))
+    .join('\n');
+}
+EOF
+}
+
+# The overlay panel sits one level above status items; visible means alpha above 0.
+overlay_row() {
+    windows_tsv | awk -F'\t' -v layer="$OVERLAY_LAYER" '$2 == layer && $3 > 0' | head -n 1
+}
+
+# --- commands ---------------------------------------------------------------------------------
+
+cmd_build() {
+    [[ -z "$(dev_pid)" ]] || die "BarTune Dev is running; run: bartune-verify quit"
+    mkdir -p "$VERIFY_DIR"
+    BARTUNE_BUNDLE_ID="$DEV_BUNDLE_ID" BARTUNE_BUILD_CONFIGURATION=debug BARTUNE_APP_BUNDLE="$APP" \
+        BARTUNE_SIGN_IDENTITY=- "$REPO/build.sh"
+    [[ "$(defaults read "$APP/Contents/Info.plist" CFBundleIdentifier)" == "$DEV_BUNDLE_ID" ]] \
+        || die "$APP does not carry $DEV_BUNDLE_ID"
+}
+
+cmd_launch() {
+    local live=0
+    [[ "${1:-}" == "--live" ]] && live=1
+    [[ -x "$EXE" ]] || die "no dev build; run: bartune-verify build"
+    [[ -z "$(dev_pid)" ]] || die "BarTune Dev is already running (PID $(dev_pid)); run: bartune-verify quit"
+    if [[ -n "$(dev_exe_pids)" ]]; then
+        die "a BarTune Dev missing from $RUN/pid runs from $EXE; quit it from its own menu first"
+    fi
+    stop_if_fullscreen
+
+    local run_id
+    run_id="$(date +%Y%m%d-%H%M%S)"
+    rm -rf "$RUN"
+    # Preferences stay in the real home under BarTune Dev's own domain; start each run from defaults.
+    defaults delete "$DEV_BUNDLE_ID" > /dev/null 2>&1 || true
+    mkdir -p "$RUN/home" "$VERIFY_DIR/evidence/$run_id"
+    echo "$VERIFY_DIR/evidence/$run_id" > "$RUN/evidence-dir"
+    installed_pids > "$RUN/installed-pids"
+    date '+%Y-%m-%d %H:%M:%S' > "$RUN/launched-at"
+
+    local args=(-n -g --stdout "$RUN/stdout.log" --stderr "$RUN/stderr.log" --env "CFFIXED_USER_HOME=$RUN/home")
+    if [[ "$live" == 0 ]]; then
+        args+=(--env "BARTUNE_DEBUG_FIXTURE=$FIXTURE")
+    fi
+    open "${args[@]}" "$APP"
+
+    local pid="" _
+    for _ in $(seq 1 50); do
+        pid="$(dev_exe_pids | head -n 1)"
+        [[ -n "$pid" ]] && break
+        sleep 0.2
+    done
+    [[ -n "$pid" ]] || die "BarTune Dev did not start; see $RUN/stderr.log"
+    echo "$pid" > "$RUN/pid"
+    # The fixture's clock starts as the process does; wait-fixture counts from here.
+    date +%s > "$RUN/launched-epoch"
+    PID="$pid"
+
+    # Ready: with the fixture, the overlay shows its lyrics (loaded through the playback and lyrics path);
+    # live, the status item is in the menu bar.
+    for _ in $(seq 1 75); do
+        kill -0 "$PID" 2> /dev/null || die "BarTune Dev exited during launch; see $RUN/stderr.log"
+        if [[ "$live" == 0 ]]; then
+            [[ -n "$(overlay_row)" ]] && break
+        else
+            status_menu_reachable && break
+        fi
+        sleep 0.2
+    done
+    if [[ "$live" == 0 ]]; then
+        [[ -n "$(overlay_row)" ]] || die "the fixture's lyrics never appeared in the overlay; see $RUN/stderr.log"
+    fi
+    stop_if_fullscreen
+    status_menu_reachable || die "no status item in the menu bar; see $RUN/stderr.log"
+    local title
+    title="$(ax 'get name of menu item 1 of menu 1 of menu bar item 1 of menu bar 2')"
+    [[ "$live" == 1 || "$title" == "$FIXTURE_SUMMARY" ]] || die "status menu shows '$title', expected '$FIXTURE_SUMMARY'"
+    note "BarTune Dev running: PID $PID, $([[ "$live" == 0 ]] && echo "fixture track" || echo "live players")"
+    note "Evidence: $VERIFY_DIR/evidence/$run_id"
+}
+
+cmd_doctor() {
+    local failed=0
+    pass() { echo "ok    $*"; }
+    fail() {
+        echo "FAIL  $*"
+        failed=1
+    }
+    warn() { echo "warn  $*"; }
+
+    local fullscreen
+    fullscreen="$(fullscreen_note)"
+    if [[ -n "$fullscreen" ]]; then
+        fail "$fullscreen"
+        return 1
+    fi
+    pass "no full screen app in front"
+
+    PID="$(dev_pid)"
+    if [[ -z "$PID" ]]; then
+        fail "BarTune Dev is not running (no live PID in $RUN/pid)"
+        return 1
+    fi
+    pass "process $PID runs $EXE"
+
+    local bundle
+    bundle="$(ax 'get bundle identifier' 2> /dev/null || true)"
+    if [[ "$bundle" == "$DEV_BUNDLE_ID" ]]; then pass "bundle ID $bundle"; else fail "bundle ID '$bundle', expected $DEV_BUNDLE_ID"; fi
+
+    if status_menu_reachable; then
+        pass "status item present; menu track: $(ax 'get name of menu item 1 of menu 1 of menu bar item 1 of menu bar 2')"
+    else
+        fail "no status item"
+    fi
+    if [[ -n "$(overlay_row)" ]]; then
+        pass "overlay visible (window $(cut -f1 <<< "$(overlay_row)"))"
+    else
+        warn "overlay hidden: nothing playing, Show Lyrics off, or hidden by hover"
+    fi
+
+    local crashes
+    crashes="$(find "$HOME/Library/Logs/DiagnosticReports" -name 'BarTune*' -newer "$RUN/pid" -print0 2> /dev/null \
+        | xargs -0 grep -l "$DEV_BUNDLE_ID" 2> /dev/null || true)"
+    if [[ -z "$crashes" ]]; then pass "no crash report since $(cat "$RUN/launched-at")"; else fail "crash report: $crashes"; fi
+    if [[ -s "$RUN/stderr.log" ]]; then
+        warn "stderr ($RUN/stderr.log):"
+        tail -n 5 "$RUN/stderr.log" | sed 's/^/      /'
+    fi
+
+    if [[ -d "$RUN/home/Library" ]]; then pass "home redirected to $RUN/home"; else fail "nothing written under $RUN/home"; fi
+    local check_dirs=() d
+    for d in \
+        "$HOME/Library/Caches/$INSTALLED_BUNDLE_ID" \
+        "$HOME/Library/Application Support/$INSTALLED_BUNDLE_ID"; do
+        [[ -d "$d" ]] && check_dirs+=("$d")
+    done
+    if [[ ${#check_dirs[@]} -gt 0 ]] && grep -rlqs \
+        --exclude-dir='com.apple.e5rt.e5bundlecache' \
+        --exclude-dir='fsCachedData' \
+        --exclude-dir='Models' \
+        --exclude='Cache.db*' \
+        "$FIXTURE_TRACK_ID" "${check_dirs[@]}"; then
+        fail "fixture data found in the installed app's Caches or Application Support"
+    else
+        pass "installed app's Caches and Application Support hold no fixture data"
+    fi
+    local before after
+    before="$(cat "$RUN/installed-pids")"
+    after="$(installed_pids)"
+    if [[ -z "$before" ]]; then
+        pass "installed BarTune was not running at launch"
+    elif [[ "$before" == "$after" ]]; then
+        pass "installed BarTune still running as PID $(tr '\n' ' ' <<< "$after")"
+    else
+        fail "installed BarTune PIDs changed: at launch [$(tr '\n' ' ' <<< "$before")], now [$(tr '\n' ' ' <<< "$after")]"
+    fi
+    return "$failed"
+}
+
+cmd_menu() {
+    require_pid
+    stop_if_fullscreen
+    status_menu_reachable || die "no status item in the menu bar"
+    ax 'set out to ""
+repeat with mi in menu items of menu 1 of menu bar item 1 of menu bar 2
+    set t to name of mi
+    if t is missing value or t is "" then
+        set out to out & "----" & linefeed
+    else
+        set mark to ""
+        try
+            if value of attribute "AXMenuItemMarkChar" of mi is not missing value then set mark to "✓ "
+        end try
+        set flag to ""
+        if enabled of mi is false then set flag to " (off)"
+        set out to out & mark & t & flag & linefeed
+        try
+            repeat with si in menu items of menu 1 of mi
+                set smark to ""
+                try
+                    if value of attribute "AXMenuItemMarkChar" of si is not missing value then set smark to "✓ "
+                end try
+                set out to out & "    " & smark & (name of si) & linefeed
+            end repeat
+        end try
+    end if
+end repeat
+return out'
+}
+
+cmd_open_menu() {
+    require_pid
+    stop_if_fullscreen
+    status_menu_reachable || die "no status item in the menu bar"
+    # Clicking a status item blocks System Events until its menu closes, so open it without waiting.
+    ax 'ignoring application responses
+    click menu bar item 1 of menu bar 2
+end ignoring' > /dev/null
+    sleep 0.7
+}
+
+cmd_close_menu() {
+    require_pid
+    # Escape reaches whichever app has focus, so send it only while BarTune Dev's menu is open.
+    if windows_tsv | awk -F'\t' -v layer="$MENU_LAYER" '$2 == layer' | grep -q .; then
+        osascript -e 'tell application "System Events" to key code 53'
+        sleep 0.5
+    fi
+}
+
+cmd_click() {
+    [[ $# -ge 1 ]] || die "usage: bartune-verify click <item> [<submenu item>]"
+    cmd_open_menu
+    if [[ $# -ge 2 ]]; then
+        # The submenu item is clickable only after the parent's submenu has opened, in a separate call.
+        ax 'click menu item (item 2 of argv) of menu 1 of menu bar item 1 of menu bar 2' "$1" > /dev/null
+        sleep 0.5
+        ax 'click menu item (item 3 of argv) of menu 1 of menu item (item 2 of argv) of menu 1 of menu bar item 1 of menu bar 2' "$1" "$2" > /dev/null
+    else
+        ax 'click menu item (item 2 of argv) of menu 1 of menu bar item 1 of menu bar 2' "$1" > /dev/null
+    fi
+    sleep 0.5
+}
+
+cmd_wait_fixture() {
+    require_pid
+    [[ "${1:-}" =~ ^[0-9]+$ ]] || die "usage: bartune-verify wait-fixture <whole seconds into the fixture>"
+    local duration start_offset elapsed now
+    duration="$(plutil -extract duration raw "$FIXTURE" | cut -d. -f1)"
+    start_offset="$(plutil -extract position raw "$FIXTURE" | cut -d. -f1)"
+    now="$(date +%s)"
+    elapsed=$((now - $(cat "$RUN/launched-epoch") + start_offset))
+    sleep $(((10#$1 - elapsed % duration + duration) % duration))
+}
+
+cmd_windows() {
+    require_pid
+    windows_tsv
+}
+
+ensure_ax() {
+    if [[ ! -x "$AX_BIN" || "$AX_SRC" -nt "$AX_BIN" ]]; then
+        mkdir -p "$VERIFY_DIR"
+        swiftc -O "$AX_SRC" -o "$AX_BIN"
+    fi
+}
+
+cmd_describe() {
+    require_pid
+    ensure_ax
+    if [[ $# -ge 1 && -n "${1:-}" ]]; then
+        "$AX_BIN" describe "$PID" "$1"
+    else
+        "$AX_BIN" describe "$PID"
+    fi
+}
+
+cmd_press() {
+    require_pid
+    stop_if_fullscreen
+    [[ $# -ge 2 ]] || die "usage: bartune-verify press <window title> <element name>"
+    ensure_ax
+    "$AX_BIN" press "$PID" "$1" "$2"
+    sleep 0.5
+}
+
+cmd_shot() {
+    require_pid
+    [[ $# -ge 1 ]] || die "usage: bartune-verify shot <name> [overlay|menu|<window title>]"
+    local name="$1" target="${2:-overlay}" dir row
+    dir="$(evidence_dir)"
+    case "$target" in
+        overlay) row="$(overlay_row)" ;;
+        menu) row="$(windows_tsv | awk -F'\t' -v layer="$MENU_LAYER" '$2 == layer' | head -n 1)" ;;
+        *) row="$(windows_tsv | awk -F'\t' -v t="$target" '$8 == t' | head -n 1)" ;;
+    esac
+    [[ -n "$row" ]] || die "no on-screen '$target' window; see: bartune-verify windows"
+    screencapture -x -o -l "$(cut -f1 <<< "$row")" "$dir/$name.png"
+    echo "$dir/$name.png"
+}
+
+log_predicate() {
+    if [[ "${1:-}" == "--all" ]]; then
+        echo "processID == $PID"
+    else
+        echo "processID == $PID AND subsystem BEGINSWITH \"$INSTALLED_BUNDLE_ID\""
+    fi
+}
+
+cmd_logs() {
+    require_pid
+    local out
+    out="$(evidence_dir)/log-$(date +%H%M%S).txt"
+    log show --start "$(cat "$RUN/launched-at")" --predicate "$(log_predicate "${1:-}")" --info --debug --style compact > "$out"
+    tail -n 40 "$out"
+    echo "(full log: $out)"
+}
+
+stop_log_stream() {
+    [[ -f "$RUN/log-stream.pid" ]] || return 0
+    local pid
+    pid="$(cat "$RUN/log-stream.pid")"
+    if [[ "$(ps -o comm= -p "$pid" 2> /dev/null || true)" == *log ]]; then
+        kill "$pid" 2> /dev/null || true
+    fi
+    rm -f "$RUN/log-stream.pid"
+}
+
+cmd_watch_logs() {
+    case "${1:-}" in
+        start)
+            require_pid
+            [[ ! -f "$RUN/log-stream.pid" ]] || die "already streaming; run: bartune-verify watch-logs stop"
+            local out
+            out="$(evidence_dir)/log-stream.txt"
+            nohup log stream --predicate "$(log_predicate)" --level debug --style compact > "$out" 2>&1 &
+            echo $! > "$RUN/log-stream.pid"
+            echo "streaming to $out"
+            ;;
+        stop) stop_log_stream ;;
+        *) die "usage: bartune-verify watch-logs start|stop" ;;
+    esac
+}
+
+cmd_quit() {
+    stop_log_stream
+    PID="$(dev_pid)"
+    if [[ -z "$PID" ]]; then
+        note "BarTune Dev is not running"
+        return 0
+    fi
+    # Quit from its menu when reachable; a short Apple event timeout keeps an unsaved-edits prompt
+    # from stalling the signal fallback for the 2-minute default.
+    (
+        cmd_open_menu
+        ax 'with timeout of 3 seconds
+    click menu item "Quit BarTune" of menu 1 of menu bar item 1 of menu bar 2
+end timeout' > /dev/null
+    ) 2> /dev/null || true
+    local _
+    for _ in $(seq 1 25); do
+        [[ -z "$(dev_pid)" ]] && break
+        sleep 0.2
+    done
+    [[ -z "$(dev_pid)" ]] || kill -TERM "$PID"
+    sleep 1
+    [[ -z "$(dev_pid)" ]] || kill -KILL "$PID"
+    sleep 0.5
+    [[ -z "$(dev_pid)" ]] || die "BarTune Dev (PID $PID) is still running"
+    note "BarTune Dev quit (PID $PID)"
+}
+
+cmd_cleanup() {
+    cmd_quit
+    local evidence=""
+    [[ -f "$RUN/evidence-dir" ]] && evidence="$(cat "$RUN/evidence-dir")"
+    rm -rf "$RUN"
+    # cfprefsd keeps preferences in the real home whatever CFFIXED_USER_HOME says, under BarTune Dev's domain.
+    defaults delete "$DEV_BUNDLE_ID" > /dev/null 2>&1 || true
+    note "Removed $RUN and the $DEV_BUNDLE_ID defaults"
+    [[ -z "$(dev_exe_pids)" ]] || die "a BarTune Dev process is still running: $(dev_exe_pids | tr '\n' ' ')"
+    note "No BarTune Dev process left"
+    if [[ -n "$evidence" ]]; then
+        [[ -d "$evidence" ]] || die "evidence folder $evidence is gone"
+        note "Evidence kept in $evidence:"
+        find "$evidence" -type f | sort | sed 's/^/    /'
+    fi
+}
+
+command="${1:-}"
+[[ $# -gt 0 ]] && shift
+case "$command" in
+    build) cmd_build "$@" ;;
+    launch) cmd_launch "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    menu) cmd_menu "$@" ;;
+    click) cmd_click "$@" ;;
+    open-menu) cmd_open_menu "$@" ;;
+    close-menu) cmd_close_menu "$@" ;;
+    wait-fixture) cmd_wait_fixture "$@" ;;
+    windows) cmd_windows "$@" ;;
+    describe) cmd_describe "$@" ;;
+    press) cmd_press "$@" ;;
+    shot) cmd_shot "$@" ;;
+    logs) cmd_logs "$@" ;;
+    watch-logs) cmd_watch_logs "$@" ;;
+    quit) cmd_quit "$@" ;;
+    cleanup) cmd_cleanup "$@" ;;
+    "" | help | -h | --help) usage ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
