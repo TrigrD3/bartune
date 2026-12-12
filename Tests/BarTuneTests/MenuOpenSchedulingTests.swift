@@ -80,4 +80,22 @@ final class MenuOpenSchedulingTests: XCTestCase {
             "overlay visibility froze while the menu was open"
         )
     }
+
+    func testResourceMetricsSamplingContinuesWhileMenuTracksEvents() {
+        let model = ResourceMetricsModel(sampleInterval: 0.05)
+        model.startSampling()
+        let initialCount = model.tracker.sampleCount
+        XCTAssertEqual(initialCount, 1)
+
+        spinInMenuTrackingMode(
+            until: { model.tracker.sampleCount > initialCount },
+            deadline: Date().addingTimeInterval(1.0)
+        )
+        XCTAssertGreaterThan(
+            model.tracker.sampleCount,
+            initialCount,
+            "resource metrics sampling froze while the menu was open"
+        )
+        model.stopSampling()
+    }
 }
