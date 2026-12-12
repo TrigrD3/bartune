@@ -54,6 +54,8 @@ scripts/
   convert-vocal-separator.py # Converts SigSep Open-Unmix UMX-HQ vocals-only model to an 8-bit Core ML package for optional vocal isolation (macOS 14+)
   export-coverage.sh       # CI LCOV export; fails when the test binary, profdata, or report is missing
   fetch-jamendolyrics.sh   # Downloads JamendoLyrics (word-annotated, Creative Commons audio; never commit it) for AlignmentEvalTests
+  mutation-check.py        # Diff-scoped mutation check on added Sources/ statements (used locally and by CI `mutation` job)
+  test_mutation_check.py   # Unit tests for scripts/mutation-check.py (python3 -m unittest)
   playback-clock-report.py # Per-track summary of the `playback-clock` debug log (overlay clock vs player position per poll)
   hooks/commit-msg         # Local Conventional Commits git hook
   hooks/pre-commit         # Local git hook: runs lint.sh --files on the staged content of staged Swift files
@@ -63,7 +65,7 @@ build.sh                   # Release .app packager (--install for /Applications,
   release.yml              # GitHub release-notes category configuration
   filters.yml              # Shared dorny/paths-filter config (skips macOS jobs on docs-only PRs)
   dependabot.yml           # Weekly dependency updates for github-actions (Package.swift has no dependencies)
-  workflows/ci.yml         # CI: changes -> lint + test + codecov + .app bundle verification (macos-26); repo-checks on every PR, docs-only included
+  workflows/ci.yml         # CI: changes -> lint + test + codecov + .app bundle verification + diff-scoped mutation check (macos-26); repo-checks on every PR, docs-only included
   workflows/release.yml    # Release: changes -> read-only DMG build; v* tags publish GitHub Release + Homebrew tap, pushes to main refresh the "Latest (main)" pre-release
   workflows/codeql.yml     # CodeQL security analysis for Swift & GitHub Actions
   workflows/secret-scan.yml # Gitleaks secret scan & local machine path check on PRs and pushes to main
@@ -131,6 +133,9 @@ bash scripts/lint.sh --files [path ...]
 # Auto-format Swift sources & tests
 swiftformat Sources Tests
 
+# Run diff-scoped mutation check locally against origin/main
+python3 scripts/mutation-check.py --base origin/main --head HEAD
+
 # Build release BarTune.app
 ./build.sh
 
@@ -182,7 +187,7 @@ swiftformat Sources Tests
 ## Cross-Cutting Rules
 
 - Test each behaviour at the cheapest layer that can falsify it: pure parser/model/romanizer unit tests in `Tests/BarTuneTests/` first before manual UI verification.
-- A new test must fail without the production change it verifies; use non-default inputs when verifying settings.
+- A new test must fail without the production change it verifies (enforced on PRs by `scripts/mutation-check.py` / CI `mutation` job; exempt non-testable lines with `// mutation-exempt: <reason>, expires YYYY-MM-DD, approved by @<owner>`); use non-default inputs when verifying settings.
 - **Prove it in the running app:** before saying a change to what users see or do works, run the `verify-bartune` skill (`.agents/skills/verify-bartune/SKILL.md`) and report its evidence. It runs BarTune Dev, an isolated debug copy, beside the owner's installed BarTune, which agents leave running and unchanged.
 - **Destructive UI confirmation:** Any destructive or irreversible UI action (clearing caches, deleting saved files/entries, resetting multi-field configurations) must present a confirmation dialog (`.alert` / `.confirmationDialog`) explaining what will be removed before mutating state or disk.
 
@@ -207,3 +212,4 @@ Each rule below fails a check instead of waiting for review. `bash scripts/lint.
 | No `SendableClosureCaptures` warnings in `Sources/` or `Tests/` | `-Xswiftc -Werror -Xswiftc SendableClosureCaptures` (`lint.sh`, `build.sh`, CI `test` job) |
 | Regexes written in source use `NSRegularExpression.literal(pattern:options:)` (`Models.swift`) | SwiftLint `regex_literal_helper` |
 | Main-thread timers and Combine deliveries stay active while menus are open (`MainModeScheduling.swift`) | SwiftLint `menu_safe_scheduling` |
+| New/changed tests must fail without the added `guard`/`if`/early `return`/call lines they verify (and kill consistently on 3 isolated reruns) | `scripts/mutation-check.py` and CI `mutation` job (`.github/workflows/ci.yml`) |
