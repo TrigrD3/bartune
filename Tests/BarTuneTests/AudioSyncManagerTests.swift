@@ -1472,13 +1472,19 @@ final class AudioSyncManagerTests: XCTestCase {
         )
 
         let unsupported = [
-            LyricLine(id: 0, timestamp: 10.0, text: "Привет мир"),
-            LyricLine(id: 1, timestamp: 20.0, text: "Как дела"),
+            LyricLine(id: 0, timestamp: 10.0, text: "♪ …"),
+            LyricLine(id: 1, timestamp: 20.0, text: "🎵"),
         ]
         XCTAssertEqual(
             AudioSyncManager.lyricsAlignmentProgress(lockedIDs: [], settledIDs: [], lines: unsupported),
             .init(lockedLines: 0, totalLines: 0, isFinished: false),
             "tracks with no alignable letters must not report finished"
+        )
+        let cyrillic = [LyricLine(id: 0, timestamp: 10.0, text: "Привет мир")]
+        XCTAssertEqual(
+            AudioSyncManager.lyricsAlignmentProgress(lockedIDs: [], settledIDs: [], lines: cyrillic).totalLines,
+            1,
+            "Any-Latin makes a Cyrillic track readable for the MMS model"
         )
     }
 
@@ -1494,11 +1500,11 @@ final class AudioSyncManagerTests: XCTestCase {
         deps.chunkDurationSeconds = 1.0
         deps.launchLyricsAligner = { _, _ in FakeChunkEngine { _ in [] } }
         let manager = AudioSyncManager(state: state, cache: AudioSyncedLyricsCache(directory: tempDir), dependencies: deps)
-        let cyrillicLines = [
-            LyricLine(id: 0, timestamp: 10.0, text: "Привет мир"),
-            LyricLine(id: 1, timestamp: 15.0, text: "Как дела"),
+        let symbolLines = [
+            LyricLine(id: 0, timestamp: 10.0, text: "♪ …"),
+            LyricLine(id: 1, timestamp: 15.0, text: "🎵"),
         ]
-        manager.handleTrackLoaded(track: sampleTrack(), rawLines: cyrillicLines)
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: symbolLines)
         _ = await waitUntil { manager.isLiveSyncActive && fakeCapture.startCount > 0 }
 
         fakeCapture.emit(samples: [Float](repeating: 0.1, count: 100), sampleRate: 100)

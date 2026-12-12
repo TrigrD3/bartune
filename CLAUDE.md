@@ -27,7 +27,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   LyricTimingEditorView.swift # Manual Lyric Timing Editor window (tap-to-time lines/words on the heard clock, player position − output latency, while seeks stay in player time; fine-tune, per-song source picker, snapshot undo/redo ⌘Z/⇧⌘Z)
   AudioSyncManager.swift   # Audio sync orchestrator: ScreenCaptureKit capture (macOS 13–14.1) or Process Taps, track/playback handling, 12 s chunked Lyrics Alignment runs, vocal isolation, model load/release
   AudioLyricsAligner.swift # Audio sync engine/status types, LyricsAudioAligner (recognized words → lyric line timing), AudioSyncedLyricsCache on-disk records, lyrics language detection
-  LyricsForcedAligner.swift # Lyrics Alignment engine: CTC Viterbi of romanized lyrics over a Core ML acoustic model (Neural Engine by default; a model's `bartune.*` metadata can map its own vocabulary onto the aligner's letters and set an onset shift and spike allowance); syllable splits (Hangul, hanzi, Latin vowel groups) for Syllable Timing
+  LyricsForcedAligner.swift # Lyrics Alignment engine: CTC Viterbi of lyrics over a Core ML acoustic model (Neural Engine by default; a model's `bartune.*` metadata carries its own vocabulary — native-script letters fed straight to the aligner, kana/pinyin readings for Han it does not know — plus an onset shift and spike allowance; the MMS fallback romanizes, using ICU Any-Latin for scripts without a romanizer); syllable splits (Hangul, hanzi, Latin vowel groups) for Syllable Timing
   AudioChroma.swift        # Bounded 12-bin chroma profiles for Lyrics Alignment audio chunks; recovers timing for repeated passages against same-lyric locked lines
   AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`)
   AudioOutputLatency.swift  # CoreAudio default-output latency monitoring for the overlay and timing editor clocks
@@ -37,7 +37,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   VocalPitch.swift         # Background vDSP/YIN pitch and harmonicity contour for held-note endings and vocal onset locking
   Models.swift             # TrackInfo, LyricLine, WordTimestamp, LRC/YRC parsers, `NSRegularExpression.literal` for regexes written in source
   AlbumArtColorExtractor.swift # Dominant/accent color extraction from album artwork
-  Romanizer.swift          # Offline Japanese → Romaji conversion via CFStringTokenizer
+  Romanizer.swift          # Offline Japanese → Romaji conversion via CFStringTokenizer, plus kana readings for kanji the aligner model does not know
   SettingsView.swift       # SwiftUI Settings window
   AppUpdater.swift         # GitHub Releases update check & DMG download, verified by SHA-256 and the release's Ed25519 `.sig` against a built-in public key (About tab)
   AppInstaller.swift       # Install & Relaunch: mounts the verified DMG, swaps BarTune.app in place (not for Homebrew installs)

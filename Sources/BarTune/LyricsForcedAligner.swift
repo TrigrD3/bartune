@@ -296,7 +296,47 @@ enum CTCForcedAlignment {
     }
 }
 
-/// Lyric words and the romanized readings the aligner's acoustic model spells them with.
+/// Lyric words and the readings the aligner's acoustic model spells them with: romanized for the
+/// MMS model, in their own script for a model that carries its vocabulary.
+///
+/// The letters a model can spell, and the token index of each, are an `AlignerAlphabet`.
+struct AlignerAlphabet: Equatable, Sendable {
+    /// Every letter the model can spell mapped to its token index; `<blank>` owns row 0 and the
+    /// letters rows 1 and above.
+    let ids: [Character: Int]
+    /// The width of a log-probability row: one column per letter, plus the blank slot.
+    let size: Int
+    /// True when the letters are a model's own vocabulary tokens rather than the MMS letters.
+    let isModelVocabulary: Bool
+
+    static let mms = AlignerAlphabet(
+        ids: ForcedAlignmentText.vocabulary,
+        size: ForcedAlignmentText.vocabularySize,
+        isModelVocabulary: false
+    )
+
+    /// A model's vocabulary as an alphabet: every single-token letter except `<blank>`, the
+    /// separator and the multi-token specials (`<unk>`, `<pad>`, `</s>`) maps to its token index.
+    /// Nil when the metadata is missing, holds no `<blank>`, or would place a letter on the blank
+    /// row or below it: Viterbi reads `<blank>` from row 0, so such a vocabulary would silently
+    /// misalign every word and falls back to nil instead.
+    static func model(vocabularyJSON: String?, separator: String?) -> AlignerAlphabet? {
+        guard let json = vocabularyJSON?.data(using: .utf8),
+              let vocabulary = try? JSONDecoder().decode([String: Int].self, from: json),
+              let blank = vocabulary["<blank>"]
+        else { return nil }
+        var ids: [Character: Int] = [:]
+        ids.reserveCapacity(vocabulary.count)
+        for (token, id) in vocabulary where token != "<blank>" && token != separator {
+            guard token.count == 1, let letter = token.first else { continue }
+            ids[letter] = id
+        }
+        guard !ids.isEmpty else { return nil }
+        guard blank >= 0, ids.values.allSatisfy({ $0 >= 1 }) else { return nil }
+        return AlignerAlphabet(ids: ids, size: max(ids.values.max() ?? 0, blank) + 1, isModelVocabulary: true)
+    }
+}
+
 enum ForcedAlignmentText {
     enum Script: Equatable {
         case latin, japanese, korean, chinese
@@ -314,12 +354,13 @@ enum ForcedAlignmentText {
         let display: String
         let reading: String
         let tokenIndex: Int
+        /// The model token IDs that spell `reading`, in order.
+        let tokenIDs: [Int]
         /// A backing vocal stripped from the lyric sits between this word and the previous one.
         var followsBackingVocal = false
         /// True when this word belongs to a repeated inline backing echo kept in CTC to prevent
         /// the lead words from latching onto the later echo.
         var isBackingEcho = false
-        var tokenIDs: [Int] { reading.compactMap { ForcedAlignmentText.vocabulary[$0] } }
     }
 
     /// The MMS forced-aligner's letters (`<blank>` is 0; `<pad>`, `</s>`, `<unk>` are unused).
@@ -555,8 +596,10 @@ enum ForcedAlignmentText {
     }
 
     /// Lyric tokens of one line (as `LyricsAudioAligner.tokenizeLine` splits it) with their readings.
-    /// Tokens with no model reading, such as decorative punctuation, are left out.
-    static func words(for text: String, script: Script) -> [Word] {
+    /// Tokens with no model reading, such as decorative punctuation, are left out. A model that
+    /// carries its vocabulary spells the words with its own letters; the MMS model gets romanized
+    /// readings.
+    static func words(for text: String, script: Script, alphabet: AlignerAlphabet = .mms) -> [Word] {
         guard !isStructuralTag(text) else { return [] }
         let tokens = LyricsAudioAligner.tokenizeLine(text)
         let alignment = alignmentDisplays(in: tokens.map(\.display))
@@ -564,11 +607,16 @@ enum ForcedAlignmentText {
         let leadIndices = lead.indices.filter { !lead[$0].isEmpty }
         let spoken = leadIndices.map { lead[$0] }
         let lineScript = resolveLineScript(for: spoken.joined(separator: " "), trackScript: script)
-        let readings: [String] = switch lineScript {
-        case .japanese: JapaneseRomanizer.romanizeWords(spoken, forAlignment: true)
-        case .korean: spoken.map(KoreanRomanizer.romanizeLine)
-        case .chinese: spoken.map(ChineseRomanizer.romanizeLine)
-        case .latin: spoken
+        let readings: [String] = if alphabet.isModelVocabulary {
+            // The model reads the words in their own script; no romanization.
+            spoken
+        } else {
+            switch lineScript {
+            case .japanese: JapaneseRomanizer.romanizeWords(spoken, forAlignment: true)
+            case .korean: spoken.map(KoreanRomanizer.romanizeLine)
+            case .chinese: spoken.map(ChineseRomanizer.romanizeLine)
+            case .latin: spoken
+            }
         }
         var previousIndex: Int?
         return zip(leadIndices, readings).compactMap { index, reading in
@@ -579,7 +627,7 @@ enum ForcedAlignmentText {
             } else {
                 reading
             }
-            let letters = letters(of: rawReading, collapseElongations: isLatin)
+            let letters = letters(of: rawReading, script: lineScript, collapseElongations: isLatin, alphabet: alphabet)
             let display = tokens[index].display.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !letters.isEmpty else { return nil }
             let stripped = previousIndex.map { previous in
@@ -590,6 +638,7 @@ enum ForcedAlignmentText {
                 display: display,
                 reading: letters,
                 tokenIndex: index,
+                tokenIDs: letters.unicodeScalars.compactMap { alphabet.ids[Character($0)] },
                 followsBackingVocal: stripped,
                 isBackingEcho: alignment.echoTokenIndices.contains(index)
             )
@@ -741,6 +790,10 @@ enum ForcedAlignmentText {
         "ı": "i",
     ]
 
+    /// ICU's Any-Latin transform, which romanizes the scripts without a romanizer of their own
+    /// (Cyrillic, Greek, Arabic, Hebrew, Thai) so the MMS model can still read them.
+    private static let anyLatin = StringTransform("Any-Latin")
+
     static func foldedLatin(_ text: String) -> String {
         var mapped = ""
         mapped.reserveCapacity(text.count)
@@ -751,28 +804,99 @@ enum ForcedAlignmentText {
                 mapped.append(ch)
             }
         }
-        return (mapped.applyingTransform(.stripDiacritics, reverse: false) ?? mapped).lowercased()
+        let latinized = mapped.applyingTransform(anyLatin, reverse: false) ?? mapped
+        return (latinized.applyingTransform(.stripDiacritics, reverse: false) ?? latinized).lowercased()
     }
 
-    /// The model's letters in `reading`, with non-decomposing Latin mapped, diacritics stripped,
-    /// and optionally 3+ consecutive identical letters collapsed to 2 (e.g. `"oooooh"` → `"ooh"`).
-    private static func letters(of reading: String, collapseElongations: Bool = false) -> String {
-        let folded = foldedLatin(reading)
+    /// The model's letters in `reading`. The MMS alphabet maps non-decomposing Latin, strips
+    /// diacritics and passes scripts without a romanizer through ICU's Any-Latin; a model that
+    /// carries its vocabulary keeps its own letters. Both optionally collapse 3+ consecutive
+    /// identical letters to 2 (e.g. `"oooooh"` → `"ooh"`).
+    private static func letters(
+        of reading: String,
+        script: Script = .latin,
+        collapseElongations: Bool = false,
+        alphabet: AlignerAlphabet = .mms
+    ) -> String {
+        let source = alphabet.isModelVocabulary
+            ? nativeReading(of: reading, script: script, alphabet: alphabet)
+            : foldedLatin(reading)
+        // A jamo sequence re-clusters into multi-scalar Characters, so the vocabulary lookup and
+        // the collapsing run per scalar rather than per Character.
         var out = ""
-        out.reserveCapacity(folded.count)
-        var lastChar: Character?
+        out.reserveCapacity(source.count)
+        var lastScalar: Unicode.Scalar?
         var runLength = 0
-        for ch in folded where vocabulary[ch] != nil {
-            if collapseElongations, ch == lastChar {
+        for scalar in source.unicodeScalars where alphabet.ids[Character(scalar)] != nil {
+            if collapseElongations, scalar == lastScalar {
                 runLength += 1
-                if runLength <= 2 { out.append(ch) }
+                if runLength <= 2 { out.unicodeScalars.append(scalar) }
             } else {
-                lastChar = ch
+                lastScalar = scalar
                 runLength = 1
-                out.append(ch)
+                out.unicodeScalars.append(scalar)
             }
         }
         return out
+    }
+
+    /// Spells `word` with the letters of a model's own vocabulary: Hangul syllables decompose to
+    /// the jamo the model reads, kana and the model's Han characters pass through, and a Han or
+    /// kana character the model does not know falls back to its reading — kana for a Japanese
+    /// line, pinyin otherwise. Characters outside the vocabulary are left for the caller to drop.
+    private static func nativeReading(of word: String, script: Script, alphabet: AlignerAlphabet) -> String {
+        var out = ""
+        out.reserveCapacity(word.count)
+        // Precompose so a combining mark joins its base letter (か + ゙ becomes が) instead of
+        // being dropped as a scalar of its own the vocabulary does not know.
+        let word = word.precomposedStringWithCanonicalMapping
+        for scalar in word.unicodeScalars {
+            out += nativeReading(of: scalar, script: script, alphabet: alphabet)
+        }
+        return out
+    }
+
+    private static func nativeReading(of scalar: Unicode.Scalar, script: Script, alphabet: AlignerAlphabet) -> String {
+        let character = Character(scalar)
+        // The vocabulary is all lowercase; a letter the model knows keeps its diacritics.
+        if let letter = nativeLetter(character, alphabet: alphabet) { return String(letter) }
+        // Hangul syllables decompose to the jamo tokens the model reads.
+        if (0xAC00...0xD7A3).contains(scalar.value) {
+            let jamo = Array(String(character).decomposedStringWithCanonicalMapping.unicodeScalars)
+            if jamo.allSatisfy({ nativeLetter(Character($0), alphabet: alphabet) != nil }) {
+                return jamo.map { String(Character($0)) }.joined()
+            }
+            return KoreanRomanizer.romanizeLine(String(character))
+        }
+        // Halfwidth and compatibility forms fold to letters the model reads.
+        let compatible = String(character).decomposedStringWithCompatibilityMapping
+        if compatible != String(character) {
+            let parts = compatible.unicodeScalars.compactMap { nativeLetter(Character($0), alphabet: alphabet) }
+            if parts.count == compatible.unicodeScalars.count {
+                return String(parts)
+            }
+        }
+        // A Han or kana character the model does not know: its reading, kana for a Japanese line.
+        if ChineseRomanizer.containsHan(String(character)) || JapaneseRomanizer.containsKana(String(character)) {
+            if script == .japanese, let kana = JapaneseRomanizer.kanaReading(of: String(character)) { return kana }
+            let pinyin = ChineseRomanizer.romanizeLine(String(character))
+            if pinyin != String(character) { return pinyin }
+            return JapaneseRomanizer.romanizeLine(String(character))
+        }
+        // Diacritics fold to a base letter the model reads.
+        if let folded = String(character).applyingTransform(.stripDiacritics, reverse: false)?.lowercased(),
+           folded.unicodeScalars.count == 1, let letter = folded.first, alphabet.ids[letter] != nil {
+            return String(letter)
+        }
+        return ""
+    }
+
+    /// `character` or its lowercase when the model's vocabulary holds that letter.
+    private static func nativeLetter(_ character: Character, alphabet: AlignerAlphabet) -> Character? {
+        if alphabet.ids[character] != nil { return character }
+        let lowered = String(character).lowercased()
+        if lowered.unicodeScalars.count == 1, let letter = lowered.first, alphabet.ids[letter] != nil { return letter }
+        return nil
     }
 
     struct Syllable: Equatable {
@@ -785,7 +909,12 @@ enum ForcedAlignmentText {
     /// one per hanzi in a Chinese song, per-mora for pure-kana Japanese, vowel groups for Latin text.
     /// Empty for a one-syllable word, for Japanese kanji (a kanji's reading spans several morae),
     /// or when the pieces don't spell the reading.
-    static func syllables(of word: Word, script: Script, latinRules: LatinSyllabifier.Rules = .standard) -> [Syllable] {
+    static func syllables(
+        of word: Word,
+        script: Script,
+        latinRules: LatinSyllabifier.Rules = .standard,
+        alphabet: AlignerAlphabet = .mms
+    ) -> [Syllable] {
         if let initialism = spelledInitialismPieces(in: word.display) {
             let expanded = initialism.map { Syllable(display: $0.display, letterCount: $0.reading.count) }
             if expanded.count > 1, expanded.reduce(0, { $0 + $1.letterCount }) == word.reading.count {
@@ -796,7 +925,9 @@ enum ForcedAlignmentText {
         let characters = Array(composedDisplay)
         let spans: [(display: String, reading: String)]
         let isLatinSpan: Bool
-        if characters.contains(where: isHangulSyllable) {
+        if alphabet.isModelVocabulary {
+            (spans, isLatinSpan) = nativeSyllableSpans(of: composedDisplay, script: script, latinRules: latinRules, alphabet: alphabet)
+        } else if characters.contains(where: isHangulSyllable) {
             spans = KoreanRomanizer.romanizeSyllables(composedDisplay)
             isLatinSpan = false
         } else if characters.contains(where: { ChineseRomanizer.containsHan(String($0)) }) {
@@ -815,7 +946,7 @@ enum ForcedAlignmentText {
         var syllables: [(display: String, letters: String)] = []
         var pendingDisplay = ""
         for span in spans {
-            let pieceLetters = letters(of: span.reading, collapseElongations: isLatinSpan)
+            let pieceLetters = letters(of: span.reading, script: script, collapseElongations: isLatinSpan, alphabet: alphabet)
             if pieceLetters.isEmpty {
                 // Letterless pieces (punctuation) ride along with a neighbouring syllable.
                 if syllables.isEmpty { pendingDisplay += span.display } else { syllables[syllables.count - 1].display += span.display }
@@ -825,7 +956,33 @@ enum ForcedAlignmentText {
             }
         }
         guard syllables.count > 1, syllables.map(\.letters).joined() == word.reading else { return [] }
-        return syllables.map { Syllable(display: $0.display, letterCount: $0.letters.count) }
+        return syllables.map { Syllable(display: $0.display, letterCount: $0.letters.unicodeScalars.count) }
+    }
+
+    /// One span per sung unit of `text` for a model's own vocabulary: a Hangul block, a kana mora,
+    /// a Han character, or a Latin vowel group, each read with the model's own letters.
+    private static func nativeSyllableSpans(
+        of text: String,
+        script: Script,
+        latinRules: LatinSyllabifier.Rules,
+        alphabet: AlignerAlphabet
+    ) -> (spans: [(display: String, reading: String)], isLatin: Bool) {
+        let characters = Array(text)
+        if characters.contains(where: isHangulSyllable) {
+            // One span per character: a Hangul block reads as its jamo, anything else keeps its own letters.
+            return (characters.map { (String($0), nativeReading(of: String($0), script: script, alphabet: alphabet)) }, false)
+        }
+        if characters.contains(where: { ChineseRomanizer.containsHan(String($0)) }) {
+            guard script == .chinese else { return ([], false) }
+            // One span per Han character.
+            return (characters.map { (String($0), nativeReading(of: String($0), script: script, alphabet: alphabet)) }, false)
+        }
+        if JapaneseRomanizer.containsKana(text) {
+            let moraSpans = JapaneseRomanizer.kanaMoraSpans(text)
+            guard !moraSpans.isEmpty else { return ([], false) }
+            return (moraSpans.map { ($0.display, nativeReading(of: $0.display, script: script, alphabet: alphabet)) }, false)
+        }
+        return (LatinSyllabifier.split(text, rules: latinRules).map { ($0, $0) }, true)
     }
 
     private static func isHangulSyllable(_ character: Character) -> Bool {
@@ -936,6 +1093,9 @@ protocol CTCAcousticModel: AnyObject, Sendable {
     var windowSampleCount: Int { get }
     var frameCount: Int { get }
     var vocabSize: Int { get }
+    /// The letters this model spells words with: the MMS alphabet, or a model's own vocabulary
+    /// when it carries one.
+    var alphabet: AlignerAlphabet { get }
     /// Row-major `[frame][vocab]` log-probabilities for a zero-mean, unit-variance window.
     func logProbabilities(window: [Float]) throws -> [Float]
     /// Seconds of blank between letters that are still part of singing, for models that emit each letter
@@ -948,6 +1108,7 @@ protocol CTCAcousticModel: AnyObject, Sendable {
 extension CTCAcousticModel {
     var spikeAllowance: Double { 0 }
     var onsetShift: Double { 0 }
+    var alphabet: AlignerAlphabet { .mms }
 }
 
 /// Aligns the known lyrics to captured audio instead of transcribing it. Each chunk is scored in a window
@@ -1091,12 +1252,13 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         let alignmentRows = lines.filter { !ForcedAlignmentText.isStructuralTag($0.text) }
         let script = ForcedAlignmentText.Script.detect(in: lines)
         let latinRules = LatinSyllabifier.Rules.detect(in: alignmentRows)
+        let alphabet = model.alphabet
         let instrumentalGap = 12.0
         var prepared: [PreparedLine] = []
         var spans: [ClosedRange<Double>?] = []
         var anchoredWordIntervals: [[ClosedRange<Double>]?] = []
         for (index, line) in alignmentRows.enumerated() {
-            let words = ForcedAlignmentText.words(for: line.text, script: script)
+            let words = ForcedAlignmentText.words(for: line.text, script: script, alphabet: alphabet)
             guard !words.isEmpty else { continue }
             let next = index + 1 < alignmentRows.count ? alignmentRows[index + 1] : nil
             let endsAtBlank = next?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
@@ -1124,7 +1286,7 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                 priorWordIntervals: priorWordIntervals,
                 syllables: words.map {
                     let wordScript = ForcedAlignmentText.resolveLineScript(for: $0.display, trackScript: script)
-                    return ForcedAlignmentText.syllables(of: $0, script: wordScript, latinRules: latinRules)
+                    return ForcedAlignmentText.syllables(of: $0, script: wordScript, latinRules: latinRules, alphabet: alphabet)
                 }
             ))
             spans.append(anchors[line.id])
@@ -2451,6 +2613,8 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
     let frameCount: Int
     let vocabSize: Int
     private let sourceVocabSize: Int
+    /// The letters this model spells words with; its own vocabulary when it carries one.
+    let alphabet: AlignerAlphabet
     let spikeAllowance: Double
     let onsetShift: Double
     /// For a model with its own vocabulary: the model token indices grouped behind each aligner token.
@@ -2478,10 +2642,14 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         sourceVocabSize = output[2].intValue
         // `MLModel.compileModel` writes no metadata.json, so the settings come from the loaded model.
         let metadata = model.modelDescription.metadata[.creatorDefinedKey] as? [String: String] ?? [:]
-        if let mapping = Self.tokenMapping(vocabularyJSON: metadata["bartune.vocab"], separator: metadata["bartune.separator"]) {
-            tokenMap = mapping
-            vocabSize = mapping.count
+        let vocabularyJSON = metadata["bartune.vocab"]
+        let separator = metadata["bartune.separator"]
+        if let modelAlphabet = AlignerAlphabet.model(vocabularyJSON: vocabularyJSON, separator: separator) {
+            alphabet = modelAlphabet
+            tokenMap = Self.tokenMapping(vocabularyJSON: vocabularyJSON, separator: separator, alphabet: modelAlphabet)
+            vocabSize = modelAlphabet.size
         } else {
+            alphabet = .mms
             tokenMap = nil
             vocabSize = sourceVocabSize
         }
@@ -2490,22 +2658,30 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
     }
 
     /// For a model with its own vocabulary (a JSON token → index object): the model tokens grouped behind
-    /// each aligner token (blank + separator, and every token whose folded form is that single letter).
-    static func tokenMapping(vocabularyJSON: String?, separator: String?) -> [[Int]]? {
+    /// each alphabet letter (blank + separator, and every token whose letter is that letter). A
+    /// model-vocabulary alphabet takes each single-token letter as its own; the MMS alphabet folds
+    /// tokens onto its letters instead.
+    static func tokenMapping(
+        vocabularyJSON: String?,
+        separator: String?,
+        alphabet: AlignerAlphabet = .mms
+    ) -> [[Int]]? {
         guard let json = vocabularyJSON?.data(using: .utf8),
               let vocab = try? JSONDecoder().decode([String: Int].self, from: json),
               let blank = vocab["<blank>"]
         else { return nil }
-        var map = [[Int]](repeating: [], count: ForcedAlignmentText.vocabularySize)
+        var map = [[Int]](repeating: [], count: alphabet.size)
         map[CTCForcedAlignment.blank].append(blank)
         if let separator, let separatorIndex = vocab[separator], separatorIndex != blank {
             map[CTCForcedAlignment.blank].append(separatorIndex)
         }
         for (token, id) in vocab where token != "<blank>" && token != separator {
-            let folded = ForcedAlignmentText.foldedLatin(token)
-            guard folded.count == 1, let letter = folded.first, let index = ForcedAlignmentText.vocabulary[letter] else {
-                continue
-            }
+            // A model-vocabulary alphabet takes each single-token letter as its own; the MMS
+            // alphabet folds tokens onto its letters instead.
+            let folded = alphabet.isModelVocabulary ? token : ForcedAlignmentText.foldedLatin(token)
+            guard folded.count == 1, let letter = folded.first else { continue }
+            let index = alphabet.isModelVocabulary ? alphabet.ids[letter] : ForcedAlignmentText.vocabulary[letter]
+            guard let index else { continue }
             map[index].append(id)
         }
         for index in map.indices {

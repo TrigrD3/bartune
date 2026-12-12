@@ -134,4 +134,19 @@ final class JapaneseWordRomanizerTests: XCTestCase {
         XCTAssertTrue(line.hasSuffix("!"), "Expected ASCII exclamation mark in \(line)")
         XCTAssertFalse(line.contains("！"))
     }
+
+    func testKanaReadingDecodesToTheCommonerKana() {
+        // preferredKanaForRomaji pins the commoner forms: を/ぉ share "o" with お, ぢ shares "ji"
+        // with じ and づ shares "zu" with ず, and the rarer forms have higher code points.
+        XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "お"), "お")
+        XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "じ"), "じ")
+        XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "ず"), "ず")
+        // A single kana beats a compound reading of the same romaji ("wa" is also うぁ), and a
+        // regular kana beats the small kana sharing its romaji (ぁ/ぃ/ぅ/ぇ).
+        XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "わ"), "わ", "single わ beats compound うぁ")
+        XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "あ"), "あ", "regular あ beats small ぁ")
+        XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "い"), "い", "regular い beats small ぃ")
+        XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "う"), "う", "regular う beats small ぅ")
+        XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "え"), "え", "regular え beats small ぇ")
+    }
 }

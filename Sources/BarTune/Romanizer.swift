@@ -414,6 +414,48 @@ enum JapaneseRomanizer {
         "うぃ": "wi", "うぇ": "we", "うぉ": "wo",
         "ゔぁ": "va", "ゔぃ": "vi", "ゔぇ": "ve", "ゔぉ": "vo",
     ]
+
+    /// The kana reading of `text`: its romaji decoded back to kana with the mora table inverted,
+    /// for feeding an aligner model that reads kana but not a kanji of the lyrics.
+    static func kanaReading(of text: String) -> String? {
+        guard containsJapaneseOrCJK(text) else { return nil }
+        let romaji = romanizeLine(text)
+        guard romaji != text else { return nil }
+        var out = ""
+        var rest = Substring(romaji)
+        while !rest.isEmpty {
+            if let match = kanaByRomaji.first(where: { rest.hasPrefix($0.key) }) {
+                out += match.value
+                rest = rest.dropFirst(match.key.count)
+            } else {
+                rest = rest.dropFirst()
+            }
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    /// The inverted `kanaTable`, longest romaji first so compound readings decode greedily.
+    /// Ambiguous romaji prefer a single kana over a compound one and a regular kana over a small
+    /// one (small kana sit two code points before their regular form); a few commoner forms
+    /// (お, じ, ず) are pinned explicitly.
+    private static let kanaByRomaji: [(key: String, value: String)] = {
+        var best: [String: String] = [:]
+        for (kana, romaji) in kanaTable {
+            if let existing = best[romaji],
+               !(kana.count < existing.count || (kana.count == existing.count && kana > existing)) {
+                continue
+            }
+            best[romaji] = kana
+        }
+        var resolved = best
+        for (romaji, kana) in preferredKanaForRomaji where resolved[romaji] != nil {
+            resolved[romaji] = kana
+        }
+        return resolved.map { ($0.key, $0.value) }.sorted { $0.key.count > $1.key.count }
+    }()
+
+    /// The commoner kana for the romaji whose default pick is a rarer form (を/お, ぢ/じ, づ/ず).
+    private static let preferredKanaForRomaji: [String: String] = ["o": "お", "ji": "じ", "zu": "ず"]
 }
 
 enum KoreanRomanizer {
