@@ -4,7 +4,7 @@
 
 ```
 VERSION                    # App version (single source of truth, read by build.sh & release.yml)
-Package.swift              # SwiftPM manifest (macOS 13+, BarTune executable + BarTuneTests)
+Package.swift              # SwiftPM manifest (macOS 14.2+, BarTune executable + BarTuneTests)
 Sources/BarTune/           # Native Swift macOS menu-bar app
   main.swift               # App entry point
   DebugPlaybackFixture.swift # Debug builds only: `BARTUNE_DEBUG_FIXTURE` plays one fixture track in place of every player and seeds its lyrics, for the verify-bartune skill
@@ -51,7 +51,7 @@ scripts/
   check-min-macos.sh       # Fails when a doc states a macOS version below Package.swift's minimum, or build.sh's LSMinimumSystemVersion differs from it
   convert-lyrics-aligner.py # Builds LyricsAligner.mlpackage (MMS forced-aligner → Core ML, 8-bit), the older Lyrics Alignment model
   convert-music-lyrics-aligner.py # Builds the Neural Engine and GPU alignment models (w2v-BERT 2.0 music lyrics CTC → Core ML, 8-bit) users pick between
-  convert-vocal-separator.py # Converts SigSep Open-Unmix UMX-HQ vocals-only model to an 8-bit Core ML package for optional vocal isolation (macOS 14+)
+  convert-vocal-separator.py # Converts SigSep Open-Unmix UMX-HQ vocals-only model to an 8-bit Core ML package for optional vocal isolation
   export-coverage.sh       # CI LCOV export; fails when the test binary, profdata, or report is missing
   fetch-jamendolyrics.sh   # Downloads JamendoLyrics (word-annotated, Creative Commons audio; never commit it) for AlignmentEvalTests
   mutation-check.py        # Diff-scoped mutation check on added Sources/ statements (used locally and by CI `mutation` job)
@@ -193,7 +193,7 @@ python3 scripts/mutation-check.py --base origin/main --head HEAD
 
 ## Critical Notes
 
-- **Minimum OS & Swift:** `Package.swift` targets `.macOS(.v13)` with `swift-tools-version: 5.9`; `build.sh` sets `LSMinimumSystemVersion` to `13.0` (`scripts/check-min-macos.sh` checks `build.sh` and docs against `Package.swift`). CI and release workflows run on `macos-26` (Apple Silicon).
+- **Minimum OS & Swift:** `Package.swift` targets `.macOS("14.2")` with `swift-tools-version: 5.9`; `build.sh` sets `LSMinimumSystemVersion` to `14.2` (`scripts/check-min-macos.sh` checks `build.sh` and docs against `Package.swift`). CI and release workflows run on `macos-26` (Apple Silicon).
 - **Linting:** CI runs `bash scripts/lint.sh --format-only` and `swiftlint lint --baseline .swiftlint-baseline.json`; `strict: true` in `.swiftlint.yml` makes warnings fail every run, so no `--strict` flag is needed. Run `bash scripts/lint.sh` locally before committing Swift changes. `swiftlint_version` in `.swiftlint.yml` pins SwiftLint (any other version refuses to run) and CI installs that release's checksum-verified binary, so a SwiftLint bump changes `.swiftlint.yml` and `SWIFTLINT_VERSION`/`SWIFTLINT_SHA256` in `ci.yml` together. `force_try` and `regex_literal_helper` are on, so build regexes written in source with `NSRegularExpression.literal(pattern:options:)` (`Models.swift`), which stops with a `fatalError` on an invalid pattern.
 - **Permissions:** BarTune is an `LSUIElement` menu-bar utility that requires macOS Automation (`NSAppleEventsUsageDescription`) access to query Spotify, Apple Music, and supported browsers (browsers also need *Allow JavaScript from Apple Events* enabled).
 - **Signing keeps permissions:** macOS ties Screen & System Audio Recording and Speech grants to the signing certificate (ad hoc: to the exact binary). `build.sh` re-signs with the certificate `/Applications/BarTune.app` already carries, else Developer ID, else Apple Development; CI DMGs (and the in-app updater's main-channel builds) are ad-hoc, so installing one over a locally signed app, or the reverse, asks for those permissions again.

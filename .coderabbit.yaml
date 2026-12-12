@@ -17,7 +17,7 @@ reviews:
   path_instructions:
     - path: "Sources/BarTune/**/*.swift"
       instructions: |
-        Target macOS 13+ with Swift 5.9+. Flag any destructive or irreversible UI
+        Target macOS 14.2+ with Swift 5.9+. Flag any destructive or irreversible UI
         action that lacks a confirmation alert, any non-locale-safe AppleScript
         number parsing (comma decimals), main-thread blocking I/O, or Swift 6
         concurrency/Sendable hazards.

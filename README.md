@@ -16,7 +16,7 @@
   <a href="https://github.com/TrigrD3/bartune/actions/workflows/secret-scan.yml"><img src="https://github.com/TrigrD3/bartune/actions/workflows/secret-scan.yml/badge.svg" alt="Secret Scan" /></a>
   <a href="https://coderabbit.ai"><img src="https://img.shields.io/coderabbit/prs/github/TrigrD3/bartune?utm_source=oss&utm_medium=github&utm_campaign=TrigrD3%2Fbartune&labelColor=171717&color=FF570A&label=CodeRabbit" alt="CodeRabbit Pull Request Reviews" /></a>
   <br/>
-  <img src="https://img.shields.io/badge/macOS-13.0%2B-black?logo=apple" alt="macOS 13+" />
+  <img src="https://img.shields.io/badge/macOS-14.2%2B-black?logo=apple" alt="macOS 14.2+" />
   <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white" alt="Swift 5.9+" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="GPLv3 License" /></a>
 </p>
@@ -48,7 +48,7 @@ Most desktop lyrics apps float over your editor, browser tabs, or terminal. **Ba
 
 ### Homebrew (Recommended)
 
-Requires **macOS 13.0 (Ventura)+** on **Apple Silicon** (Intel Macs can build from source below).
+Requires **macOS 14.2 (Sonoma)+** on **Apple Silicon** (Intel Macs can build from source below).
 
 ```bash
 brew install --cask TrigrD3/tap/bartune
@@ -56,7 +56,7 @@ brew install --cask TrigrD3/tap/bartune
 
 ### Build from Source
 
-Requires **macOS 13.0 (Ventura)+** and **Swift 5.9+** (Xcode or Xcode Command Line Tools).
+Requires **macOS 14.2 (Sonoma)+** and **Swift 5.9+** (Xcode or Xcode Command Line Tools).
 
 ```bash
 git clone https://github.com/TrigrD3/bartune.git
@@ -92,7 +92,7 @@ BarTune runs as a lightweight menu bar utility (`LSUIElement`) with a 7-pane nat
 
 Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, Conventional Commits, and testing guidelines.
 
-The audio-sync pipeline includes optional vocal isolation for Lyrics Alignment on macOS 14 or later. BarTune uses SigSep's Open-Unmix UMX-HQ vocals-only model (5.96 MB download), with 8-bit Core ML weights and a spectral mask applied in Swift. In *Automatic* mode it runs only for tracks whose saved alignment locked under 40% of at least 10 attempted lines, including when that track is re-synced. If the model is unavailable or isolation fails, alignment continues with the full mix. Build the model package with `scripts/convert-vocal-separator.py`, following the local setup and usage pattern in `scripts/convert-lyrics-aligner.py`.
+The audio-sync pipeline includes optional vocal isolation for Lyrics Alignment. BarTune uses SigSep's Open-Unmix UMX-HQ vocals-only model (5.96 MB download), with 8-bit Core ML weights and a spectral mask applied in Swift. In *Automatic* mode it runs only for tracks whose saved alignment locked under 40% of at least 10 attempted lines, including when that track is re-synced. If the model is unavailable or isolation fails, alignment continues with the full mix. Build the model package with `scripts/convert-vocal-separator.py`, following the local setup and usage pattern in `scripts/convert-lyrics-aligner.py`.
 
 ## License
 
