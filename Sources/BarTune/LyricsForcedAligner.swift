@@ -2563,18 +2563,7 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         try Task.checkCancellation()
         lock.lock()
         defer { lock.unlock() }
-        let destination = inputArray.dataPointer.bindMemory(to: Float.self, capacity: windowSampleCount)
-        let copyCount = min(window.count, windowSampleCount)
-        if copyCount > 0 {
-            window.withUnsafeBufferPointer { source in
-                if let base = source.baseAddress {
-                    destination.update(from: base, count: copyCount)
-                }
-            }
-        }
-        if copyCount < windowSampleCount {
-            destination.advanced(by: copyCount).initialize(repeating: 0, count: windowSampleCount - copyCount)
-        }
+        Self.writeWindow(window, into: inputArray, sampleCount: windowSampleCount)
         guard let output = try model.prediction(from: inputProvider).featureValue(for: "logprobs")?.multiArrayValue,
               output.shape.count == 3,
               output.shape[1].intValue >= frameCount,
@@ -2582,6 +2571,31 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         else {
             throw OutputError.invalidOutput
         }
+        let values = Self.flattenedLogProbabilities(output, frameCount: frameCount, vocabSize: vocabSize)
+        guard values.allSatisfy(\.isFinite) else {
+            throw OutputError.invalidOutput
+        }
+        return values
+    }
+
+    /// Copies `window` into the model's `[1, sampleCount]` input and zero-fills the rest.
+    static func writeWindow(_ window: [Float], into input: MLMultiArray, sampleCount: Int) {
+        let destination = input.dataPointer.bindMemory(to: Float.self, capacity: sampleCount)
+        let copyCount = min(window.count, sampleCount)
+        if copyCount > 0 {
+            window.withUnsafeBufferPointer { source in
+                if let base = source.baseAddress {
+                    destination.update(from: base, count: copyCount)
+                }
+            }
+        }
+        if copyCount < sampleCount {
+            destination.advanced(by: copyCount).initialize(repeating: 0, count: sampleCount - copyCount)
+        }
+    }
+
+    /// The first `frameCount` × `vocabSize` log-probs of a `[1, frames, vocab]` output, row-major.
+    static func flattenedLogProbabilities(_ output: MLMultiArray, frameCount: Int, vocabSize: Int) -> [Float] {
         // Rows can be padded, so elements are read through the strides, not the flat subscript.
         let frameStride = output.strides[1].intValue, vocabStride = output.strides[2].intValue
         var values = [Float](repeating: 0, count: frameCount * vocabSize)
@@ -2644,9 +2658,6 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
                     values[frame * vocabSize + token] = output[[0, NSNumber(value: frame), NSNumber(value: token)]].floatValue
                 }
             }
-        }
-        guard values.allSatisfy(\.isFinite) else {
-            throw OutputError.invalidOutput
         }
         return values
     }
