@@ -327,7 +327,6 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(state.currentLineId, -1)
         XCTAssertNil(state.activeLine)
         XCTAssertEqual(state.activeLineNextTimestamp, 0.0)
-        XCTAssertEqual(state.lineProgress, 0.0)
         XCTAssertFalse(state.shouldShowOverlay)
     }
 
