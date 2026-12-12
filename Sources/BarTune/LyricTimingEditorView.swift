@@ -29,12 +29,193 @@ enum EditorLoopMode: Equatable {
         case .song: "Loop: Song (click to turn off)"
         }
     }
+
+    var accessibilityValue: String {
+        switch self {
+        case .off: "Off"
+        case .line: "Selected Line"
+        case .song: "Song"
+        }
+    }
 }
 
 extension EditableLine {
     var requiresDeletionConfirmation: Bool {
         timestamp != nil || endTimestamp != nil || words.contains { $0.timestamp != nil }
             || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// A timeline block VoiceOver can reach and move, placed where the canvas draws it.
+struct TimelineAccessibilityBlock: Identifiable, Equatable {
+    enum Target: Equatable {
+        case line(id: UUID)
+        case word(lineId: UUID, wordId: UUID)
+    }
+
+    let target: Target
+    let rect: CGRect
+    let label: String
+    let value: String
+
+    var id: UUID {
+        switch target {
+        case let .line(id): id
+        case let .word(_, wordId): wordId
+        }
+    }
+}
+
+/// VoiceOver text and actions for the editor's small buttons and timeline blocks.
+enum TimingEditorAccessibility {
+    static let nudgeStep = 0.1
+
+    static func seekLabel(line number: Int) -> String {
+        "Seek to line \(number)"
+    }
+
+    static func nudgeLabel(line number: Int, by delta: Double) -> String {
+        "Nudge line \(number) \(nudgeDescription(delta))"
+    }
+
+    static func nudgeLabel(word number: Int, by delta: Double) -> String {
+        "Nudge word \(number) \(nudgeDescription(delta))"
+    }
+
+    static func insertBelowLabel(line number: Int) -> String {
+        "Insert line below line \(number)"
+    }
+
+    static func deleteLabel(line number: Int) -> String {
+        "Delete line \(number)"
+    }
+
+    private static func nudgeDescription(_ delta: Double) -> String {
+        "\(delta < 0 ? "earlier" : "later") by \(String(format: "%g", abs(delta))) seconds"
+    }
+
+    private static func blockLabel(_ kind: String, number: Int, text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "\(kind) \(number)" : "\(kind) \(number), \(trimmed)"
+    }
+
+    static func nudgeDelta(for direction: AccessibilityAdjustmentDirection) -> Double? {
+        switch direction {
+        case .increment: nudgeStep
+        case .decrement: -nudgeStep
+        @unknown default: nil
+        }
+    }
+
+    /// Visible line blocks, then the selected line's visible word blocks, matching what the canvas draws.
+    static func timelineBlocks(
+        lines: [EditableLine],
+        selectedLineIndex: Int?,
+        viewportStart: Double,
+        pixelsPerSecond: Double,
+        viewportWidth: CGFloat
+    ) -> [TimelineAccessibilityBlock] {
+        let nextLaterByStart = LyricTimingSession.nextLaterStartLookup(for: lines)
+        var blocks: [TimelineAccessibilityBlock] = []
+        for (index, line) in lines.enumerated() {
+            guard let start = line.timestamp else { continue }
+            let end = LyricTimingSession.derivedLineEnd(
+                for: line,
+                nextLaterStart: nextLaterByStart[start],
+                fallbackDuration: TimelineLayoutMath.finalLineFallbackDuration
+            ) ?? (start + TimelineLayoutMath.finalLineFallbackDuration)
+            let rect = TimelineLayoutMath.lineBlockRect(
+                start: start,
+                duration: max(0.0, end - start),
+                viewportStart: viewportStart,
+                pixelsPerSecond: pixelsPerSecond
+            )
+            guard TimelineLayoutMath.isBlockVisible(rect, viewportWidth: viewportWidth) else { continue }
+            blocks.append(TimelineAccessibilityBlock(
+                target: .line(id: line.id),
+                rect: rect,
+                label: blockLabel("Line", number: index + 1, text: line.text),
+                value: LyricTimingSession.formatTime(start)
+            ))
+        }
+
+        guard let selectedLineIndex, lines.indices.contains(selectedLineIndex) else { return blocks }
+        let line = lines[selectedLineIndex]
+        let lineEnd = LyricTimingSession.derivedLineEnd(
+            for: line,
+            nextLaterStart: line.timestamp.flatMap { nextLaterByStart[$0] },
+            fallbackDuration: TimelineLayoutMath.finalLineFallbackDuration
+        )
+        let nextWordStarts = LyricTimingSession.nextWordStarts(for: line.words)
+        for (wordIndex, word) in line.words.enumerated() {
+            guard let wordStart = word.timestamp else { continue }
+            let rect = TimelineLayoutMath.wordBlockRect(
+                start: wordStart,
+                duration: TimelineLayoutMath.wordDuration(
+                    word: word,
+                    wordStart: wordStart,
+                    nextWordStart: nextWordStarts[wordIndex],
+                    lineEnd: lineEnd
+                ),
+                viewportStart: viewportStart,
+                pixelsPerSecond: pixelsPerSecond
+            )
+            guard TimelineLayoutMath.isBlockVisible(rect, viewportWidth: viewportWidth) else { continue }
+            blocks.append(TimelineAccessibilityBlock(
+                target: .word(lineId: line.id, wordId: word.id),
+                rect: rect,
+                label: blockLabel("Word", number: wordIndex + 1, text: word.text),
+                value: LyricTimingSession.formatTime(wordStart)
+            ))
+        }
+        return blocks
+    }
+}
+
+extension LyricTimingSession {
+    /// Moves a timeline block the way dragging it does: a line with its words, a word keeping its length.
+    mutating func nudgeTimelineBlock(_ target: TimelineAccessibilityBlock.Target, by delta: Double) {
+        switch target {
+        case let .line(id):
+            guard let index = lines.firstIndex(where: { $0.id == id }) else { return }
+            nudgeLine(at: index, by: delta)
+        case let .word(lineId, wordId):
+            guard let lineIndex = lines.firstIndex(where: { $0.id == lineId }),
+                  let wordIndex = lines[lineIndex].words.firstIndex(where: { $0.id == wordId }),
+                  let start = lines[lineIndex].words[wordIndex].timestamp
+            else { return }
+            translateWord(lineIndex: lineIndex, wordIndex: wordIndex, to: start + delta)
+        }
+    }
+}
+
+private struct LoopModeButtonStyle: ButtonStyle {
+    let isActive: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isActive ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(isActive ? Color.accentColor : Color(nsColor: .controlBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(
+                        isActive ? Color.clear : Color.primary.opacity(0.18),
+                        lineWidth: 0.5
+                    )
+            )
+            .opacity(configuration.isPressed ? 0.78 : 1.0)
+    }
+}
+
+private extension View {
+    /// Pads a borderless button's label to the 20 pt minimum hit area macOS recommends.
+    func minimumHitArea() -> some View {
+        frame(minWidth: 20, minHeight: 20).contentShape(Rectangle())
     }
 }
 
@@ -1527,13 +1708,16 @@ struct LyricTimingEditorView: View {
                     .accessibilityLabel("Next Track")
                     .help("Next Track")
 
+                    // Keep one Button identity across all three states so VoiceOver and keyboard focus
+                    // stay put when cycling, while a filled bezel shows Loop on without color alone.
                     Button {
                         model.cycleLoopMode()
                     } label: {
                         Image(systemName: model.loopMode.symbolName)
-                            .foregroundStyle(model.loopMode == .off ? Color.primary : Color.accentColor)
                     }
-                    .accessibilityLabel(model.loopMode.helpText)
+                    .buttonStyle(LoopModeButtonStyle(isActive: model.loopMode != .off))
+                    .accessibilityLabel("Loop")
+                    .accessibilityValue(model.loopMode.accessibilityValue)
                     .help(model.loopMode.helpText)
                 }
                 .disabled(model.pendingNewTrack != nil)
@@ -1944,6 +2128,7 @@ struct LyricTimingEditorView: View {
                                 ForEach(Array(line.words.enumerated()), id: \.element.id) { wordIdx, word in
                                     WordEditorRow(
                                         word: word,
+                                        wordNumber: wordIdx + 1,
                                         romajiPreview: wordRomaji.indices.contains(wordIdx) ? wordRomaji[wordIdx] : "",
                                         highlight: model.playingHighlight,
                                         isNextStamp: isWordStampingThisLine && model.session.nextWordIndex == wordIdx,
@@ -2132,33 +2317,46 @@ private struct LineEditorRow: View {
     @State private var reportedTextEditing = false
 
     var body: some View {
+        let lineNumber = index + 1
         HStack(spacing: 6) {
             LinePlayingBadge(lineId: line.id, isNextStamp: isNextStamp, highlight: highlight)
 
             Button(action: onSeek) {
                 Image(systemName: "play.circle")
+                    .minimumHitArea()
             }
             .buttonStyle(.borderless)
             .disabled(!canSeek || line.timestamp == nil)
+            .accessibilityLabel(TimingEditorAccessibility.seekLabel(line: lineNumber))
             .help(canSeek ? "Seek player to this line" : "Click-to-seek is unavailable for browser tracks")
 
-            Button("-0.1") { onNudge(-0.1) }
-                .buttonStyle(.borderless)
-                .font(.caption2.monospacedDigit())
-                .disabled(line.timestamp == nil)
+            Button { onNudge(-0.1) } label: {
+                Text("-0.1").minimumHitArea()
+            }
+            .buttonStyle(.borderless)
+            .font(.caption2.monospacedDigit())
+            .disabled(line.timestamp == nil)
+            .accessibilityLabel(TimingEditorAccessibility.nudgeLabel(line: lineNumber, by: -0.1))
 
             TimestampField(
                 value: line.timestamp,
                 placeholder: "—",
                 onCommit: onSetTime,
-                onEditingChanged: onFieldEditingChanged
+                onEditingChanged: { editing in
+                    // Tabbing into the field selects its line, so selection works from the keyboard.
+                    if editing { onSelect() }
+                    onFieldEditingChanged(editing)
+                }
             )
             .frame(width: 68)
 
-            Button("+0.1") { onNudge(0.1) }
-                .buttonStyle(.borderless)
-                .font(.caption2.monospacedDigit())
-                .disabled(line.timestamp == nil)
+            Button { onNudge(0.1) } label: {
+                Text("+0.1").minimumHitArea()
+            }
+            .buttonStyle(.borderless)
+            .font(.caption2.monospacedDigit())
+            .disabled(line.timestamp == nil)
+            .accessibilityLabel(TimingEditorAccessibility.nudgeLabel(line: lineNumber, by: 0.1))
 
             if isOutOfOrder {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -2176,6 +2374,7 @@ private struct LineEditorRow: View {
                 .focused($isTextFocused)
                 .onChange(of: isTextFocused) { focused in
                     if focused {
+                        onSelect()
                         if !reportedTextEditing {
                             reportedTextEditing = true
                             onFieldEditingChanged(true)
@@ -2214,16 +2413,20 @@ private struct LineEditorRow: View {
             Button(action: onAddBelow) {
                 Image(systemName: "plus")
                     .font(.caption)
+                    .minimumHitArea()
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel(TimingEditorAccessibility.insertBelowLabel(line: lineNumber))
             .help("Insert line below")
 
             Button(action: onDelete) {
                 Image(systemName: "trash")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .minimumHitArea()
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel(TimingEditorAccessibility.deleteLabel(line: lineNumber))
             .help("Delete line")
         }
         .padding(.vertical, 3)
@@ -2244,6 +2447,7 @@ private struct LineEditorRow: View {
 
 private struct WordEditorRow: View {
     let word: EditableWord
+    let wordNumber: Int
     let romajiPreview: String
     @ObservedObject var wordState: EditorPlayingWordState
     let isNextStamp: Bool
@@ -2255,6 +2459,7 @@ private struct WordEditorRow: View {
 
     init(
         word: EditableWord,
+        wordNumber: Int,
         romajiPreview: String,
         highlight: EditorPlayingHighlight,
         isNextStamp: Bool,
@@ -2265,6 +2470,7 @@ private struct WordEditorRow: View {
         onFieldEditingChanged: @escaping (Bool) -> Void
     ) {
         self.word = word
+        self.wordNumber = wordNumber
         self.romajiPreview = romajiPreview
         self.wordState = highlight.wordState
         self.isNextStamp = isNextStamp
@@ -2303,9 +2509,12 @@ private struct WordEditorRow: View {
                     .help("Word timestamp is out of order")
             }
 
-            Button("-0.1") { onNudge(-0.1) }
-                .buttonStyle(.borderless)
-                .font(.caption2.monospacedDigit())
+            Button { onNudge(-0.1) } label: {
+                Text("-0.1").minimumHitArea()
+            }
+            .buttonStyle(.borderless)
+            .font(.caption2.monospacedDigit())
+            .accessibilityLabel(TimingEditorAccessibility.nudgeLabel(word: wordNumber, by: -0.1))
 
             TimestampField(
                 value: word.timestamp,
@@ -2315,9 +2524,12 @@ private struct WordEditorRow: View {
             )
             .frame(width: 64)
 
-            Button("+0.1") { onNudge(0.1) }
-                .buttonStyle(.borderless)
-                .font(.caption2.monospacedDigit())
+            Button { onNudge(0.1) } label: {
+                Text("+0.1").minimumHitArea()
+            }
+            .buttonStyle(.borderless)
+            .font(.caption2.monospacedDigit())
+            .accessibilityLabel(TimingEditorAccessibility.nudgeLabel(word: wordNumber, by: 0.1))
         }
         .padding(.vertical, 2)
         .padding(.horizontal, 4)
@@ -2927,6 +3139,18 @@ private struct LyricTimelinePane: View {
                                 dragExceededThreshold = false
                             }
                     )
+                    .accessibilityChildren {
+                        timelineAccessibilityBlocks(
+                            viewportWidth: viewportWidth,
+                            canvasHeight: canvasHeight,
+                            viewportStart: resolvedViewportStart(
+                                at: Date(),
+                                visibleDuration: visibleDuration,
+                                maxStart: maxStart
+                            )
+                        )
+                    }
+                    .accessibilityLabel("Timeline")
 
                     TimelineView(.animation(minimumInterval: waveformInterval, paused: !model.isPlaying)) { context in
                         let currentPos = model.currentEditorPlaybackPosition(at: context.date)
@@ -3020,6 +3244,40 @@ private struct LyricTimelinePane: View {
         .allowsHitTesting(false)
     }
 
+    /// Invisible stand-ins at each block's frame: VoiceOver reads them, and adjusting one nudges it by 0.1 s.
+    private func timelineAccessibilityBlocks(
+        viewportWidth: CGFloat,
+        canvasHeight: CGFloat,
+        viewportStart: Double
+    ) -> some View {
+        let blocks = TimingEditorAccessibility.timelineBlocks(
+            lines: model.session.lines,
+            selectedLineIndex: model.selectedLineIndex,
+            viewportStart: viewportStart,
+            pixelsPerSecond: pixelsPerSecond,
+            viewportWidth: viewportWidth
+        )
+        return ZStack(alignment: .topLeading) {
+            ForEach(blocks) { block in
+                Rectangle()
+                    .frame(width: block.rect.width, height: block.rect.height)
+                    .accessibilityLabel(block.label)
+                    .accessibilityValue(block.value)
+                    .accessibilityAction {
+                        if case let .line(id) = block.target {
+                            model.selectedLineId = id
+                        }
+                    }
+                    .accessibilityAdjustableAction { direction in
+                        guard let delta = TimingEditorAccessibility.nudgeDelta(for: direction) else { return }
+                        model.session.nudgeTimelineBlock(block.target, by: delta)
+                    }
+                    .position(x: block.rect.midX, y: block.rect.midY)
+            }
+        }
+        .frame(width: viewportWidth, height: canvasHeight, alignment: .topLeading)
+    }
+
     private func timelineToolbar(hasVocalData: Bool) -> some View {
         ZStack {
             HStack(spacing: 10) {
@@ -3046,16 +3304,20 @@ private struct LyricTimelinePane: View {
                         pixelsPerSecond = max(TimelineLayoutMath.minZoom, pixelsPerSecond - 16)
                     } label: {
                         Image(systemName: "minus.magnifyingglass")
+                            .minimumHitArea()
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Zoom Out")
                     .help("Zoom Out")
 
                     Button {
                         pixelsPerSecond = min(TimelineLayoutMath.maxZoom, pixelsPerSecond + 16)
                     } label: {
                         Image(systemName: "plus.magnifyingglass")
+                            .minimumHitArea()
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Zoom In")
                     .help("Zoom In")
                 }
             }
