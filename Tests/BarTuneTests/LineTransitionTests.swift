@@ -1,4 +1,6 @@
+import AppKit
 @testable import BarTune
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -83,5 +85,82 @@ final class LineTransitionTests: XCTestCase {
         XCTAssertEqual(faded?.strength ?? 0, 0, accuracy: 0.01)
 
         XCTAssertNil(LyricsState.wordPop(words: words, boundaries: [0, 1], position: 1.44), "boundaries must match the words")
+    }
+
+    func testReduceMotionTurnsEveryLineTransitionIntoAFadeAtTheChosenSpeed() {
+        for style in LineTransitionStyle.allCases where style != .none {
+            XCTAssertEqual(
+                LineTransition.animation(for: style, duration: 0.45, reduceMotion: true),
+                .easeInOut(duration: 0.45),
+                "\(style) fades under Reduce Motion"
+            )
+        }
+        XCTAssertNil(LineTransition.animation(for: .none, duration: 0.45, reduceMotion: true))
+        XCTAssertEqual(
+            LineTransition.animation(for: .pop, duration: 0.45, reduceMotion: false),
+            .spring(response: 0.45, dampingFraction: 0.55),
+            "without Reduce Motion the chosen style keeps its own motion"
+        )
+    }
+
+    func testReduceMotionKeepsWordPopBrightenButDropsTheLift() throws {
+        let state = LyricsState(userDefaults: defaults)
+        let line = LyricLine(
+            id: 0,
+            timestamp: 10.0,
+            duration: 4.0,
+            text: "Hello world",
+            words: [
+                WordTimestamp(timestamp: 10.0, duration: 1.5, text: "Hello "),
+                WordTimestamp(timestamp: 11.5, duration: 2.5, text: "world"),
+            ]
+        )
+        state.setTrack(track, lyrics: [line])
+        state.updatePlayback(isPlaying: true, position: 10.0)
+
+        let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        view.displayMaxFPSOverride = 60
+        var reduceMotion = false
+        view.reduceMotionProvider = { reduceMotion }
+        view.apply(KaraokeSweepView(
+            text: line.text,
+            state: state,
+            line: line,
+            nextTimestamp: 14.5,
+            anchorPosition: state.playbackAnchorPosition,
+            anchorDate: state.playbackAnchorDate,
+            playbackRate: state.playbackRate,
+            offsetSeconds: state.offsetSeconds,
+            outputLatencyCompensation: state.activeOutputLatencyCompensation,
+            clockRevision: state.playbackClockRevision,
+            measureFont: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            unsungColor: .gray,
+            sungColor: .white,
+            karaokeEnabled: true,
+            isPlaying: true,
+            lowCPUMode: false,
+            glowEnabled: false,
+            wordPopEnabled: true,
+            typingCaretEnabled: false,
+            availableWidth: 220,
+            containerHeight: 24
+        ))
+
+        let scrollLayer = try XCTUnwrap(view.layer?.sublayers?.first)
+        let popLayer = try XCTUnwrap(scrollLayer.sublayers?.first { $0.animation(forKey: "popShadowOpacity") != nil })
+        XCTAssertNotNil(popLayer.animation(forKey: "popTransform"), "words lift without Reduce Motion")
+
+        // Turning Reduce Motion on mid-line reschedules from the system notification.
+        reduceMotion = true
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: NSWorkspace.shared
+        )
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertNil(popLayer.animation(forKey: "popTransform"), "no lift or scale under Reduce Motion")
+        XCTAssertNotNil(popLayer.animation(forKey: "popShadowOpacity"), "the glow stays")
+        let brightness = try XCTUnwrap(popLayer.sublayers?.first?.sublayers?.first { $0.animation(forKey: "popBrightness") != nil })
+        XCTAssertNotNil(brightness.animation(forKey: "popBrightness"), "the brighten stays")
     }
 }

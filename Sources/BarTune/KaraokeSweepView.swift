@@ -170,6 +170,9 @@ final class KaraokeSweepNSView: NSView {
     /// Test seam; nil uses `OverlayWindowController.overlayDisplayMaxFPS(screen: window?.screen)`.
     var displayMaxFPSOverride: Int?
 
+    /// Test seam; defaults to the system Reduce Motion setting.
+    var reduceMotionProvider: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
     private var displayMaxFPS: Int {
         displayMaxFPSOverride ?? OverlayWindowController.overlayDisplayMaxFPS(screen: window?.screen)
     }
@@ -190,6 +193,7 @@ final class KaraokeSweepNSView: NSView {
     private var clockCancellable: AnyCancellable?
     private var screenParamsCancellable: AnyCancellable?
     private var windowScreenCancellable: AnyCancellable?
+    private var displayOptionsCancellable: AnyCancellable?
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
@@ -230,6 +234,14 @@ final class KaraokeSweepNSView: NSView {
         .sink { [weak self] _ in
             self?.handleScreenChange()
         }
+        displayOptionsCancellable = NSWorkspace.shared.notificationCenter.publisher(
+            for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
+        )
+        .receive(on: MainModeScheduling.scheduler)
+        .sink { [weak self] _ in
+            guard let self, let props = self.lastAppliedProps else { return }
+            self.apply(props)
+        }
     }
 
     @available(*, unavailable)
@@ -267,6 +279,8 @@ final class KaraokeSweepNSView: NSView {
         screenParamsCancellable = nil
         windowScreenCancellable?.cancel()
         windowScreenCancellable = nil
+        displayOptionsCancellable?.cancel()
+        displayOptionsCancellable = nil
         lastAppliedProps = nil
     }
 
@@ -463,7 +477,8 @@ final class KaraokeSweepNSView: NSView {
             typingCaretEnabled: props.typingCaretEnabled,
             lowCPUMode: props.lowCPUMode,
             sweepFrameRate: props.sweepFrameRate,
-            displayMaxFPS: resolvedMaxFPS
+            displayMaxFPS: resolvedMaxFPS,
+            reduceMotion: reduceMotionProvider()
         )
 
         let previousScheduleKey = currentScheduleKey
@@ -1247,7 +1262,10 @@ final class KaraokeSweepNSView: NSView {
         pop.transformLayer.shadowRadius = 0
         pop.brightnessLayer.opacity = 0
 
-        addLinearAnim(to: pop.transformLayer, keyPath: "transform", values: transforms, key: "popTransform")
+        // Reduce Motion keeps the brighten and glow but not the lift and scale.
+        if currentScheduleKey?.reduceMotion != true {
+            addLinearAnim(to: pop.transformLayer, keyPath: "transform", values: transforms, key: "popTransform")
+        }
         addLinearAnim(to: pop.transformLayer, keyPath: "shadowOpacity", values: shadowOpacities, key: "popShadowOpacity")
         addLinearAnim(to: pop.transformLayer, keyPath: "shadowRadius", values: shadowRadii, key: "popShadowRadius")
         addLinearAnim(to: pop.brightnessLayer, keyPath: "opacity", values: brightnessOpacities, key: "popBrightness")

@@ -473,6 +473,7 @@ struct CursorCutoutMask: View {
 
 struct LyricsOverlayView: View {
     @ObservedObject var state: LyricsState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hideSyncedBadge: Bool = false
     @State private var badgeDismissTask: Task<Void, Never>?
 
@@ -601,14 +602,18 @@ struct LyricsOverlayView: View {
                                     .id(
                                         "\(state.currentLineId)-\(state.romanizeJapanese)-\(state.romanizeKorean)-\(state.romanizeChinese)-\(state.translateLyrics)-\(state.translationLanguage.rawValue)"
                                     )
-                                    .transition(LineTransition.transition(for: state.lineTransitionStyle))
+                                    .transition(LineTransition.transition(for: state.lineTransitionStyle, reduceMotion: reduceMotion))
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         // Old and new line overlap in one clipped slot, so slides travel the bar instead of spilling out of it.
                         .clipped()
                         .animation(
-                            LineTransition.animation(for: state.lineTransitionStyle, duration: state.lineTransitionDuration),
+                            LineTransition.animation(
+                                for: state.lineTransitionStyle,
+                                duration: state.lineTransitionDuration,
+                                reduceMotion: reduceMotion
+                            ),
                             value: state.currentLineId
                         )
 
@@ -641,7 +646,7 @@ struct LyricsOverlayView: View {
                             .id(state.activeBackingLineId)
                             .frame(width: min(backingCap, max(24, measuredWidth)))
                             .clipped()
-                            .transition(.opacity.combined(with: .move(edge: .trailing)))
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .trailing)))
                         }
                     }
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
@@ -686,14 +691,17 @@ struct LyricsOverlayView: View {
                     }
                     .fixedSize()
                     .layoutPriority(2)
-                    .transition(.asymmetric(
+                    .transition(reduceMotion ? .opacity : .asymmetric(
                         insertion: .opacity.combined(with: .scale(scale: 0.85)),
                         removal: .opacity.combined(with: .scale(scale: 0.92))
                     ))
                 }
             }
             .padding(.horizontal, 10)
-            .animation(.spring(response: 0.32, dampingFraction: 0.82), value: state.audioSyncStatus.overlayBadge)
+            .animation(
+                reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.32, dampingFraction: 0.82),
+                value: state.audioSyncStatus.overlayBadge
+            )
             .animation(.easeOut(duration: 0.35), value: hideSyncedBadge)
             .onChange(of: state.audioSyncStatus) { newStatus in
                 handleBadgeAutoDismiss(for: newStatus)
@@ -750,18 +758,19 @@ private struct SyncStatusBadgeView: View {
     let background: Color
     let lowCPUMode: Bool
     var isOverlayHidden: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if compact && !badge.isAnimating {
             Image(systemName: badge.symbolName)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(foreground)
-                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)))
         } else {
             TimelineView(.animation(minimumInterval: lowCPUMode ? 0.30 : 0.12, paused: isOverlayHidden || !badge.isAnimating)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 let pulse = badge.isAnimating ? (0.55 + 0.45 * abs(sin(t * 3.2))) : 1.0
-                let iconScale = badge.isAnimating ? (0.88 + 0.16 * abs(sin(t * 3.2))) : 1.0
+                let iconScale = badge.isAnimating && !reduceMotion ? (0.88 + 0.16 * abs(sin(t * 3.2))) : 1.0
                 let dotPhase = Int(t * 2.2) % 3
 
                 HStack(spacing: 3) {
@@ -1087,8 +1096,12 @@ private struct ElapsedTimeLabelView: View {
 }
 
 /// The look and timing of the change from one lyric line to the next.
+/// With Reduce Motion on, every style but None becomes a crossfade at the chosen speed.
 enum LineTransition {
-    static func transition(for style: LineTransitionStyle) -> AnyTransition {
+    static func transition(for style: LineTransitionStyle, reduceMotion: Bool) -> AnyTransition {
+        if reduceMotion, style != .none {
+            return .opacity
+        }
         switch style {
         case .subtle:
             return .asymmetric(
@@ -1117,7 +1130,10 @@ enum LineTransition {
         }
     }
 
-    static func animation(for style: LineTransitionStyle, duration: Double) -> Animation? {
+    static func animation(for style: LineTransitionStyle, duration: Double, reduceMotion: Bool) -> Animation? {
+        if reduceMotion, style != .none {
+            return .easeInOut(duration: duration)
+        }
         switch style {
         case .subtle: return .spring(response: duration, dampingFraction: 0.85)
         case .slide, .push: return .spring(response: duration, dampingFraction: 0.86)

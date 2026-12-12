@@ -261,6 +261,7 @@ struct SettingsView: View {
     @State private var permissions = AppPermissionsSnapshot.empty
     @State private var showInstallConfirmation: Bool = false
     @State private var overlayDisplayMaxFPS: Int = OverlayWindowController.overlayDisplayMaxFPS()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         state: LyricsState,
@@ -662,6 +663,11 @@ struct SettingsView: View {
                     }
                     Toggle("Start Early", isOn: $state.lineTransitionStartsEarly)
                         .help("Show the next line one transition early, so it is in place when the singing starts.")
+                }
+                if reduceMotion {
+                    Text("Reduce Motion is on: lines fade and Word Pop only brightens.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 
