@@ -72,9 +72,11 @@ build.sh                   # Release .app packager (--install for /Applications,
   scripts/sign-release.mjs # Writes <dmg>.sig, an Ed25519 signature of the DMG's SHA-256 digest, with the UPDATE_SIGNING_KEY secret (tested with node --test)
   scripts/ci-workflows.test.mjs # Workflow permission & coverage-export checks (node --test, not run in CI)
 .codecov.yml               # Soft-gated Codecov coverage reporting config
+.agents/skills/verify-bartune/ # Verification skill (Codex and Claude Code): SKILL.md, scripts/bartune-verify + ax.swift, fixture.json, features/ map
 .claude/
   settings.json            # Project Claude Code hooks (PostToolUse/Stop Swift lint)
   hooks/swift-lint.sh      # Runs lint.sh --files on edited/changed Swift files for Claude Code hooks
+  skills/verify-bartune    # Symlink to .agents/skills/verify-bartune, where Claude Code looks for project skills
 ```
 
 ## Pipeline
@@ -178,6 +180,7 @@ swiftformat Sources Tests
 
 - Test each behaviour at the cheapest layer that can falsify it: pure parser/model/romanizer unit tests in `Tests/BarTuneTests/` first before manual UI verification.
 - A new test must fail without the production change it verifies; use non-default inputs when verifying settings.
+- **Prove it in the running app:** before saying a change to what users see or do works, run the `verify-bartune` skill (`.agents/skills/verify-bartune/SKILL.md`) and report its evidence. It runs BarTune Dev, an isolated debug copy, beside the owner's installed BarTune, which agents leave running and unchanged.
 - **Destructive UI confirmation:** Any destructive or irreversible UI action (clearing caches, deleting saved files/entries, resetting multi-field configurations) must present a confirmation dialog (`.alert` / `.confirmationDialog`) explaining what will be removed before mutating state or disk.
 
 ## Critical Notes
