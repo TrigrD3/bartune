@@ -606,6 +606,16 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertEqual(anchorsSeen.withLock { $0.last }, [0], "only the locked line is kept as it is")
     }
 
+    private struct NearlyConfidentLineResult {
+        let locks: [Int]
+        let voicedPercent: Float?
+        let pitchFrames: Int
+        let onsetRise: Float?
+        let trimmed: Int
+        let lastWordEnd: Double?
+        let report: String
+    }
+
     /// Results after one 7 s chunk from 10 s where line 1 ("Gamma delta", from 15.7 s) is nearly
     /// confident and the sound comes in at `soundStart`.
     @MainActor
@@ -616,7 +626,7 @@ final class AudioSyncManagerTests: XCTestCase {
         wideTone: Bool = false,
         tailNoiseStart: Double? = nil,
         isolateVocals: Bool = false
-    ) async throws -> (locks: [Int], voicedPercent: Float?, pitchFrames: Int, onsetRise: Float?, trimmed: Int, lastWordEnd: Double?, report: String) {
+    ) async throws -> NearlyConfidentLineResult {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.vocalIsolationMode = isolateVocals ? .on : .off
@@ -674,7 +684,7 @@ final class AudioSyncManagerTests: XCTestCase {
         }
         XCTAssertTrue(processed)
         let record = try XCTUnwrap(cache.load(trackId: sampleTrack().id))
-        return (
+        return NearlyConfidentLineResult(
             locks: record.lockedLineIDs?.sorted() ?? [],
             voicedPercent: manager.diagnostics.snapshot?.voicedFramePercent,
             pitchFrames: manager.vocalPitchContour.segments.reduce(0) { $0 + $1.f0Hz.count },

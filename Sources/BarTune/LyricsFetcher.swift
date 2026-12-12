@@ -17,15 +17,16 @@ actor LyricsFetcher {
         let name: String
     }
 
+    private struct NetEaseSong: Decodable {
+        let id: Int
+        let name: String
+        let duration: Double?
+        let artists: [NetEaseArtist]?
+    }
+
     private struct NetEaseSearchResponse: Decodable {
         struct Result: Decodable {
-            struct Song: Decodable {
-                let id: Int
-                let name: String
-                let duration: Double?
-                let artists: [NetEaseArtist]?
-            }
-            let songs: [Song]?
+            let songs: [NetEaseSong]?
         }
         let result: Result?
     }

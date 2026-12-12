@@ -330,7 +330,7 @@ enum ForcedAlignmentText {
     /// The blank, the three unused specials and the letters.
     static let vocabularySize = 4 + vocabulary.count
 
-    private static let structuralTag = try! NSRegularExpression(
+    private static let structuralTag = NSRegularExpression.literal(
         pattern: #"^(?:\[\s*(?:(?:pre|post)[ -]?)?(?:chorus|verse|intro|bridge|outro|instrumental|interlude|refrain|hook|break|(?:guitar\s+)?solo)(?:\s+\d+)?(?:\s+x\d+)?(?:\s*:[^\[\]]*)?\s*\]|\(\s*(?:x\s*\d+|\d+\s*x)\s*\))$"#,
         options: .caseInsensitive
     )
@@ -597,7 +597,7 @@ enum ForcedAlignmentText {
     }
 
     private static let elisions = ["'bout": "about", "'cause": "cause", "'cuz": "cause", "'til": "until", "'em": "them", "'round": "around"]
-    private static let numericToken = try! NSRegularExpression(
+    private static let numericToken = NSRegularExpression.literal(
         pattern: #"(?<![\p{L}\p{N}])(?:[0-9]{1,3}(?:,[0-9]{3})+|24/7|[0-9]{1,4}(?:st|nd|rd|th)?)(?![\p{L}\p{N}])"#
     )
     private static let smallNumbers = [

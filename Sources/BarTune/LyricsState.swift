@@ -5,8 +5,8 @@ import ServiceManagement
 import SwiftUI
 
 enum HoverMode: String, CaseIterable, Identifiable {
-    case spotlight = "spotlight"
-    case hideAll = "hideAll"
+    case spotlight
+    case hideAll
 
     var id: String { rawValue }
 
@@ -44,9 +44,9 @@ enum OverlayDisplayPreference: String, CaseIterable, Identifiable {
 }
 
 enum ThemeMode: String, CaseIterable, Identifiable {
-    case system = "system"
-    case albumAccent = "albumAccent"
-    case albumTint = "albumTint"
+    case system
+    case albumAccent
+    case albumTint
 
     var id: String { rawValue }
 
@@ -71,14 +71,14 @@ enum ThemeMode: String, CaseIterable, Identifiable {
 }
 
 enum FontOption: String, CaseIterable, Identifiable {
-    case sfPro = "sfPro"
-    case sfRounded = "sfRounded"
-    case sfSerif = "sfSerif"
-    case sfMono = "sfMono"
-    case avenirNext = "avenirNext"
-    case helveticaNeue = "helveticaNeue"
-    case futura = "futura"
-    case georgia = "georgia"
+    case sfPro
+    case sfRounded
+    case sfSerif
+    case sfMono
+    case avenirNext
+    case helveticaNeue
+    case futura
+    case georgia
 
     var id: String { rawValue }
 
@@ -178,10 +178,10 @@ enum FontOption: String, CaseIterable, Identifiable {
 }
 
 enum FontWeightOption: String, CaseIterable, Identifiable {
-    case regular = "regular"
-    case medium = "medium"
-    case semibold = "semibold"
-    case bold = "bold"
+    case regular
+    case medium
+    case semibold
+    case bold
 
     var id: String { rawValue }
 
@@ -538,9 +538,9 @@ final class LyricsState: ObservableObject {
 
     @Published var currentText: String = ""
     @Published var currentLineId: Int = -1
-    @Published var activeLine: LyricLine? = nil
+    @Published var activeLine: LyricLine?
     @Published var activeLineNextTimestamp: Double = 0.0
-    @Published private(set) var activeBackingLine: LyricLine? = nil
+    @Published private(set) var activeBackingLine: LyricLine?
     @Published private(set) var activeBackingText: String = ""
     @Published private(set) var activeBackingLineId: Int = -1
     @Published private(set) var activeBackingEndTimestamp: Double = 0.0
@@ -582,7 +582,7 @@ final class LyricsState: ObservableObject {
         }
     }
     @Published var trackSummary: String = "Not Playing"
-    @Published private(set) var currentTrack: TrackInfo? = nil
+    @Published private(set) var currentTrack: TrackInfo?
     @Published var isPlaying: Bool = false {
         didSet { syncPlaybackClockSnapshot() }
     }
@@ -627,7 +627,7 @@ final class LyricsState: ObservableObject {
 
     var activeOutputLatencyCompensation: Double { compensateOutputLatency ? outputLatencySeconds : 0.0 }
 
-    @Published var albumColors: ExtractedAlbumColors? = nil
+    @Published var albumColors: ExtractedAlbumColors?
     @Published var audioSyncStatus: AudioSyncStatus = .idle
     /// Whether the track's own lyrics (not only lines restored from saved audio sync) are loaded; re-sync aligns these.
     @Published private(set) var hasSourceLyrics: Bool = false

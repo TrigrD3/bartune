@@ -1,5 +1,16 @@
 import Foundation
 
+extension NSRegularExpression {
+    /// Compiles a pattern written in source, where an invalid pattern is a programming error.
+    static func literal(pattern: String, options: Options = []) -> NSRegularExpression {
+        do {
+            return try NSRegularExpression(pattern: pattern, options: options)
+        } catch {
+            fatalError("Invalid regular expression literal \(pattern): \(error)")
+        }
+    }
+}
+
 struct TrackInfo: Equatable {
     let id: String
     let title: String
@@ -100,12 +111,12 @@ struct LyricLine: Identifiable, Equatable, Codable {
 }
 
 enum VocalRoleClassifier {
-    private static let structuralTagRegex = try! NSRegularExpression(
+    private static let structuralTagRegex = NSRegularExpression.literal(
         pattern: #"^(?:[x×]\s*\d+|\d+\s*[x×]|(?:pre-?|post-?)?(?:chorus|verse|bridge|intro|outro|hook|refrain|interlude|instrumental|solo|break|repeat)(?:\s*\d+)?)$"#,
         options: .caseInsensitive
     )
 
-    private static let creditLineRegex = try! NSRegularExpression(
+    private static let creditLineRegex = NSRegularExpression.literal(
         pattern: #"^(?:作词|作曲|编曲|制作人|Lyrics\s+by|Composed\s+by|Arranged\s+by)\s*[:：]"#,
         options: .caseInsensitive
     )
@@ -649,13 +660,13 @@ enum VocalRoleClassifier {
 }
 
 enum LRCParser {
-    private static let lineTagRegex = try! NSRegularExpression(
+    private static let lineTagRegex = NSRegularExpression.literal(
         pattern: #"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]"#
     )
-    private static let wordTagRegex = try! NSRegularExpression(
+    private static let wordTagRegex = NSRegularExpression.literal(
         pattern: #"<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>"#
     )
-    private static let offsetTagRegex = try! NSRegularExpression(
+    private static let offsetTagRegex = NSRegularExpression.literal(
         pattern: #"^\[offset:\s*([+-]?\d+)\s*\]$"#,
         options: .caseInsensitive
     )
@@ -796,10 +807,10 @@ enum LRCParser {
 
 /// Parses NetEase YRC word-level karaoke format: `[lineStartMs,lineDurMs](wordStartMs,wordDurMs,0)word...`
 enum YRCParser {
-    private static let lineHeaderRegex = try! NSRegularExpression(
+    private static let lineHeaderRegex = NSRegularExpression.literal(
         pattern: #"^\[(\d+),(\d+)\](.*)$"#
     )
-    private static let wordMarkerRegex = try! NSRegularExpression(
+    private static let wordMarkerRegex = NSRegularExpression.literal(
         pattern: #"\((\d+),(\d+),\d+\)"#
     )
 

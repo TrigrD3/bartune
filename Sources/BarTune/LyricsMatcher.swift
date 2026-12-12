@@ -14,7 +14,7 @@ enum LyricsMatcher {
         "piano", "orchestral", "acapella", "a cappella", "tv size", "short ver", "extended", "radio edit",
     ].map { keyword in
         let escaped = NSRegularExpression.escapedPattern(for: keyword)
-        return (keyword, try! NSRegularExpression(pattern: "(?<![A-Za-z0-9])\(escaped)(?![A-Za-z0-9])", options: .caseInsensitive))
+        return (keyword, NSRegularExpression.literal(pattern: "(?<![A-Za-z0-9])\(escaped)(?![A-Za-z0-9])", options: .caseInsensitive))
     }
 
     private static let unwantedCJKKeywords = [
@@ -22,13 +22,13 @@ enum LyricsMatcher {
     ]
 
     private static let instrumentalRegex = unwantedASCIIKeywordRegexes.first { $0.keyword == "instrumental" }?.regex
-    private static let singAlongRegex = try! NSRegularExpression(
+    private static let singAlongRegex = NSRegularExpression.literal(
         // オフボーカル sits outside the ASCII word boundaries: Japanese titles run it straight into letters.
         pattern: "(?:(?<![A-Za-z0-9])(?:karaoke|off[ -]?vocal|sing[ -]?along)(?![A-Za-z0-9])|オフボーカル)",
         options: .caseInsensitive
     )
 
-    private static let artistSplitRegex = try! NSRegularExpression(
+    private static let artistSplitRegex = NSRegularExpression.literal(
         pattern: #"(?:[,&/、·×]|\b(?:feat\.?|ft\.?|featuring)\b)"#,
         options: .caseInsensitive
     )
@@ -121,10 +121,10 @@ enum LyricsMatcher {
         return lrclibInstrumental || instrumentalRegex?.firstMatch(in: text, range: range) != nil
     }
 
-    private static let titleBracketRegex = try! NSRegularExpression(
+    private static let titleBracketRegex = NSRegularExpression.literal(
         pattern: #"[\(\[\{\（\【][^\)\]\}\）\】]*[\)\]\}\）\】]"#
     )
-    private static let titleFeatRegex = try! NSRegularExpression(
+    private static let titleFeatRegex = NSRegularExpression.literal(
         pattern: #"\s+(?:feat\.?|ft\.?|featuring)\b.*$"#,
         options: .caseInsensitive
     )
@@ -148,19 +148,17 @@ enum LyricsMatcher {
         return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static let alternateBracketRegex = try? NSRegularExpression(pattern: #"[\(\[\（\【]([^\)\]\）\】]+)[\)\]\）\】]"#)
+    private static let alternateBracketRegex = NSRegularExpression.literal(pattern: #"[\(\[\（\【]([^\)\]\）\】]+)[\)\]\）\】]"#)
 
     private static func alternateTitleSegments(_ title: String) -> [String] {
         var segments: [String] = []
 
-        if let regex = alternateBracketRegex {
-            let nsTitle = title as NSString
-            let range = NSRange(location: 0, length: nsTitle.length)
-            for match in regex.matches(in: title, range: range) where match.numberOfRanges > 1 {
-                let inner = normalize(nsTitle.substring(with: match.range(at: 1)))
-                if !inner.isEmpty {
-                    segments.append(inner)
-                }
+        let nsTitle = title as NSString
+        let range = NSRange(location: 0, length: nsTitle.length)
+        for match in alternateBracketRegex.matches(in: title, range: range) where match.numberOfRanges > 1 {
+            let inner = normalize(nsTitle.substring(with: match.range(at: 1)))
+            if !inner.isEmpty {
+                segments.append(inner)
             }
         }
 
@@ -436,7 +434,7 @@ enum AnnotatedLyrics {
         return false
     }
 
-    private static let furiganaRegex = try? NSRegularExpression(
+    private static let furiganaRegex = NSRegularExpression.literal(
         pattern: "([\\p{Han}々〆ヶ?？])[(（][\\p{Hiragana}\\p{Katakana}ー]+[)）]"
     )
 
@@ -447,10 +445,8 @@ enum AnnotatedLyrics {
                 ? line.text.components(separatedBy: separator)[0]
                 : line.text
             var text = lyric
-            if let regex = furiganaRegex {
-                let range = NSRange(location: 0, length: (text as NSString).length)
-                text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
-            }
+            let range = NSRange(location: 0, length: (text as NSString).length)
+            text = furiganaRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
             text = text.trimmingCharacters(in: .whitespaces)
             guard text != line.text else { return line }
             return LyricLine(id: line.id, timestamp: line.timestamp, duration: line.duration, text: text)

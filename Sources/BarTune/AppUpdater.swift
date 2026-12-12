@@ -473,9 +473,18 @@ struct AppUpdateService: Sendable {
     static let repositoryURLString = "https://github.com/TrigrD3/bartune"
     static let releasesPageURLString = "https://github.com/TrigrD3/bartune/releases"
     /// Public half of the `UPDATE_SIGNING_KEY` secret that release.yml signs every published DMG with.
-    static let releasePublicKey = try! Curve25519.Signing.PublicKey(
-        rawRepresentation: Data(base64Encoded: "lNxdUDo9mMv+M/UN15fvP0OK6nYdhRrV01kAqLKJrmo=")! // swiftlint:disable:this force_unwrapping
-    )
+    static let releasePublicKey: Curve25519.Signing.PublicKey = {
+        guard let keyData = Data(base64Encoded: "lNxdUDo9mMv+M/UN15fvP0OK6nYdhRrV01kAqLKJrmo=") else {
+            fatalError("Invalid built-in release public key encoding")
+        }
+        do {
+            return try Curve25519.Signing.PublicKey(
+                rawRepresentation: keyData
+            )
+        } catch {
+            fatalError("Invalid built-in release public key: \(error)")
+        }
+    }()
 
     private let dataLoader: DataLoader
     private let assetDataLoader: DataLoader
