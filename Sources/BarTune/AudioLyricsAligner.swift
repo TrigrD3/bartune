@@ -3,8 +3,8 @@ import Foundation
 import NaturalLanguage
 
 enum AudioSyncEngine: String, CaseIterable, Identifiable, Codable, Sendable {
-    case off = "off"
-    case lyricsAlignment = "lyricsAlignment"
+    case off
+    case lyricsAlignment = "lyricsAlignment" // swiftlint:disable:this redundant_string_enum_value
 
     var id: String { rawValue }
 
@@ -1052,10 +1052,7 @@ enum LyricsAudioAligner {
                 return result
             }
 
-            var bestCandidate: (
-                matches: [TokenMatch], words: [WordTimestamp], start: Double, end: Double,
-                hasFirstToken: Bool, hasConfidentLead: Bool, isLineOwned: Bool, rawOffset: Double
-            )?
+            var bestCandidate: LineCandidate?
             for source in sources(for: line.id, excludingConsumedUnowned: true) where isNonEmpty {
                 let isLineOwnedMatch = !regroupsCJKWords && source.first?.word.sourceLineId == line.id
                 let matchTokens = isLineOwnedMatch ? forcedTokens[lineIdx] : lineTokens
@@ -1119,14 +1116,19 @@ enum LyricsAudioAligner {
                     guard withinShift, newLineStart >= floor,
                           !isLineOwnedMatch || (-maxEarlyOffset...maxOwnedOffset).contains(rawOffset)
                     else { continue }
+                    let candidate = LineCandidate(
+                        matches: matches, words: builtWords, start: newLineStart, end: rawEnd,
+                        hasFirstToken: hasFirstToken, hasConfidentLead: hasConfidentLead,
+                        isLineOwned: isLineOwnedMatch, rawOffset: rawOffset
+                    )
                     if let currentBest = bestCandidate {
                         let strictlyBetter = matches.count > currentBest.matches.count
                             || (matches.count == currentBest.matches.count && hasFirstToken && !currentBest.hasFirstToken)
                         if strictlyBetter {
-                            bestCandidate = (matches, builtWords, newLineStart, rawEnd, hasFirstToken, hasConfidentLead, isLineOwnedMatch, rawOffset)
+                            bestCandidate = candidate
                         }
                     } else {
-                        bestCandidate = (matches, builtWords, newLineStart, rawEnd, hasFirstToken, hasConfidentLead, isLineOwnedMatch, rawOffset)
+                        bestCandidate = candidate
                     }
                 }
                 if bestCandidate != nil { break }
@@ -1460,6 +1462,17 @@ enum LyricsAudioAligner {
         let sourceID: Int
         let tokenIndex: Int
         let word: RecognizedAudioWord
+    }
+
+    private struct LineCandidate {
+        let matches: [TokenMatch]
+        let words: [WordTimestamp]
+        let start: Double
+        let end: Double
+        let hasFirstToken: Bool
+        let hasConfidentLead: Bool
+        let isLineOwned: Bool
+        let rawOffset: Double
     }
 
     private static func consistentMedian(_ offsets: [Double]) -> Double? {

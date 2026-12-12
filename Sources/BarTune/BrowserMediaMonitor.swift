@@ -83,19 +83,19 @@ enum BrowserMediaParser {
         }
     }
 
-    private static let leadingBadgeRegex = try! NSRegularExpression(
+    private static let leadingBadgeRegex = NSRegularExpression.literal(
         pattern: #"^\(\d+\)\s+"#
     )
-    private static let trailingAfterNoiseTagRegex = try! NSRegularExpression(
+    private static let trailingAfterNoiseTagRegex = NSRegularExpression.literal(
         pattern: #"^(.+?)\s*[\(\[\{]\s*(?:official\s+)?(?:music\s+video|lyric\s+video|audio|video|mv|m/v|visualizer|lyrics|hd|4k|hq)\s*[\)\]\}](?:\s+.*)?$"#,
         options: .caseInsensitive
     )
     private static let youtubeNoisePatterns: [NSRegularExpression] = [
-        try! NSRegularExpression(
+        NSRegularExpression.literal(
             pattern: #"\s*[\(\[\{]\s*(?:official\s+)?(?:music\s+video|lyric\s+video|audio|video|mv|m/v|visualizer|lyrics|hd|4k|hq)\s*[\)\]\}]"#,
             options: .caseInsensitive
         ),
-        try! NSRegularExpression(
+        NSRegularExpression.literal(
             pattern: #"\s+(?:official\s+)?(?:music\s+video|lyric\s+video|official\s+audio|official\s+video|mv|m/v|visualizer)$"#,
             options: .caseInsensitive
         ),
@@ -237,15 +237,13 @@ enum BrowserMediaParser {
         return bySecond.values.sorted { $0.start < $1.start }
     }
 
-    private static let chapterTrackNumberRegex = try? NSRegularExpression(pattern: #"^\d{1,3}\s*[\.\)\-]\s+"#)
+    private static let chapterTrackNumberRegex = NSRegularExpression.literal(pattern: #"^\d{1,3}\s*[\.\)\-]\s+"#)
 
     static func cleanChapterTitle(_ raw: String) -> String {
         var title = cleanTitle(raw)
         // Strip leading track numbers like "01. ", "1) ", "01 - "
-        if let regex = chapterTrackNumberRegex {
-            let range = NSRange(location: 0, length: (title as NSString).length)
-            title = regex.stringByReplacingMatches(in: title, range: range, withTemplate: "")
-        }
+        let range = NSRange(location: 0, length: (title as NSString).length)
+        title = chapterTrackNumberRegex.stringByReplacingMatches(in: title, range: range, withTemplate: "")
         return title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

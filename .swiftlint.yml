@@ -15,6 +15,8 @@ excluded:
   - .build
   - BarTune.app
 
+# Size, complexity and naming rules stay off: they report thousands of existing violations.
+# trailing_comma stays off because SwiftFormat owns trailing commas.
 disabled_rules:
   - line_length
   - function_body_length
@@ -23,11 +25,15 @@ disabled_rules:
   - cyclomatic_complexity
   - identifier_name
   - trailing_comma
-  - nesting
-  - force_try
-  - large_tuple
-  - implicit_optional_initialization
-  - redundant_string_enum_value
+
+# Small tuples are idiomatic here; five or more members want a named struct.
+large_tuple:
+  warning: 4
+  error: 4
+
+# A Decodable response may nest one helper type inside another.
+nesting:
+  type_level: 2
 
 opt_in_rules:
   # Concurrency & safety
