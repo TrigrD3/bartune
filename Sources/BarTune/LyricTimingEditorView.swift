@@ -305,10 +305,24 @@ final class LyricTimingEditorModel: ObservableObject {
     private let onSaveCustom: (TrackInfo, [LyricLine], Set<Int>) throws -> Void
     private let onDeleteCustom: (TrackInfo) throws -> [LyricLine]
     private let vocalEnvelopeProvider: (String?) -> VocalEnvelope?
+    private struct EditorUndoSnapshot {
+        let lines: [EditableLine]
+        let selectedLineId: UUID?
+    }
+
+    let undoManager: UndoManager = {
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        return manager
+    }()
+
     private var baselineLines: [EditableLine] = []
     private var loadedRawLines: [LyricLine] = []
     private var appliedSource: TrackLyricSource = .defaultSource
-    private var draftRevision: UInt64 = 0
+    private(set) var draftRevision: UInt64 = 0
+    private var timelineDragSnapshot: EditorUndoSnapshot?
+    private var fieldEditSnapshot: EditorUndoSnapshot?
+    private var fieldEditLineId: UUID?
     private(set) var customRecordLoad: Task<Void, Never>?
     private var cachedCustomRecord: (trackId: String, record: CustomLyricsRecord?)?
     private var lineRomajiCache: [String: String?] = [:]
@@ -332,6 +346,7 @@ final class LyricTimingEditorModel: ObservableObject {
     private var isTimelineDragging = false
     private var isCommittingSave = false
     private var pendingAutomaticRefresh = false
+    private var isApplyingUndo = false
     private var isRefreshingSessionState = false
     private var cancellables = Set<AnyCancellable>()
 
@@ -349,6 +364,14 @@ final class LyricTimingEditorModel: ObservableObject {
         stopLoopTimer()
         customRecordLoad?.cancel()
         customRecordLoad = nil
+        resetUndoHistory()
+    }
+
+    private func resetUndoHistory() {
+        timelineDragSnapshot = nil
+        fieldEditSnapshot = nil
+        fieldEditLineId = nil
+        undoManager.removeAllActions()
     }
 
     var loopPollingInterval: TimeInterval? { loopTimer?.timeInterval }
@@ -405,23 +428,114 @@ final class LyricTimingEditorModel: ObservableObject {
         return true
     }
 
+    var canUndo: Bool { !isTimelineDragging && undoManager.canUndo }
+    var canRedo: Bool { !isTimelineDragging && undoManager.canRedo }
+
+    func undo() {
+        guard !isTimelineDragging else { return }
+        flushPendingFieldEditIfNeeded()
+        applyUndoRedo { $0.undo() }
+    }
+
+    func redo() {
+        guard !isTimelineDragging else { return }
+        flushPendingFieldEditIfNeeded()
+        applyUndoRedo { $0.redo() }
+    }
+
+    /// Runs an undo or redo step without reloading or clearing history from inside the manager:
+    /// a refresh that lands on the baseline reloads lines and clears the stack only after the
+    /// step returns, because `removeAllActions()` mid-undo makes `undoNestedGroup` loop forever.
+    private func applyUndoRedo(_ step: (UndoManager) -> Void) {
+        isApplyingUndo = true
+        step(undoManager)
+        isApplyingUndo = false
+        if pendingAutomaticRefresh {
+            applyAutomaticRefreshIfEligible()
+        }
+    }
+
+    private func flushPendingFieldEditIfNeeded() {
+        guard let snapshot = fieldEditSnapshot else { return }
+        fieldEditSnapshot = nil
+        fieldEditLineId = nil
+        registerUndo(from: snapshot, actionName: "Edit Line")
+    }
+
+    private func captureUndoSnapshot() -> EditorUndoSnapshot {
+        EditorUndoSnapshot(lines: session.lines, selectedLineId: selectedLineId)
+    }
+
+    private func registerUndo(from snapshot: EditorUndoSnapshot, actionName: String) {
+        guard snapshot.lines != session.lines else { return }
+        let needsGroup = !undoManager.isUndoing && !undoManager.isRedoing
+        if needsGroup {
+            undoManager.beginUndoGrouping()
+        }
+        undoManager.registerUndo(withTarget: self) { target in
+            target.restoreUndoSnapshot(snapshot, actionName: actionName)
+        }
+        undoManager.setActionName(actionName)
+        if needsGroup {
+            undoManager.endUndoGrouping()
+        }
+    }
+
+    private func restoreUndoSnapshot(_ snapshot: EditorUndoSnapshot, actionName: String) {
+        let current = captureUndoSnapshot()
+        timelineDragSnapshot = nil
+        fieldEditSnapshot = nil
+        fieldEditLineId = nil
+        session.restoreLines(snapshot.lines)
+        if let targetId = snapshot.selectedLineId,
+           session.lines.contains(where: { $0.id == targetId }) {
+            selectedLineId = targetId
+        } else {
+            selectedLineId = session.lines.first?.id
+        }
+        refreshPreviewLanguage()
+        registerUndo(from: current, actionName: actionName)
+    }
+
+    @discardableResult
+    private func performUndoableEdit<T>(actionName: String, _ mutation: () -> T) -> T {
+        flushPendingFieldEditIfNeeded()
+        let before = captureUndoSnapshot()
+        let result = mutation()
+        if !isTimelineDragging {
+            registerUndo(from: before, actionName: actionName)
+        }
+        return result
+    }
+
     func beginFieldEdit() {
         activeFieldEditCount += 1
     }
 
     func endFieldEdit() {
         activeFieldEditCount = max(0, activeFieldEditCount - 1)
+        if activeFieldEditCount == 0 {
+            flushPendingFieldEditIfNeeded()
+        }
         if pendingAutomaticRefresh {
             applyAutomaticRefreshIfEligible()
         }
     }
 
     func beginTimelineDrag() {
+        flushPendingFieldEditIfNeeded()
+        if !isTimelineDragging {
+            timelineDragSnapshot = captureUndoSnapshot()
+        }
         isTimelineDragging = true
     }
 
     func endTimelineDrag() {
         isTimelineDragging = false
+        if let snapshot = timelineDragSnapshot {
+            timelineDragSnapshot = nil
+            registerUndo(from: snapshot, actionName: "Move Timing")
+        }
         if pendingAutomaticRefresh {
             applyAutomaticRefreshIfEligible()
         }
@@ -469,7 +583,7 @@ final class LyricTimingEditorModel: ObservableObject {
         }
         // Keep the refresh pending while the user has unsaved edits or an active edit/pass so
         // undoing back to the baseline still picks up an audio-sync update that arrived in between.
-        if isEditingField || isTimelineDragging || session.stampingMode != .off || hasUnsavedEdits {
+        if isApplyingUndo || isEditingField || isTimelineDragging || session.stampingMode != .off || hasUnsavedEdits {
             pendingAutomaticRefresh = true
             return
         }
@@ -926,6 +1040,7 @@ final class LyricTimingEditorModel: ObservableObject {
 
     private func installLines(_ lines: [LyricLine], explicitEnds: Set<Int>?, selectedIndex: Int? = nil) {
         pendingAutomaticRefresh = false
+        resetUndoHistory()
         preferChineseForHan = ChineseRomanizer.isChineseTrack(lines)
         loadedRawLines = state.rawLyricLines
         session = LyricTimingSession(lines: lines, explicitEndIndices: explicitEnds)
@@ -1294,7 +1409,15 @@ final class LyricTimingEditorModel: ObservableObject {
     func stampNow() {
         guard canStampNow else { return }
         let pos = currentEditorPlaybackPosition()
-        if session.stamp(at: pos) {
+        let actionName: String = switch session.stampingMode {
+        case .lines: "Stamp Line"
+        case .words: "Stamp Word"
+        case .off: "Stamp"
+        }
+        let stamped = performUndoableEdit(actionName: actionName) {
+            session.stamp(at: pos)
+        }
+        if stamped {
             statusMessage = nil
             if case .lines = session.stampingMode, session.nextLineIndex < session.lines.count {
                 selectedLineId = session.lines[session.nextLineIndex].id
@@ -1305,11 +1428,15 @@ final class LyricTimingEditorModel: ObservableObject {
     func stampSelectedLineEndNow() {
         guard canStampSelectedLineEnd, let index = selectedLineIndex else { return }
         let pos = currentEditorPlaybackPosition()
-        _ = session.stampLineEnd(at: pos, forLine: index)
+        _ = performUndoableEdit(actionName: "Stamp Line End") {
+            session.stampLineEnd(at: pos, forLine: index)
+        }
     }
 
     func undoLastStamp() {
-        _ = session.undoLastStamp()
+        _ = performUndoableEdit(actionName: "Undo Stamp") {
+            session.undoLastStamp()
+        }
     }
 
     struct PendingCustomSave: Equatable {
@@ -1406,6 +1533,7 @@ final class LyricTimingEditorModel: ObservableObject {
             selectedSource = nextSource
             appliedSource = nextSource
             loadedRawLines = state.rawLyricLines
+            resetUndoHistory()
             session = LyricTimingSession(lines: fallbackLines)
             refreshPreviewLanguage(for: fallbackLines)
             baselineLines = session.lines
@@ -1417,27 +1545,95 @@ final class LyricTimingEditorModel: ObservableObject {
     }
 
     func pastePlainLyrics(_ text: String) {
-        session.replaceWithPlainText(text)
+        performUndoableEdit(actionName: "Paste Lyrics") {
+            session.replaceWithPlainText(text)
+        }
         refreshPreviewLanguage()
         selectedLineId = session.lines.first?.id
         statusMessage = "Loaded \(session.lines.count) lines. Press Stamp Lines to time them."
     }
 
     func updateLineText(at index: Int, to newText: String) {
-        session.updateLineText(at: index, to: newText)
+        if isEditingField {
+            let lineId = session.lines.indices.contains(index) ? session.lines[index].id : nil
+            if let existingLineId = fieldEditLineId, existingLineId != lineId {
+                flushPendingFieldEditIfNeeded()
+            }
+            if fieldEditSnapshot == nil {
+                fieldEditSnapshot = captureUndoSnapshot()
+                fieldEditLineId = lineId
+            }
+            session.updateLineText(at: index, to: newText)
+        } else {
+            performUndoableEdit(actionName: "Edit Line") {
+                session.updateLineText(at: index, to: newText)
+            }
+        }
         refreshPreviewLanguage()
     }
 
     @discardableResult
     func addLine(after index: Int?) -> Int {
-        let inserted = session.addLine(after: index)
+        let inserted = performUndoableEdit(actionName: "Insert Line") {
+            session.addLine(after: index)
+        }
         refreshPreviewLanguage()
         return inserted
     }
 
     func deleteLine(at index: Int) {
-        session.deleteLine(at: index)
+        performUndoableEdit(actionName: "Delete Line") {
+            session.deleteLine(at: index)
+        }
         refreshPreviewLanguage()
+    }
+
+    func clearWords(forLine index: Int) {
+        performUndoableEdit(actionName: "Clear Words") {
+            session.clearWords(forLine: index)
+        }
+    }
+
+    func beginWordPass(forLine index: Int, from wordIndex: Int = 0) {
+        performUndoableEdit(actionName: "Split Words") {
+            session.beginWordPass(forLine: index, from: wordIndex)
+        }
+    }
+
+    func nudgeLine(at index: Int, by delta: Double) {
+        performUndoableEdit(actionName: "Nudge Line") {
+            session.nudgeLine(at: index, by: delta)
+        }
+    }
+
+    func setLineTimestamp(at index: Int, to seconds: Double?) {
+        performUndoableEdit(actionName: "Set Line Time") {
+            session.setLineTimestamp(at: index, to: seconds)
+        }
+    }
+
+    func setLineEndTimestamp(at index: Int, to seconds: Double?) {
+        performUndoableEdit(actionName: "Set Line End") {
+            session.setLineEndTimestamp(at: index, to: seconds)
+        }
+    }
+
+    func nudgeWord(lineIndex: Int, wordIndex: Int, by delta: Double) {
+        performUndoableEdit(actionName: "Nudge Word") {
+            session.nudgeWord(lineIndex: lineIndex, wordIndex: wordIndex, by: delta)
+        }
+    }
+
+    func setWordTimestamp(lineIndex: Int, wordIndex: Int, to seconds: Double?) {
+        performUndoableEdit(actionName: "Set Word Time") {
+            session.setWordTimestamp(lineIndex: lineIndex, wordIndex: wordIndex, to: seconds)
+        }
+    }
+
+    func nudgeTimelineBlock(_ target: TimelineAccessibilityBlock.Target, by delta: Double) {
+        performUndoableEdit(actionName: "Nudge Timing") {
+            session.nudgeTimelineBlock(target, by: delta)
+        }
     }
 }
 
@@ -1603,7 +1799,7 @@ struct LyricTimingEditorView: View {
         ) { lineId in
             Button("Clear Words", role: .destructive) {
                 if let idx = model.session.lines.firstIndex(where: { $0.id == lineId }) {
-                    model.session.clearWords(forLine: idx)
+                    model.clearWords(forLine: idx)
                 }
                 lineIdPendingClearWords = nil
             }
@@ -1797,7 +1993,7 @@ struct LyricTimingEditorView: View {
             } else {
                 Button {
                     if let idx = model.selectedLineIndex {
-                        model.session.beginWordPass(forLine: idx)
+                        model.beginWordPass(forLine: idx)
                     }
                 } label: {
                     Label("Stamp Words (Space)", systemImage: "character.cursor.ibeam")
@@ -1969,10 +2165,10 @@ struct LyricTimingEditorView: View {
                                     }
                                 },
                                 onNudge: { delta in
-                                    model.session.nudgeLine(at: index, by: delta)
+                                    model.nudgeLine(at: index, by: delta)
                                 },
                                 onSetTime: { seconds in
-                                    model.session.setLineTimestamp(at: index, to: seconds)
+                                    model.setLineTimestamp(at: index, to: seconds)
                                 },
                                 onFieldEditingChanged: { editing in
                                     if editing {
@@ -2036,7 +2232,7 @@ struct LyricTimingEditorView: View {
                         if line.words.contains(where: { $0.timestamp != nil }) {
                             lineIdPendingClearWords = line.id
                         } else {
-                            model.session.clearWords(forLine: idx)
+                            model.clearWords(forLine: idx)
                         }
                     }
                     .controlSize(.small)
@@ -2072,7 +2268,7 @@ struct LyricTimingEditorView: View {
                             if isWordStampingThisLine {
                                 model.session.stopStamping()
                             } else {
-                                model.session.beginWordPass(forLine: idx)
+                                model.beginWordPass(forLine: idx)
                             }
                         }
                         .disabled(!isWordStampingThisLine && model.pendingNewTrack != nil)
@@ -2096,7 +2292,7 @@ struct LyricTimingEditorView: View {
                             placeholder: "auto",
                             onCommit: { newEnd in
                                 if let currentIdx = model.session.lines.firstIndex(where: { $0.id == line.id }) {
-                                    model.session.setLineEndTimestamp(at: currentIdx, to: newEnd)
+                                    model.setLineEndTimestamp(at: currentIdx, to: newEnd)
                                 }
                             },
                             onEditingChanged: { editing in
@@ -2111,7 +2307,7 @@ struct LyricTimingEditorView: View {
                         .frame(width: 74)
                         if line.endTimestamp != nil {
                             Button("Auto") {
-                                model.session.setLineEndTimestamp(at: idx, to: nil)
+                                model.setLineEndTimestamp(at: idx, to: nil)
                             }
                             .controlSize(.mini)
                         }
@@ -2142,10 +2338,10 @@ struct LyricTimingEditorView: View {
                                             }
                                         },
                                         onNudge: { delta in
-                                            model.session.nudgeWord(lineIndex: idx, wordIndex: wordIdx, by: delta)
+                                            model.nudgeWord(lineIndex: idx, wordIndex: wordIdx, by: delta)
                                         },
                                         onSetTime: { seconds in
-                                            model.session.setWordTimestamp(lineIndex: idx, wordIndex: wordIdx, to: seconds)
+                                            model.setWordTimestamp(lineIndex: idx, wordIndex: wordIdx, to: seconds)
                                         },
                                         onFieldEditingChanged: { editing in
                                             if editing {
@@ -2610,6 +2806,51 @@ private struct TimestampField: View {
     }
 }
 
+/// Routes `⌘Z` / `⇧⌘Z` to `LyricTimingEditorModel` when no `NSText` field editor is first responder,
+/// without replacing the window's shared `UndoManager` that AppKit's field editor expects (`groupsByEvent == true`).
+final class LyricTimingEditorWindow: NSWindow {
+    weak var undoTarget: LyricTimingEditorModel?
+
+    /// The field editor's own undo manager (typing undo) when a text view is first responder;
+    /// `nil` otherwise, in which case the action routes to the model's undo manager.
+    private var textUndoManager: UndoManager? {
+        (firstResponder as? NSText)?.undoManager
+    }
+
+    @objc func undo(_ sender: Any?) {
+        if let textUndoManager {
+            textUndoManager.undo()
+            return
+        }
+        undoTarget?.undo()
+    }
+
+    @objc func redo(_ sender: Any?) {
+        if let textUndoManager {
+            textUndoManager.redo()
+            return
+        }
+        undoTarget?.redo()
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(undo(_:)):
+            if let textUndoManager {
+                return textUndoManager.canUndo
+            }
+            return undoTarget?.canUndo ?? false
+        case #selector(redo(_:)):
+            if let textUndoManager {
+                return textUndoManager.canRedo
+            }
+            return undoTarget?.canRedo ?? false
+        default:
+            return super.validateUserInterfaceItem(item)
+        }
+    }
+}
+
 @MainActor
 final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
     private let state: LyricsState
@@ -2683,7 +2924,8 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(
             rootView: LyricTimingEditorView(state: state, model: editorModel)
         )
-        let win = NSWindow(contentViewController: hosting)
+        let win = LyricTimingEditorWindow(contentViewController: hosting)
+        win.undoTarget = editorModel
         win.title = "Lyric Timing Editor"
         win.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         win.setContentSize(NSSize(width: 780, height: 560))
@@ -3353,7 +3595,7 @@ private struct LyricTimelinePane: View {
                     }
                     .accessibilityAdjustableAction { direction in
                         guard let delta = TimingEditorAccessibility.nudgeDelta(for: direction) else { return }
-                        model.session.nudgeTimelineBlock(block.target, by: delta)
+                        model.nudgeTimelineBlock(block.target, by: delta)
                     }
                     .position(x: block.rect.midX, y: block.rect.midY)
             }
