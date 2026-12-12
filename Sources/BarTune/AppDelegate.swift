@@ -77,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationDidFinishLaunching(_ notification: Notification) {
         URLCache.shared = URLCache(memoryCapacity: 2 * 1024 * 1024, diskCapacity: 10 * 1024 * 1024)
         NSApp.setActivationPolicy(.accessory)
-        Self.installEditMenu(in: NSApp)
+        NSApp.mainMenu = Self.makeMainMenu()
 
         setupStatusBarMenu()
         appUpdater.confirmBeforeInstall = { [weak self] in
@@ -394,8 +394,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         self.statusItem = item
     }
 
-    /// Text fields get ⌘Z, ⌘X, ⌘C, ⌘V and ⌘A only through main-menu items; an accessory app never shows this menu.
-    static func installEditMenu(in app: NSApplication) {
+    /// Windows get ⌘, ⌘Q ⌘W ⌘M, and text fields ⌘Z, ⌘X, ⌘C, ⌘V and ⌘A, only through main-menu items;
+    /// an accessory app never shows this menu.
+    static func makeMainMenu() -> NSMenu {
+        let appMenu = NSMenu(title: "BarTune")
+        appMenu.addItem(withTitle: "Settings…", action: #selector(AppDelegate.openSettings), keyEquivalent: ",")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit BarTune", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+
         let editMenu = NSMenu(title: "Edit")
         editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
         editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
@@ -405,11 +414,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
-        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
-        editItem.submenu = editMenu
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+
         let mainMenu = NSMenu()
-        mainMenu.addItem(editItem)
-        app.mainMenu = mainMenu
+        for submenu in [appMenu, fileMenu, editMenu, windowMenu] {
+            let item = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
+            item.submenu = submenu
+            mainMenu.addItem(item)
+        }
+        return mainMenu
     }
 
     private func syncHoverModeMenu(_ active: HoverMode) {
