@@ -65,6 +65,12 @@ enum LyricsTranslationParser {
 actor LyricsTranslator {
     typealias DataLoader = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
+    /// Reports the bundle version like LyricsFetcher instead of the stale BarTune/0.2 constant.
+    private static let userAgent: String = {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        return "BarTune/\(version) (macOS)"
+    }()
+
     private let diskCache: LyricsDiskCache
     private let dataLoader: DataLoader
     private var memoryCache: LRUMemoryCache<[LyricLine]>
@@ -262,7 +268,7 @@ actor LyricsTranslator {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
-        request.setValue("BarTune/0.2 (macOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
         do {
             let (data, response) = try await dataLoader(request)

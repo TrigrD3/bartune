@@ -516,4 +516,23 @@ final class LyricsTranslatorTests: XCTestCase {
         stateStale.updatePlayback(isPlaying: true, position: 6.5)
         XCTAssertEqual(stateStale.currentText, "Transcribed line")
     }
+
+    func testGoogleRequestUserAgentReportsTheAppVersion() async {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BarTuneTranslatorUserAgentTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let translator = LyricsTranslator(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
+            let userAgent = request.value(forHTTPHeaderField: "User-Agent")
+            XCTAssertNotEqual(userAgent, "BarTune/0.2 (macOS)", "The User-Agent must report the app version")
+            XCTAssertTrue(userAgent?.hasPrefix("BarTune/") ?? false)
+            let url = try XCTUnwrap(request.url)
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            let json = #"[[["hello","hola",null,null,10]],null,"en"]"#
+            return (Data(json.utf8), response)
+        }
+
+        let source = [LyricLine(id: 0, timestamp: 1.0, duration: 2.0, text: "hola")]
+        let result = await translator.translate(lines: source, trackId: "t:ua", targetLanguage: .english)
+        XCTAssertEqual(result.map(\.text), ["hello"])
+    }
 }
