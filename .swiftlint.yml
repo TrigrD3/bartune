@@ -4,6 +4,9 @@
 # violations. Bump it together with SWIFTLINT_VERSION and SWIFTLINT_SHA256 in .github/workflows/ci.yml.
 swiftlint_version: 0.65.1
 
+# Warnings fail the run too, in every place that lints, without a --strict flag.
+strict: true
+
 included:
   - Sources
   - Tests
