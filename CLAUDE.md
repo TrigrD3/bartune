@@ -38,7 +38,7 @@ Tests/BarTuneTests/        # XCTest unit tests (LRCParserTests, BrowserMediaPars
 Casks/
   bartune.rb               # Homebrew Cask template synced to TrigrD3/homebrew-tap on v* tags
 scripts/
-  lint.sh                  # Runs SwiftFormat (--lint) and SwiftLint (strict via .swiftlint.yml)
+  lint.sh                  # Runs SwiftFormat (--lint) and SwiftLint (strict via .swiftlint.yml); --files lints only given or changed Swift files
   convert-lyrics-aligner.py # Builds LyricsAligner.mlpackage (MMS forced-aligner → Core ML, 8-bit), the older Lyrics Alignment model
   convert-music-lyrics-aligner.py # Builds the Neural Engine and GPU alignment models (w2v-BERT 2.0 music lyrics CTC → Core ML, 8-bit) users pick between
   convert-vocal-separator.py # Converts SigSep Open-Unmix UMX-HQ vocals-only model to an 8-bit Core ML package for optional vocal isolation (macOS 14+)
@@ -107,6 +107,9 @@ BARTUNE_EVAL_DIR=<dir> swift test --filter AlignmentEvalTests > <log> 2>&1
 
 # Lint & format check (matches CI)
 bash scripts/lint.sh
+
+# Same check on the given Swift files only; with no paths, the ones changed since HEAD (staged, unstaged, untracked)
+bash scripts/lint.sh --files [path ...]
 
 # Auto-format Swift sources & tests
 swiftformat Sources Tests
