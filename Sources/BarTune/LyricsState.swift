@@ -538,7 +538,6 @@ final class LyricsState: ObservableObject {
 
     @Published var currentText: String = ""
     @Published var currentLineId: Int = -1
-    @Published var lineProgress: Double = 0.0
     @Published var activeLine: LyricLine? = nil
     @Published var activeLineNextTimestamp: Double = 0.0
     @Published private(set) var activeBackingLine: LyricLine? = nil
@@ -1241,7 +1240,6 @@ final class LyricsState: ObservableObject {
         if currentLineId != -1 { currentLineId = -1 }
         if activeLine != nil { activeLine = nil }
         if activeLineNextTimestamp != 0.0 { activeLineNextTimestamp = 0.0 }
-        if lineProgress != 0.0 { lineProgress = 0.0 }
         clearBackingLineState()
     }
 
@@ -1954,7 +1952,6 @@ final class LyricsState: ObservableObject {
             if currentText != "♪" { currentText = "♪" }
             if activeLine != nil { activeLine = nil }
             if activeLineNextTimestamp != 0.0 { activeLineNextTimestamp = 0.0 }
-            if lineProgress != 0.0 { lineProgress = 0.0 }
         }
 
         if usingSplit {
