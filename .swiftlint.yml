@@ -118,3 +118,11 @@ custom_rules:
     regex: '"User-Agent"'
     message: "Set the User-Agent with URLRequest.setBarTuneUserAgent(version:) in HTTPUserAgent.swift: hand-written copies kept sending BarTune/0.2 after the app version moved on."
     severity: error
+
+  regex_literal_helper:
+    name: "Regexes written in source go through NSRegularExpression.literal"
+    included: 'Sources/.*\.swift'
+    excluded: 'Sources/BarTune/Models\.swift'
+    regex: 'NSRegularExpression\('
+    message: "Use NSRegularExpression.literal(pattern:options:) in Models.swift: try? hides an invalid pattern and try! is banned."
+    severity: error
