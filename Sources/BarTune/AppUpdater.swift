@@ -544,7 +544,7 @@ struct AppUpdateService: Sendable {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-        request.setValue("BarTune/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
+        request.setBarTuneUserAgent(version: userAgentVersion)
 
         let (data, response) = try await dataLoader(request)
         if let http = response as? HTTPURLResponse {
@@ -598,7 +598,7 @@ struct AppUpdateService: Sendable {
         }
 
         var downloadRequest = URLRequest(url: asset.downloadURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 300)
-        downloadRequest.setValue("BarTune/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
+        downloadRequest.setBarTuneUserAgent(version: userAgentVersion)
 
         let (tempURL, response) = try await fileDownloader(downloadRequest)
         var movedTempFile = false
@@ -663,7 +663,7 @@ struct AppUpdateService: Sendable {
         }
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("BarTune/\(userAgentVersion)", forHTTPHeaderField: "User-Agent")
+        request.setBarTuneUserAgent(version: userAgentVersion)
 
         let (data, response) = try await assetDataLoader(request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {

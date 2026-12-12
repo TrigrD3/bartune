@@ -309,11 +309,6 @@ actor LyricsFetcher {
         }
     }
 
-    private static let userAgent: String = {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-        return "BarTune/\(version) (macOS)"
-    }()
-
     private func searchNetEaseCandidates(
         query: String,
         transientFailure: inout Bool
@@ -332,7 +327,7 @@ actor LyricsFetcher {
         var searchReq = URLRequest(url: searchURL)
         searchReq.timeoutInterval = 5
         searchReq.httpShouldHandleCookies = false
-        searchReq.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        searchReq.setBarTuneUserAgent()
 
         guard let searchData = try await send(searchReq, transientFailure: &transientFailure) else {
             return []
@@ -379,7 +374,7 @@ actor LyricsFetcher {
                     var lyricReq = URLRequest(url: lyricURL)
                     lyricReq.timeoutInterval = 5
                     lyricReq.httpShouldHandleCookies = false
-                    lyricReq.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+                    lyricReq.setBarTuneUserAgent()
 
                     guard let lyricData = try await send(lyricReq, transientFailure: &transientFailure) else {
                         continue
@@ -467,7 +462,7 @@ actor LyricsFetcher {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setBarTuneUserAgent()
 
         do {
             guard let data = try await send(request, transientFailure: &transientFailure) else {
@@ -499,7 +494,7 @@ actor LyricsFetcher {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setBarTuneUserAgent()
 
         guard let data = try await send(request, transientFailure: &transientFailure) else {
             return nil

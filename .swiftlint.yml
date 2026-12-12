@@ -110,3 +110,11 @@ custom_rules:
     regex: '\bDouble\(\s*(parts|fields)\['
     message: "Use SpotifyMonitor.parseLocaleDouble(...) instead of Double(...) when parsing AppleScript numeric output."
     severity: error
+
+  user_agent_owner:
+    name: "One User-Agent"
+    included: 'Sources/.*\.swift'
+    excluded: 'Sources/BarTune/HTTPUserAgent\.swift'
+    regex: '"User-Agent"'
+    message: "Set the User-Agent with URLRequest.setBarTuneUserAgent(version:) in HTTPUserAgent.swift: hand-written copies kept sending BarTune/0.2 after the app version moved on."
+    severity: error
