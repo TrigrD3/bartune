@@ -94,9 +94,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-spm-
       - name: Build
-        run: swift build
+        run: swift build -Xswiftc -Werror -Xswiftc SendableClosureCaptures
       - name: Run unit tests with coverage
-        run: swift test --enable-code-coverage
+        run: swift test --enable-code-coverage -Xswiftc -Werror -Xswiftc SendableClosureCaptures
       - name: Export LCOV coverage
         run: bash scripts/export-coverage.sh
       - name: Upload coverage to Codecov

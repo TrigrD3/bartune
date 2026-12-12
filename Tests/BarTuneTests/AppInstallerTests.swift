@@ -1,5 +1,6 @@
 @testable import BarTune
 import Foundation
+import os
 import XCTest
 
 final class AppInstallerTests: XCTestCase {
@@ -115,14 +116,14 @@ final class AppInstallerTests: XCTestCase {
         let installed = try makeTestAppBundle(in: applications, identifier: bundleID, version: "0.5.2")
         let dmg = try makeTestDiskImage(in: root, identifier: bundleID, version: "0.5.15")
 
-        var invokedCommands: [(String, [String])] = []
+        let invokedCommands = OSAllocatedUnfairLock(initialState: [(String, [String])]())
         let failingInstaller = AppInstaller(
             installedAppURL: installed,
             bundleIdentifier: bundleID,
             caskroomDirectories: [],
             verifyCodeSignature: true,
             runCommand: { exe, args in
-                invokedCommands.append((exe, args))
+                invokedCommands.withLock { $0.append((exe, args)) }
                 if exe == "/usr/bin/codesign" {
                     throw NSError(domain: "codesign", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid signature"])
                 }
@@ -133,7 +134,7 @@ final class AppInstallerTests: XCTestCase {
         XCTAssertThrowsError(try failingInstaller.install(dmgURL: dmg, expectedVersion: XCTUnwrap(AppVersion("0.5.15")))) { error in
             XCTAssertEqual(error as? AppInstallError, .codeSignatureInvalid("invalid signature"))
         }
-        XCTAssertTrue(invokedCommands.contains { $0.0 == "/usr/bin/codesign" && $0.1.contains("--verify") })
+        XCTAssertTrue(invokedCommands.withLock { $0.contains { $0.0 == "/usr/bin/codesign" && $0.1.contains("--verify") } })
         XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.2")
     }
 
