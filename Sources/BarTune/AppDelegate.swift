@@ -12,7 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let lyricsRetryDelays: [Duration]
     let lyricsTranslator: LyricsTranslator
     private let colorExtractor: AlbumArtColorExtractor
-    private let appUpdater = AppUpdaterModel()
+    private let appUpdater = AppUpdaterModel(defaults: .standard)
     private let audioSyncManager: AudioSyncManager
     private let audioOutputLatencyMonitor = AudioOutputLatencyMonitor()
     private let customLyricsStore: CustomLyricsStore
@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         audioSyncCache: AudioSyncedLyricsCache = .default,
         customLyricsStore: CustomLyricsStore = .default
     ) {
-        let resolvedState = state ?? LyricsState()
+        let resolvedState = state ?? LyricsState(userDefaults: .standard)
         self.state = resolvedState
         self.spotifyMonitor = spotifyMonitor ?? SpotifyMonitor()
         self.lyricsFetcher = lyricsFetcher

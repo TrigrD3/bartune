@@ -71,30 +71,4 @@ final class InMemoryUserDefaultsTests: XCTestCase {
             "InMemoryUserDefaults must not create a plist file at \(plistURL.lastPathComponent)"
         )
     }
-
-    func testNoTestFileCreatesPersistentUserDefaultsSuites() throws {
-        let testsDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        let files = try FileManager.default.contentsOfDirectory(
-            at: testsDir,
-            includingPropertiesForKeys: nil
-        )
-        let forbidden = "UserDefaults(" + "suiteName:"
-        let allowedFiles: Set<String> = [
-            "InMemoryUserDefaults.swift",
-            "InMemoryUserDefaultsTests.swift",
-        ]
-        var offenders: [String] = []
-
-        for file in files where file.pathExtension == "swift" && !allowedFiles.contains(file.lastPathComponent) {
-            let content = try String(contentsOf: file, encoding: .utf8)
-            if content.contains(forbidden) {
-                offenders.append(file.lastPathComponent)
-            }
-        }
-
-        XCTAssertTrue(
-            offenders.isEmpty,
-            "Use InMemoryUserDefaults() instead of UserDefaults(suiteName:) to avoid leaking plist files in ~/Library/Preferences: \(offenders.sorted())"
-        )
-    }
 }

@@ -110,7 +110,11 @@ final class OverlayVisibilityTests: XCTestCase {
         state.isEnabled = true
         state.isPlaying = true
         state.currentText = "first song's last line"
-        let controller = OverlayWindowController(state: state)
+        let controller = OverlayWindowController(
+            state: state,
+            workspaceNotificationCenter: NotificationCenter(),
+            menuNotificationCenter: NotificationCenter()
+        )
         let panel = try XCTUnwrap(controller.panel)
         await waitUntil { panel.alphaValue > 0.99 || state.visibilityState.isOverlayHidden }
         // The controller follows the real screen and mouse: a click near the menu bar or a hidden menu bar hides it.

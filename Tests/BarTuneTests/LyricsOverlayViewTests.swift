@@ -241,7 +241,12 @@ final class LyricsOverlayViewTests: XCTestCase {
         state.updatePlayback(isPlaying: true, position: 10.2)
 
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        let center = NotificationCenter()
+        let view = KaraokeSweepNSView(
+            frame: NSRect(x: 0, y: 0, width: 220, height: 24),
+            notificationCenter: center,
+            workspaceNotificationCenter: NotificationCenter()
+        )
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 220, height: 24),
             styleMask: .borderless,
@@ -295,13 +300,13 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertEqual(range120.maximum, 120)
 
         view.displayMaxFPSOverride = 60
-        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        center.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         let range60 = try currentSweepRange()
         XCTAssertEqual(range60.preferred, 60)
         XCTAssertEqual(range60.maximum, 60)
 
         view.displayMaxFPSOverride = 50
-        NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: window)
+        center.post(name: NSWindow.didChangeScreenNotification, object: window)
         let range50 = try currentSweepRange()
         XCTAssertEqual(range50.preferred, 50)
         XCTAssertEqual(range50.maximum, 50)
@@ -372,7 +377,12 @@ final class LyricsOverlayViewTests: XCTestCase {
         state.updatePlayback(isPlaying: true, position: 10.2)
 
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        let center = NotificationCenter()
+        let view = KaraokeSweepNSView(
+            frame: NSRect(x: 0, y: 0, width: 220, height: 24),
+            notificationCenter: center,
+            workspaceNotificationCenter: NotificationCenter()
+        )
         view.displayMaxFPSOverride = 120
 
         func sweepBeginTime(lowCPUMode: Bool, frameRate: SweepFrameRate) throws -> CFTimeInterval {
@@ -523,7 +533,12 @@ final class LyricsOverlayViewTests: XCTestCase {
         state.updatePlayback(isPlaying: true, position: 10.2)
 
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        let center = NotificationCenter()
+        let view = KaraokeSweepNSView(
+            frame: NSRect(x: 0, y: 0, width: 220, height: 24),
+            notificationCenter: center,
+            workspaceNotificationCenter: NotificationCenter()
+        )
         view.displayMaxFPSOverride = 60
         view.reduceMotionProvider = { false }
 
@@ -879,7 +894,12 @@ final class LyricsOverlayViewTests: XCTestCase {
         state.updatePlayback(isPlaying: true, position: 10.2)
 
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        let view = KaraokeSweepNSView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        let center = NotificationCenter()
+        let view = KaraokeSweepNSView(
+            frame: NSRect(x: 0, y: 0, width: 220, height: 24),
+            notificationCenter: center,
+            workspaceNotificationCenter: NotificationCenter()
+        )
         view.displayMaxFPSOverride = 60
         view.reduceMotionProvider = { false }
 

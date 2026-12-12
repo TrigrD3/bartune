@@ -136,7 +136,8 @@ final class OverlayAndMonitorPerfTests: XCTestCase {
             runningBundleIds: { ["com.spotify.client"] },
             executeNativeScript: { raw },
             pollBrowser: { _, _ in nil },
-            executeTransportScript: { _ in }
+            executeTransportScript: { _ in },
+            observeSystemNotifications: false
         )
 
         let monitor = SpotifyMonitor(dependencies: deps)

@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class LyricsStatePerformanceTests: XCTestCase {
     func testUpdatePlaybackDoesNotEmitObjectWillChangeWithinSameLine() {
-        let state = LyricsState()
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
         let track = TrackInfo(
             id: "perf:track",
             title: "Test Song",
@@ -42,7 +42,7 @@ final class LyricsStatePerformanceTests: XCTestCase {
     }
 
     func testRepeatedIdleUpdatesDoNotEmitObjectWillChange() {
-        let state = LyricsState()
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
         state.updatePlayback(isPlaying: false, position: 0)
 
         var changeCount = 0

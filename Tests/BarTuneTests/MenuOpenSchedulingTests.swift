@@ -23,7 +23,8 @@ final class MenuOpenSchedulingTests: XCTestCase {
             runningBundleIds: { ["com.spotify.client"] },
             executeNativeScript: { script },
             pollBrowser: { _, _ in nil },
-            executeTransportScript: { _ in }
+            executeTransportScript: { _ in },
+            observeSystemNotifications: false
         )
         let monitor = SpotifyMonitor(dependencies: dependencies)
         var updateCount = 0
@@ -68,7 +69,11 @@ final class MenuOpenSchedulingTests: XCTestCase {
         state.isEnabled = true
         state.isPlaying = true
         state.currentText = "first song's line"
-        let controller = OverlayWindowController(state: state)
+        let controller = OverlayWindowController(
+            state: state,
+            workspaceNotificationCenter: NotificationCenter(),
+            menuNotificationCenter: NotificationCenter()
+        )
         let panel = try XCTUnwrap(controller.panel)
         let settled = expectation(description: "overlay settled")
         var didSettle = false
