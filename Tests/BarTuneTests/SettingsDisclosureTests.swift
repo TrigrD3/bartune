@@ -23,6 +23,12 @@ final class SettingsDisclosureTests: XCTestCase {
         XCTAssertTrue(disclosure.contains("translate.googleapis.com"))
         XCTAssertTrue(disclosure.contains("lyric"))
         XCTAssertTrue(disclosure.contains("target language"))
+        XCTAssertTrue(disclosure.contains("on your mac"))
+        XCTAssertTrue(disclosure.contains("translation languages"))
+        XCTAssertTrue(
+            disclosure.contains("other than your target language"),
+            "The disclosure must state that only passages in a language other than the target go on-device"
+        )
     }
 
     func testDestructiveDialogsIdentifyWhatIsDeleted() {

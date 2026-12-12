@@ -517,9 +517,202 @@ final class LyricsTranslatorTests: XCTestCase {
         XCTAssertEqual(stateStale.currentText, "Transcribed line")
     }
 
+    // MARK: - On-device translation
+
+    private final class CallCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        var value: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+
+        func increment() {
+            lock.lock()
+            defer { lock.unlock() }
+            count += 1
+        }
+    }
+
+    private struct OnDeviceFailure: Error {}
+
+    private func makeTranslator(
+        cacheDirectory: URL,
+        googleCalls: CallCounter,
+        onDevice: LyricsTranslator.OnDeviceTranslator?
+    ) -> LyricsTranslator {
+        LyricsTranslator(
+            diskCache: LyricsDiskCache(directory: cacheDirectory, maxEntries: 10),
+            onDeviceTranslator: onDevice
+        ) { request in
+            googleCalls.increment()
+            let url = try XCTUnwrap(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "q" })?.value ?? ""
+            let translated = query.components(separatedBy: "\n").map { "GOOGLE:\($0)" }.joined(separator: "\\n")
+            let json = #"[[["\#(translated)","src",null,null,10]],null,"es"]"#
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (Data(json.utf8), response)
+        }
+    }
+
+    private func makeTempDirectory() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("BarTuneTranslatorOnDeviceTests-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    private let onDeviceSource = [
+        LyricLine(id: 0, timestamp: 1.0, duration: 2.0, text: "hola"),
+        LyricLine(id: 1, timestamp: 3.0, duration: 2.0, text: "adios"),
+    ]
+
+    func testOnDeviceTranslationSkipsGoogleRequest() async {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let googleCalls = CallCounter()
+        let onDeviceCalls = CallCounter()
+        let translator = makeTranslator(cacheDirectory: tempDir, googleCalls: googleCalls) { texts, target in
+            onDeviceCalls.increment()
+            XCTAssertEqual(target, .korean)
+            return texts.map { "DEVICE:\($0)" }
+        }
+
+        let result = await translator.translate(lines: onDeviceSource, trackId: "t:device", targetLanguage: .korean)
+
+        XCTAssertEqual(result.map(\.text), ["DEVICE:hola", "DEVICE:adios"])
+        XCTAssertEqual(result.map(\.timestamp), [1.0, 3.0])
+        XCTAssertEqual(onDeviceCalls.value, 1)
+        XCTAssertEqual(googleCalls.value, 0, "An on-device result must not send lyrics to Google Translate")
+    }
+
+    func testUnavailableOnDeviceTranslationFallsBackToGoogle() async {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let googleCalls = CallCounter()
+        let onDeviceCalls = CallCounter()
+        let translator = makeTranslator(cacheDirectory: tempDir, googleCalls: googleCalls) { _, _ in
+            onDeviceCalls.increment()
+            return nil
+        }
+
+        let result = await translator.translate(lines: onDeviceSource, trackId: "t:nil", targetLanguage: .korean)
+
+        XCTAssertEqual(result.map(\.text), ["GOOGLE:hola", "GOOGLE:adios"])
+        XCTAssertEqual(onDeviceCalls.value, 1)
+        XCTAssertEqual(googleCalls.value, 1)
+    }
+
+    func testCancelledOnDeviceTranslationDoesNotLeakToGoogle() async {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let googleCalls = CallCounter()
+        let onDeviceCalls = CallCounter()
+        // The stub blocks until the batch is really cancelled, so the only way a Google request
+        // can follow it is through the Task.isCancelled check in LyricsTranslator.translateBatch.
+        let translator = makeTranslator(cacheDirectory: tempDir, googleCalls: googleCalls) { _, _ in
+            onDeviceCalls.increment()
+            try await Task.sleep(nanoseconds: 30_000_000_000)
+            return nil
+        }
+
+        let task = Task {
+            await translator.translate(lines: onDeviceSource, trackId: "t:cancel", targetLanguage: .korean)
+        }
+        // Bounded so a regression that never reaches the stub fails instead of hanging.
+        let deadline = Date().addingTimeInterval(10)
+        while onDeviceCalls.value == 0 && Date() < deadline {
+            await Task.yield()
+        }
+        task.cancel()
+        _ = await task.value
+
+        XCTAssertEqual(onDeviceCalls.value, 1, "The stub must have been entered before cancelling")
+        XCTAssertEqual(googleCalls.value, 0, "A cancelled on-device translation must not fall back to Google")
+    }
+
+    func testFailingOnDeviceTranslationFallsBackToGoogle() async {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let googleCalls = CallCounter()
+        let translator = makeTranslator(cacheDirectory: tempDir, googleCalls: googleCalls) { _, _ in
+            throw OnDeviceFailure()
+        }
+
+        let result = await translator.translate(lines: onDeviceSource, trackId: "t:throw", targetLanguage: .korean)
+
+        XCTAssertEqual(result.map(\.text), ["GOOGLE:hola", "GOOGLE:adios"])
+        XCTAssertEqual(googleCalls.value, 1)
+    }
+
+    func testOnDeviceResultWithWrongLineCountFallsBackToGoogle() async {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let googleCalls = CallCounter()
+        let translator = makeTranslator(cacheDirectory: tempDir, googleCalls: googleCalls) { _, _ in
+            ["DEVICE:only one"]
+        }
+
+        let result = await translator.translate(lines: onDeviceSource, trackId: "t:count", targetLanguage: .korean)
+
+        XCTAssertEqual(result.map(\.text), ["GOOGLE:hola", "GOOGLE:adios"])
+        XCTAssertEqual(googleCalls.value, 1)
+    }
+
+    func testOnDeviceTranslationIsCachedInMemoryAndOnDisk() async {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let googleCalls = CallCounter()
+        let onDeviceCalls = CallCounter()
+        let onDevice: LyricsTranslator.OnDeviceTranslator = { texts, _ in
+            onDeviceCalls.increment()
+            return texts.map { "DEVICE:\($0)" }
+        }
+        let trackId = "t:cache"
+        let cacheKey = LyricsTranslator.cacheKey(trackId: trackId, targetLanguage: .korean, lines: onDeviceSource)
+        let translator = makeTranslator(cacheDirectory: tempDir, googleCalls: googleCalls, onDevice: onDevice)
+
+        _ = await translator.translate(lines: onDeviceSource, trackId: trackId, targetLanguage: .korean)
+        let repeated = await translator.translate(lines: onDeviceSource, trackId: trackId, targetLanguage: .korean)
+        XCTAssertEqual(repeated.map(\.text), ["DEVICE:hola", "DEVICE:adios"])
+        XCTAssertEqual(onDeviceCalls.value, 1, "A repeat request must come from the memory cache")
+
+        let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
+        XCTAssertEqual(diskCache.load(trackId: cacheKey)?.map(\.text), ["DEVICE:hola", "DEVICE:adios"])
+
+        let relaunched = makeTranslator(cacheDirectory: tempDir, googleCalls: googleCalls, onDevice: onDevice)
+        let fromDisk = await relaunched.translate(lines: onDeviceSource, trackId: trackId, targetLanguage: .korean)
+        XCTAssertEqual(fromDisk.map(\.text), ["DEVICE:hola", "DEVICE:adios"])
+        XCTAssertEqual(onDeviceCalls.value, 1, "A new translator must reuse the on-disk translation")
+        XCTAssertEqual(googleCalls.value, 0)
+    }
+
+    // MARK: - On-device routing rule (LyricsTranslator.onDeviceSource)
+
+    func testOnDeviceSourceDetectsADifferentLanguage() {
+        let source = LyricsTranslator.onDeviceSource(for: ["사랑해", "너를 원해"], target: .english)
+        XCTAssertEqual(source?.languageCode, "ko")
+    }
+
+    func testOnDeviceSourceReturnsNilWhenDetectionMatchesTarget() {
+        XCTAssertNil(LyricsTranslator.onDeviceSource(for: ["Hello world, my dear"], target: .english))
+    }
+
+    func testOnDeviceSourceTreatsChineseScriptVariantsAsTheSameLanguage() {
+        XCTAssertNil(LyricsTranslator.onDeviceSource(for: ["愛著你", "很想你"], target: .chinese))
+    }
+
+    func testOnDeviceSourceReturnsNilForSymbolOnlyPassages() {
+        XCTAssertNil(LyricsTranslator.onDeviceSource(for: ["♪"], target: .english))
+    }
+
+    func testOnDeviceSourceReturnsNilBelowTheConfidenceFloor() {
+        XCTAssertNil(LyricsTranslator.onDeviceSource(for: ["La la la", "Oh oh oh"], target: .english))
+    }
+
     func testGoogleRequestUserAgentReportsTheAppVersion() async {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("BarTuneTranslatorUserAgentTests-\(UUID().uuidString)", isDirectory: true)
+        let tempDir = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let translator = LyricsTranslator(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
             let userAgent = request.value(forHTTPHeaderField: "User-Agent")
@@ -534,5 +727,60 @@ final class LyricsTranslatorTests: XCTestCase {
         let source = [LyricLine(id: 0, timestamp: 1.0, duration: 2.0, text: "hola")]
         let result = await translator.translate(lines: source, trackId: "t:ua", targetLanguage: .english)
         XCTAssertEqual(result.map(\.text), ["hello"])
+    }
+
+    @MainActor
+    func testAppDefaultTranslatorWiresOnDeviceTranslation() {
+        let appDelegate = AppDelegate()
+        XCTAssertNotNil(
+            appDelegate.lyricsTranslator.onDeviceTranslator,
+            "AppDelegate's default translator must wire LyricsTranslator.appleOnDeviceTranslator"
+        )
+    }
+
+    func testPartialResultsPublishCompletedChunksBeforeTheRest() async {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let googleCalls = CallCounter()
+        let published = PartialResultRecorder()
+        let translator = makeTranslator(cacheDirectory: tempDir, googleCalls: googleCalls) { texts, _ in
+            texts.map { "DEVICE:\($0)" }
+        }
+        // 26 lines: two 25-line-chunk batches that run in order on the on-device path.
+        let source = (0..<26).map { LyricLine(id: $0, timestamp: Double($0), duration: 1.0, text: "linea \($0)") }
+        let expected = (0..<26).map { "DEVICE:linea \($0)" }
+
+        let result = await translator.translate(lines: source, trackId: "t:partial", targetLanguage: .korean) { partial in
+            published.record(partial)
+        }
+
+        XCTAssertEqual(result.map(\.text), expected)
+        XCTAssertEqual(googleCalls.value, 0)
+        let publishes = published.all
+        XCTAssertEqual(publishes.count, 2, "Each completed chunk must publish a partial result")
+        XCTAssertEqual(publishes.first?.first?.text, "DEVICE:linea 0")
+        XCTAssertEqual(
+            publishes.first?.last?.text,
+            "linea 25",
+            "The first publish must show not-yet-translated chunks in their source text"
+        )
+        XCTAssertEqual(publishes.last?.map(\.text), expected)
+    }
+
+    private final class PartialResultRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [[LyricLine]] = []
+
+        var all: [[LyricLine]] {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+
+        func record(_ lines: [LyricLine]) {
+            lock.lock()
+            stored.append(lines)
+            lock.unlock()
+        }
     }
 }
