@@ -17,9 +17,14 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   SpotifyMonitor.swift     # Event-driven AppleScript playback monitor (Spotify, Apple Music, browser fallback)
   BrowserMediaMonitor.swift # Browser tab music monitor (YouTube Music, YouTube, Spotify Web, SoundCloud, Apple Music Web)
   LyricsFetcher.swift      # NetEase YRC & LRCLIB lyrics fetching and caching
+  LyricsMatcher.swift      # NetEase & LRCLIB candidate ranking (title/artist/duration match, karaoke/cover/remix and instrumental detection) and fan-annotated line cleanup
+  LyricsDiskCache.swift    # On-disk lyrics & translation cache (song limit, default 1000), in-memory LRU cache, per-song cache removal
+  LyricsTranslator.swift   # Lyric line translation via Google Translate's `translate_a/single` endpoint, with memory & disk caches
   CustomLyricsStore.swift  # Application Support persistence for user-timed Custom lyrics & per-song source resolution
   LyricTimingSession.swift # Pure tap-stamping, word-splitting, nudging & duration-derivation model for the timing editor
   LyricTimingEditorView.swift # Manual Lyric Timing Editor window (tap-to-time lines/words on the heard clock, player position − output latency, while seeks stay in player time; fine-tune, per-song source picker)
+  AudioSyncManager.swift   # Audio sync orchestrator: ScreenCaptureKit capture (macOS 13–14.1) or Process Taps, track/playback handling, 12 s chunked Lyrics Alignment runs, vocal isolation, model load/release
+  AudioLyricsAligner.swift # Audio sync engine/status types, LyricsAudioAligner (recognized words → lyric line timing), AudioSyncedLyricsCache on-disk records, lyrics language detection
   LyricsForcedAligner.swift # Lyrics Alignment engine: CTC Viterbi of romanized lyrics over a Core ML acoustic model (Neural Engine by default; a model's `bartune.*` metadata can map its own vocabulary onto the aligner's letters and set an onset shift and spike allowance); syllable splits (Hangul, hanzi, Latin vowel groups) for Syllable Timing
   AudioChroma.swift        # Bounded 12-bin chroma profiles for Lyrics Alignment audio chunks; recovers timing for repeated passages against same-lyric locked lines
   AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`)
@@ -55,6 +60,7 @@ build.sh                   # Release .app packager (--install for /Applications,
   workflows/ci.yml         # CI: changes -> lint + test + codecov + .app bundle verification (macos-26)
   workflows/release.yml    # Release: changes -> read-only DMG build; v* tags publish GitHub Release + Homebrew tap, pushes to main refresh the "Latest (main)" pre-release
   workflows/codeql.yml     # CodeQL security analysis for Swift & GitHub Actions
+  workflows/secret-scan.yml # Gitleaks secret scan & local machine path check on PRs and pushes to main
   workflows/pr-title.yml   # Enforces Conventional Commits on PR titles
   workflows/dependabot-auto-merge.yml # Enables auto-merge for Dependabot patch/minor PRs
   workflows/issue-severity-labeler.yml # Auto-labels issue severity from template dropdown or keyword fallback
