@@ -2622,8 +2622,11 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
     private let vocalEnvelopeDidChange: AnyPublisher<String, Never>
 
     private var window: NSWindow?
-    private var model: LyricTimingEditorModel?
+    private(set) var model: LyricTimingEditorModel?
     private var keyMonitor: Any?
+
+    /// Test seam for sheet presentation; defaults to `alert.beginSheetModal(for:completionHandler:)`.
+    var presentCloseSheet: ((NSAlert, NSWindow, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
 
     init(
         state: LyricsState,
@@ -2722,27 +2725,106 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func savePendingChangesForClose() -> Bool {
+        guard let model else { return true }
+        guard let pending = model.prepareCustomSave() else { return false }
+        return model.commitCustomSave(pending)
+    }
+
     func confirmDiscardUnsavedChangesIfNeeded() -> Bool {
         guard let model, model.hasPendingChanges else { return true }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Discard Unsaved Changes?"
-        alert.informativeText = "Closing the Lyric Timing Editor will discard your unsaved lyric text and timing edits."
-        alert.addButton(withTitle: "Discard & Close")
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+        if window?.attachedSheet != nil {
+            window?.makeKeyAndOrderFront(nil)
+            return false
+        }
+        let alert = EditorUnsavedChangesAlert.makeAlert(replacesExistingCustom: model.hasCustomLyrics)
+        let choice = EditorCloseChoice(modalResponse: alert.runModal())
+        let mayClose = EditorUnsavedChangesAlert.shouldClose(for: choice, save: savePendingChangesForClose)
+        if choice == .save, !mayClose {
+            window?.makeKeyAndOrderFront(nil)
+        }
+        return mayClose
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        confirmDiscardUnsavedChangesIfNeeded()
+        guard let model, model.hasPendingChanges else { return true }
+        guard sender.attachedSheet == nil else { return false }
+
+        let alert = EditorUnsavedChangesAlert.makeAlert(replacesExistingCustom: model.hasCustomLyrics)
+        let presenter = presentCloseSheet ?? { alert, window, completion in
+            alert.beginSheetModal(for: window, completionHandler: completion)
+        }
+        presenter(alert, sender) { [weak self, weak sender] response in
+            guard let self, let sender else { return }
+            let choice = EditorCloseChoice(modalResponse: response)
+            if EditorUnsavedChangesAlert.shouldClose(for: choice, save: self.savePendingChangesForClose) {
+                // NSWindow.close() bypasses windowShouldClose(_:), closing the window directly.
+                sender.close()
+            }
+        }
+        return false
     }
 
     func windowWillClose(_ notification: Notification) {
         removeKeyMonitor()
         model?.tearDown()
         model = nil
+        window?.delegate = nil
         window?.contentViewController = nil
         window = nil
+    }
+}
+
+enum EditorCloseChoice: Equatable {
+    case save
+    case dontSave
+    case cancel
+
+    init(modalResponse: NSApplication.ModalResponse) {
+        switch modalResponse {
+        case .alertFirstButtonReturn:
+            self = .save
+        case .alertThirdButtonReturn:
+            self = .dontSave
+        default:
+            self = .cancel
+        }
+    }
+}
+
+enum EditorUnsavedChangesAlert {
+    static let messageText = "Save changes before closing?"
+    static let informativeText = "Your unsaved lyric text and timing edits will be lost if you don't save."
+    static let replaceCustomInformativeText =
+        "Saving replaces your saved Custom timing for this track. Your unsaved lyric text and timing edits will be lost if you don't save."
+    static let saveButtonTitle = "Save"
+    static let cancelButtonTitle = "Cancel"
+    static let dontSaveButtonTitle = "Don't Save"
+
+    @MainActor
+    static func makeAlert(replacesExistingCustom: Bool = false) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = messageText
+        alert.informativeText = replacesExistingCustom ? replaceCustomInformativeText : informativeText
+        alert.addButton(withTitle: saveButtonTitle)
+        alert.addButton(withTitle: cancelButtonTitle)
+        let dontSaveButton = alert.addButton(withTitle: dontSaveButtonTitle)
+        dontSaveButton.keyEquivalent = "d"
+        dontSaveButton.keyEquivalentModifierMask = [.command]
+        return alert
+    }
+
+    /// Resolves whether the editor may close after the user picks an option on the unsaved-changes prompt.
+    static func shouldClose(for choice: EditorCloseChoice, save: () -> Bool) -> Bool {
+        switch choice {
+        case .save:
+            save()
+        case .dontSave:
+            true
+        case .cancel:
+            false
+        }
     }
 }
 
