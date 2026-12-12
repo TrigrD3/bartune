@@ -915,11 +915,12 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertNil(view.accessibilityValue())
         XCTAssertNil(view.accessibilityChildren())
 
-        // Active lyric exposes one static-text element and keeps sweep/Word Pop layers out of the tree.
+        // Active lyric exposes one static-text element (value only, nil label so VoiceOver reads it once
+        // and follows AppKit's AXStaticText contract) and keeps sweep/Word Pop layers out of the tree.
         view.apply(makeProps(text: line.text, activeLine: line))
         XCTAssertTrue(view.isAccessibilityElement())
         XCTAssertEqual(view.accessibilityRole(), .staticText)
-        XCTAssertEqual(view.accessibilityLabel(), "Hello world")
+        XCTAssertNil(view.accessibilityLabel())
         XCTAssertEqual(view.accessibilityValue() as? String, "Hello world")
         XCTAssertNil(view.accessibilityChildren())
 
