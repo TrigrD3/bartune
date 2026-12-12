@@ -11,20 +11,74 @@ struct ExtractedAlbumColors: Sendable {
     let backdropB: Double
 
     var accentNSColor: NSColor {
+        accentNSColor(increaseContrast: false)
+    }
+
+    /// With Increase Contrast, the accent also moves away from the window background until it reaches 4.5:1.
+    func accentNSColor(increaseContrast: Bool) -> NSColor {
         let r = accentR, g = accentG, b = accentB
         return NSColor(name: nil) { appearance in
             let base = NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            guard !isDark else { return base }
-            var h: CGFloat = 0, s: CGFloat = 0, bri: CGFloat = 0, a: CGFloat = 0
-            base.getHue(&h, saturation: &s, brightness: &bri, alpha: &a)
-            return NSColor(hue: h, saturation: min(1.0, max(s, 0.65)), brightness: min(bri, 0.55), alpha: 1.0)
-                .usingColorSpace(.sRGB) ?? base
+            var accent = base
+            if !isDark {
+                var h: CGFloat = 0, s: CGFloat = 0, bri: CGFloat = 0, a: CGFloat = 0
+                base.getHue(&h, saturation: &s, brightness: &bri, alpha: &a)
+                accent = NSColor(hue: h, saturation: min(1.0, max(s, 0.65)), brightness: min(bri, 0.55), alpha: 1.0)
+                    .usingColorSpace(.sRGB) ?? base
+            }
+            guard increaseContrast else { return accent }
+            var backdrop = NSColor.windowBackgroundColor
+            appearance.performAsCurrentDrawingAppearance {
+                backdrop = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? backdrop
+            }
+            return ContrastRatio.readable(accent, on: backdrop)
         }
     }
 
     var backdropNSColor: NSColor {
         NSColor(srgbRed: backdropR, green: backdropG, blue: backdropB, alpha: 1.0)
+    }
+}
+
+/// WCAG 2 contrast math for text colors.
+enum ContrastRatio {
+    static let minimumForText = 4.5
+
+    /// Relative luminance of an sRGB color, from 0 (black) to 1 (white).
+    static func luminance(_ color: NSColor) -> Double {
+        guard let srgb = color.usingColorSpace(.sRGB) else { return 0 }
+        func linear(_ c: CGFloat) -> Double {
+            let v = min(max(Double(c), 0), 1)
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(srgb.redComponent) + 0.7152 * linear(srgb.greenComponent) + 0.0722 * linear(srgb.blueComponent)
+    }
+
+    /// From 1 (same luminance) to 21 (black on white).
+    static func ratio(_ first: NSColor, _ second: NSColor) -> Double {
+        let a = luminance(first), b = luminance(second)
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    /// `color` blended toward black on a light backdrop, or toward white on a dark one, until it reaches `minimum`.
+    static func readable(_ color: NSColor, on backdrop: NSColor, minimum: Double = minimumForText) -> NSColor {
+        guard ratio(color, backdrop) < minimum,
+              let start = color.usingColorSpace(.sRGB)
+        else { return color }
+        let target: CGFloat = ratio(.black, backdrop) >= ratio(.white, backdrop) ? 0 : 1
+        var candidate = start
+        for step in 1...50 {
+            let t = CGFloat(step) / 50
+            candidate = NSColor(
+                srgbRed: start.redComponent + (target - start.redComponent) * t,
+                green: start.greenComponent + (target - start.greenComponent) * t,
+                blue: start.blueComponent + (target - start.blueComponent) * t,
+                alpha: start.alphaComponent
+            )
+            if ratio(candidate, backdrop) >= minimum { break }
+        }
+        return candidate
     }
 }
 

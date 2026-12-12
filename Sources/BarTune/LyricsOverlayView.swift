@@ -474,14 +474,25 @@ struct CursorCutoutMask: View {
 struct LyricsOverlayView: View {
     @ObservedObject var state: LyricsState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var hideSyncedBadge: Bool = false
     @State private var badgeDismissTask: Task<Void, Never>?
 
+    private var increaseContrast: Bool {
+        colorSchemeContrast == .increased
+    }
+
     private var activeBackdropColor: Color {
+        let opacity = OverlayContrast.barOpacity(
+            state.backgroundOpacity,
+            increaseContrast: increaseContrast,
+            reduceTransparency: reduceTransparency
+        )
         if state.themeMode == .albumTint, let colors = state.albumColors {
-            return Color(nsColor: colors.backdropNSColor).opacity(state.backgroundOpacity)
+            return Color(nsColor: colors.backdropNSColor).opacity(opacity)
         }
-        return Color(nsColor: .windowBackgroundColor).opacity(state.backgroundOpacity)
+        return Color(nsColor: .windowBackgroundColor).opacity(opacity)
     }
 
     private var activeEqualizerColor: Color {
@@ -499,7 +510,7 @@ struct LyricsOverlayView: View {
             Color.primary
         case .albumAccent:
             if let colors = state.albumColors {
-                Color(nsColor: colors.accentNSColor)
+                Color(nsColor: colors.accentNSColor(increaseContrast: increaseContrast))
             } else {
                 Color.primary
             }
@@ -510,11 +521,12 @@ struct LyricsOverlayView: View {
     }
 
     private var activeUnsungColor: Color {
+        let opacity = OverlayContrast.unsungOpacity(themeMode: state.themeMode, increaseContrast: increaseContrast)
         switch state.themeMode {
         case .albumTint:
-            return Color.white.opacity(0.55)
+            return Color.white.opacity(opacity)
         case .system, .albumAccent:
-            return Color.primary.opacity(0.52)
+            return Color.primary.opacity(opacity)
         }
     }
 
@@ -1092,6 +1104,26 @@ private struct ElapsedTimeLabelView: View {
             .font(.system(size: 10.5, weight: .regular).monospacedDigit())
             .foregroundStyle(color)
             .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// How strongly the overlay draws unsung lyrics and its bar under the system contrast settings.
+enum OverlayContrast {
+    /// Opacity applied to `Color.primary` (or white on Album Tint) for lyrics not yet sung.
+    static func unsungOpacity(themeMode: ThemeMode, increaseContrast: Bool) -> Double {
+        if increaseContrast {
+            return 0.75
+        }
+        switch themeMode {
+        case .albumTint: return 0.55
+        // Color.primary is already 85% opaque, so 0.65 is the lowest that reaches 4.5:1 on a light bar.
+        case .system, .albumAccent: return 0.65
+        }
+    }
+
+    /// Increase Contrast and Reduce Transparency both make the bar fully opaque.
+    static func barOpacity(_ chosen: Double, increaseContrast: Bool, reduceTransparency: Bool) -> Double {
+        increaseContrast || reduceTransparency ? 1.0 : chosen
     }
 }
 
