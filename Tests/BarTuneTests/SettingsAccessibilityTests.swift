@@ -10,13 +10,13 @@ final class SettingsAccessibilityTests: XCTestCase {
             SettingsAccessibility.fontSizeLabel,
             SettingsAccessibility.lineTransitionSpeedLabel,
             SettingsAccessibility.visualizerWidthLabel,
-            SettingsAccessibility.timingOffsetLabel,
+            SettingsAccessibility.lyricsOffsetLabel,
         ]
         for label in labels {
             XCTAssertFalse(label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         XCTAssertEqual(Set(labels).count, labels.count)
-        XCTAssertEqual(SettingsAccessibility.timingOffsetLabel, "Timing Offset")
+        XCTAssertEqual(SettingsAccessibility.lyricsOffsetLabel, "Lyrics Offset")
     }
 
     func testSliderValueFormattersMatchUnits() {

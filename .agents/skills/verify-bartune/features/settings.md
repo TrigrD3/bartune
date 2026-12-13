@@ -9,7 +9,7 @@ The Settings window has a sidebar of seven tabs and is titled with the selected 
 - `settings-general` holds startup, media sources and Automation permissions, display and hover behaviour.
 - `settings-appearance` holds theme, sung text colour, bar (opacity, corner radius, `Show Track Title in Bar`, `Show Elapsed Time`), text and visualizer settings.
 - `settings-animation` holds the karaoke sweep, line transitions and smoothness.
-- `settings-lyrics` holds translation, romanization, the per-track timing offset and the `Edit Lyric Timing…` button.
+- `settings-lyrics` holds translation, romanization, the per-track lyrics offset and the `Edit Lyric Timing…` button.
 - `settings-audio-sync` turns audio sync on and manages its models.
 - `settings-storage` summarizes and lists cached songs and clears caches behind a confirmation.
 - `settings-about` shows the version, update channel and `Check for Updates`.
@@ -41,4 +41,4 @@ Preconditions:
 - `Launch BarTune at Login` would register BarTune Dev as a login item; leave it alone.
 - `Install & Relaunch` in About would replace BarTune Dev's own bundle with a release download; stop at `Check for Updates`.
 - Model downloads under `Audio Sync` land in the run's home folder and are deleted at cleanup; they are large.
-- With the fixture, `Timing Offset (this track)` applies to `BarTune Dev — Verify Fixture`.
+- With the fixture, `Lyrics Offset (this track)` applies to `BarTune Dev — Verify Fixture`.

@@ -354,7 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         menu.addItem(.separator())
 
-        let offsetHeader = NSMenuItem(title: "Sync Offset: 0.0s", action: nil, keyEquivalent: "")
+        let offsetHeader = NSMenuItem(title: "Lyrics Offset: 0.0s", action: nil, keyEquivalent: "")
         offsetHeader.isEnabled = false
         menu.addItem(offsetHeader)
         self.offsetMenuItem = offsetHeader
@@ -852,9 +852,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// The menu bar offset header; Custom lyrics ignore the offset, so it reads Off rather than a stale value.
     static func offsetMenuTitle(offset: Double, showsCustomLyrics: Bool) -> String {
-        if showsCustomLyrics { return "Sync Offset: Off for Custom Lyrics" }
+        if showsCustomLyrics { return "Lyrics Offset: Off for Custom Lyrics" }
         let sign = offset > 0 ? "+" : ""
-        return String(format: "Sync Offset: %@%.1fs", sign, offset)
+        return String(format: "Lyrics Offset: %@%.1fs", sign, offset)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
