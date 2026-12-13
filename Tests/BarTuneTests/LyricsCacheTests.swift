@@ -806,6 +806,97 @@ final class LyricsCacheTests: XCTestCase {
         XCTAssertEqual(model.snapshot.cachedSongCount, 2)
     }
 
+    @MainActor
+    func testOfflineCacheStatsCancelsSupersededScan() async {
+        final class Loads: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            private var firstSawCancellation = false
+            let gate = DispatchSemaphore(value: 0)
+
+            func next() -> Int {
+                lock.withLock {
+                    count += 1
+                    return count
+                }
+            }
+
+            func recordFirstCancellation(_ cancelled: Bool) {
+                lock.withLock { firstSawCancellation = cancelled }
+            }
+
+            var firstWasCancelled: Bool {
+                lock.withLock { firstSawCancellation }
+            }
+        }
+        let loads = Loads()
+        let firstStarted = expectation(description: "first load started")
+        let model = OfflineCacheStatsModel {
+            let call = loads.next()
+            if call == 1 {
+                firstStarted.fulfill()
+                loads.gate.wait()
+                loads.recordFirstCancellation(Task.isCancelled)
+            }
+            return OfflineCacheSnapshot(cachedSongCount: call)
+        }
+
+        let stale = model.refresh()
+        await fulfillment(of: [firstStarted], timeout: 5)
+        let fresh = model.refresh()
+        loads.gate.signal()
+        await stale.value
+        await fresh.value
+
+        XCTAssertTrue(loads.firstWasCancelled)
+        XCTAssertEqual(model.snapshot.cachedSongCount, 2)
+    }
+
+    func testSnapshotStopsScanningOnceItsTaskIsCancelled() async {
+        let syncCache = AudioSyncedLyricsCache(directory: tempDir.appendingPathComponent("sync", isDirectory: true))
+        let cache = LyricsDiskCache(directory: tempDir.appendingPathComponent("lyrics", isDirectory: true), maxEntries: 100)
+        for index in 0 ..< 20 {
+            cache.save(trackId: "track-\(index)", lines: [LyricLine(id: 0, timestamp: 1, text: "Line \(index)")])
+        }
+
+        let cancelled = await Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return cache.snapshot(audioSyncCache: syncCache).entries.count
+        }.value
+        let finished = await Task.detached {
+            cache.snapshot(audioSyncCache: syncCache).entries.count
+        }.value
+
+        XCTAssertEqual(cancelled, 0)
+        XCTAssertEqual(finished, 20)
+    }
+
+    func testSnapshotMarksAudioSyncedSongsWithoutReadingTheirRecords() throws {
+        let lyricsDir = tempDir.appendingPathComponent("lyrics", isDirectory: true)
+        let syncDir = tempDir.appendingPathComponent("sync", isDirectory: true)
+        let syncCache = AudioSyncedLyricsCache(directory: syncDir)
+        let cache = LyricsDiskCache(directory: lyricsDir, maxEntries: 1000, audioSyncCache: syncCache)
+        try FileManager.default.createDirectory(at: syncDir, withIntermediateDirectories: true)
+        let songCount = 300
+        var recordURLs: [URL] = []
+        for index in 0 ..< songCount {
+            let trackId = "spotify:track:\(index)"
+            cache.save(trackId: trackId, lines: [LyricLine(id: 0, timestamp: 1, text: "Line \(index)")], title: "Song \(index)")
+            let recordURL = syncCache.fileURL(forCacheKey: AudioSyncedLyricsCache.cacheKey(forTrackId: trackId))
+            try Data(#"{"engine":"lyricsAlignment"}"#.utf8).write(to: recordURL)
+            // An unreadable record proves the scan never opens it.
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: recordURL.path)
+            recordURLs.append(recordURL)
+        }
+        XCTAssertNil(try? Data(contentsOf: recordURLs[0]), "records must be unreadable for this test to mean anything")
+
+        let snapshot = OfflineCacheSnapshot.load(lyricsCache: cache, syncCache: syncCache)
+
+        XCTAssertEqual(snapshot.syncedSongCount, songCount)
+        XCTAssertEqual(snapshot.songs.count, songCount)
+        XCTAssertEqual(snapshot.songs.filter { $0.syncEngine == .lyricsAlignment }.count, songCount)
+    }
+
     func testSnapshotMatchesStatsAndListEntries() {
         let lyricsDir = tempDir.appendingPathComponent("lyrics", isDirectory: true)
         let syncDir = tempDir.appendingPathComponent("sync", isDirectory: true)
