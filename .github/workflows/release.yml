@@ -103,6 +103,11 @@ jobs:
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+      # repo-checks is not a required PR check, so a stable release reruns the minimum macOS check, which also requires the site to name VERSION.
+      - name: Check the site names this release
+        if: steps.channel.outputs.channel == 'stable'
+        run: bash scripts/check-min-macos.sh
+
       - name: Cache SwiftPM build
         if: steps.channel.outputs.channel != 'stable'
         uses: actions/cache@v6
