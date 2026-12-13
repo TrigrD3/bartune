@@ -1,3 +1,4 @@
+import AppKit
 @testable import BarTune
 import XCTest
 
@@ -56,5 +57,74 @@ final class AudioSyncDiagnosticsTests: XCTestCase {
             diagnostics.formattedLineResults(),
             "✓ 10.00s → 10.40s  Hello world from test\n· 15.00s → 15.00s  Second line of lyrics"
         )
+    }
+
+    // MARK: - Copy Diagnostics feedback
+
+    private static let staleType = NSPasteboard.PasteboardType("org.bartune.tests.stale")
+
+    private func makeTestPasteboard() -> NSPasteboard {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("TestCopyReport.\(UUID().uuidString)"))
+        addTeardownBlock { pasteboard.releaseGlobally() }
+        pasteboard.setPropertyList("stale", forType: Self.staleType)
+        return pasteboard
+    }
+
+    @MainActor
+    func testDefaultCopiedLabelDurationIsTwoSeconds() {
+        XCTAssertEqual(AudioSyncDiagnosticsModel().copiedLabelDuration, .seconds(2))
+    }
+
+    @MainActor
+    func testCopyReportReplacesThePasteboardAndFlipsTheButtonToCopied() {
+        let model = AudioSyncDiagnosticsModel()
+        let pasteboard = makeTestPasteboard()
+
+        model.copyReport(statusLabel: "Listening", report: "line one\nline two", to: pasteboard)
+
+        XCTAssertEqual(pasteboard.string(forType: .string), "Status: Listening\nline one\nline two")
+        XCTAssertNil(pasteboard.propertyList(forType: Self.staleType))
+        XCTAssertTrue(model.reportIsCopied)
+    }
+
+    @MainActor
+    func testCopiedLabelStaysThroughTheWindowThenReverts() async {
+        let duration = Duration.milliseconds(300)
+        let model = AudioSyncDiagnosticsModel(copiedLabelDuration: duration)
+        model.copyReport(statusLabel: "Listening", report: "report", to: makeTestPasteboard())
+        XCTAssertTrue(model.reportIsCopied)
+
+        // The watch ends 100 ms before the reset deadline, clear of poll jitter.
+        await assertStaysTrue(for: duration - .milliseconds(100)) { model.reportIsCopied }
+        let reverted = await waitUntil(timeout: duration * 4) { !model.reportIsCopied }
+        XCTAssertTrue(reverted, "The Copied label must revert after \(duration)")
+    }
+
+    @MainActor
+    func testSecondClickRestartsTheWindowWithoutStaleTimerResets() async {
+        let duration = Duration.milliseconds(300)
+        let model = AudioSyncDiagnosticsModel(copiedLabelDuration: duration)
+        model.copyReport(statusLabel: "Listening", report: "first", to: makeTestPasteboard())
+        await assertStaysTrue(for: duration / 2) { model.reportIsCopied }
+
+        model.copyReport(statusLabel: "Listening", report: "second", to: makeTestPasteboard())
+
+        // The 200 ms watch starts ~150 ms into the first window, so it spans the
+        // first click's 300 ms deadline with margin on both sides; a stale reset
+        // from the first click would clear the label here.
+        await assertStaysTrue(for: duration - .milliseconds(100)) { model.reportIsCopied }
+        let reverted = await waitUntil(timeout: duration * 4) { !model.reportIsCopied }
+        XCTAssertTrue(reverted)
+    }
+
+    @MainActor
+    func testStartingANewTrackClearsTheCopiedLabel() {
+        let model = AudioSyncDiagnosticsModel()
+        model.copyReport(statusLabel: "Listening", report: "report", to: makeTestPasteboard())
+        let track = TrackInfo(id: "t", title: "Song", artist: "Artist", album: "Album", duration: 1, artworkURL: nil)
+
+        model.begin(engine: .lyricsAlignment, track: track, totalLines: 1)
+
+        XCTAssertFalse(model.reportIsCopied)
     }
 }
