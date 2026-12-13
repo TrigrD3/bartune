@@ -120,7 +120,131 @@ final class StorageSettingsViewTests: XCTestCase {
         XCTAssertEqual(StorageSettingsView.filteredSongs(songs, query: "zzz"), [])
     }
 
-    private static func song(title: String, artist: String) -> CachedSongSummary {
+    func testOutdatedFilterShowsOnlyOutdatedSongsAndCombinesWithTheQuery() {
+        let songs = [
+            Self.song(title: "Blue Monday", artist: "New Order", syncState: .outdated),
+            Self.song(title: "Yellow", artist: "Coldplay", syncState: .upToDate),
+            Self.song(title: "Fix You", artist: "Coldplay", syncState: .outdated),
+            Self.song(title: "Clocks", artist: "Coldplay", syncState: .unreadable),
+            Self.song(title: "Untitled", artist: "", syncState: nil),
+        ]
+
+        XCTAssertEqual(StorageSettingsView.filteredSongs(songs, query: " ", showing: .outdated).map(\.title), ["Blue Monday", "Fix You"])
+        XCTAssertEqual(StorageSettingsView.filteredSongs(songs, query: "coldplay", showing: .outdated).map(\.title), ["Fix You"])
+        XCTAssertEqual(StorageSettingsView.filteredSongs(songs, query: "coldplay", showing: .all).map(\.title), ["Yellow", "Fix You", "Clocks"])
+        XCTAssertEqual(StorageSettingsView.filteredSongs(songs, query: "", showing: .all), songs)
+        XCTAssertEqual(StorageSettingsView.filteredSongs(songs, query: "yellow", showing: .outdated), [])
+        XCTAssertEqual(StorageSettingsView.filteredSongs(Array(songs[1...1]), query: "", showing: .outdated), [])
+    }
+
+    func testOutdatedFilterShowsWhileAnySongIsOutdatedOrItIsSelected() {
+        XCTAssertFalse(StorageSettingsView.showsSyncFilter(outdatedCount: 0, filter: .all))
+        XCTAssertTrue(StorageSettingsView.showsSyncFilter(outdatedCount: 3, filter: .all))
+        // A refresh that leaves nothing outdated keeps the control, so the list can go back to All.
+        XCTAssertTrue(StorageSettingsView.showsSyncFilter(outdatedCount: 0, filter: .outdated))
+    }
+
+    func testSyncBadgeNamesEachState() {
+        XCTAssertEqual(CachedSongSyncBadge.title(for: .upToDate), "Up to Date")
+        XCTAssertEqual(CachedSongSyncBadge.title(for: .outdated), "Outdated")
+        XCTAssertEqual(CachedSongSyncBadge.title(for: .unreadable), "Lyrics Alignment")
+        XCTAssertEqual(CachedSongSyncBadge.help(for: .upToDate), "Synced with the current model and version.")
+        XCTAssertEqual(
+            CachedSongSyncBadge.help(for: .outdated),
+            "Synced with an older model or version; re-syncs next time it plays with Audio Sync on."
+        )
+        XCTAssertEqual(CachedSongSyncBadge.help(for: .unreadable), "")
+        XCTAssertEqual(CachedSongSyncBadge.accessibilityLabel(for: .upToDate), "Audio sync up to date")
+        XCTAssertEqual(CachedSongSyncBadge.accessibilityLabel(for: .outdated), "Audio sync outdated")
+        XCTAssertEqual(CachedSongSyncBadge.accessibilityLabel(for: .unreadable), "Lyrics Alignment")
+    }
+
+    @MainActor
+    func testSyncBadgeDrawsNothingWithoutARecord() {
+        XCTAssertEqual(NSHostingView(rootView: CachedSongSyncBadge(state: nil)).fittingSize.width, 0)
+        XCTAssertGreaterThan(NSHostingView(rootView: CachedSongSyncBadge(state: .outdated)).fittingSize.width, 20)
+        XCTAssertGreaterThan(NSHostingView(rootView: CachedSongSyncBadge(state: .upToDate)).fittingSize.width, 20)
+    }
+
+    @MainActor
+    func testOutdatedFilterSitsUnderTheHeadingAndFiltersTheList() async throws {
+        // 1,000 songs, 250 outdated: a long count must not widen the Settings pane.
+        let songs = Self.makeSongs(count: 1000).enumerated().map { index, song in
+            index.isMultiple(of: 4) ? Self.song(title: "Old \(index)", artist: "Artist", syncState: .outdated) : song
+        }
+        let width = 507.0
+        let (hosting, window) = await makeHostedStorageView(
+            songs: songs,
+            size: NSSize(width: width, height: SettingsWindowLayout.size.height)
+        )
+        defer { window.contentView = nil }
+
+        await waitUntil { Self.tableView(in: hosting, minRows: songs.count) != nil }
+        let control = try XCTUnwrap(Self.segmentedControl(in: hosting))
+        XCTAssertEqual((0 ..< control.segmentCount).map { control.label(forSegment: $0) }, ["All", "Outdated (250)"])
+        let searchField = try XCTUnwrap(Self.textField(in: hosting))
+        let controlFrame = control.convert(control.bounds, to: nil)
+        let searchFrame = searchField.convert(searchField.bounds, to: nil)
+        XCTAssertLessThanOrEqual(controlFrame.maxY, searchFrame.minY, "the filter sits under the heading and search field")
+        XCTAssertEqual(window.frame.width, width, "the Settings pane keeps its width")
+        let scrollView = try XCTUnwrap(Self.tableView(in: hosting, minRows: songs.count)?.enclosingScrollView)
+        XCTAssertGreaterThanOrEqual(scrollView.frame.height, 150, "the list keeps a usable viewport under the filter")
+
+        control.selectedSegment = 1
+        _ = control.sendAction(control.action, to: control.target)
+
+        let filtered = await waitUntil {
+            hosting.layoutSubtreeIfNeeded()
+            return Self.tableView(in: hosting, minRows: 1)?.numberOfRows == 250
+        }
+        XCTAssertTrue(filtered, "Outdated shows only the 250 outdated songs")
+    }
+
+    @MainActor
+    func testCachedSongRowsShowTheirSyncBadge() async throws {
+        var songs = Self.makeSongs(count: 6)
+        songs[1] = Self.song(title: "Old", artist: "Artist", syncState: .outdated)
+        let (hosting, window) = await makeHostedStorageView(
+            songs: songs,
+            size: NSSize(width: 507, height: SettingsWindowLayout.size.height)
+        )
+        defer { window.contentView = nil }
+
+        await waitUntil { Self.tableView(in: hosting, minRows: songs.count) != nil }
+        let table = try XCTUnwrap(Self.tableView(in: hosting, minRows: songs.count))
+        func badgeArea(row: Int) throws -> (inked: Double, green: Double) {
+            let cell = try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+            // The badge sits between the title and the three row buttons. A fixed render scale and
+            // shares of the band keep the thresholds the same on a 1x CI runner and a 2x Retina Mac.
+            return Self.inkedPixels(in: cell, fromFraction: 0.55, toFraction: 0.9, scale: 2)
+        }
+
+        // Measured shares of the band: Up to Date 4–5 %, Outdated about 3 %, no badge under 0.3 %.
+        let upToDate = try badgeArea(row: 0)
+        let outdated = try badgeArea(row: 1)
+        let noRecord = try badgeArea(row: 3)
+        XCTAssertGreaterThan(upToDate.inked, 0.02, "an up-to-date row draws its badge")
+        XCTAssertGreaterThan(outdated.inked, 0.02, "an outdated row draws its badge")
+        XCTAssertLessThan(noRecord.inked, 0.01, "a row without a record draws no badge")
+        XCTAssertGreaterThan(upToDate.green, 0.02, "Up to Date is green")
+        XCTAssertLessThan(outdated.green, 0.002, "Outdated is grey")
+    }
+
+    @MainActor
+    func testOutdatedFilterStaysHiddenWhileNoSongIsOutdated() async {
+        let songs = Self.makeSongs(count: 30)
+        let (hosting, window) = await makeHostedStorageView(
+            songs: songs,
+            size: NSSize(width: 507, height: SettingsWindowLayout.size.height)
+        )
+        defer { window.contentView = nil }
+
+        await waitUntil { Self.tableView(in: hosting, minRows: songs.count) != nil }
+        XCTAssertNotNil(Self.textField(in: hosting))
+        XCTAssertNil(Self.segmentedControl(in: hosting))
+    }
+
+    private static func song(title: String, artist: String, syncState: AudioSyncCacheState? = nil) -> CachedSongSummary {
         CachedSongSummary(
             cacheKey: title,
             trackId: nil,
@@ -129,7 +253,7 @@ final class StorageSettingsViewTests: XCTestCase {
             lineCount: 1,
             sizeBytes: 1,
             modifiedAt: .distantPast,
-            syncEngine: nil
+            syncState: syncState
         )
     }
 
@@ -143,7 +267,7 @@ final class StorageSettingsViewTests: XCTestCase {
                 lineCount: 40,
                 sizeBytes: 18000,
                 modifiedAt: Date(timeIntervalSince1970: TimeInterval(index)),
-                syncEngine: index.isMultiple(of: 2) ? .lyricsAlignment : nil
+                syncState: index.isMultiple(of: 2) ? .upToDate : nil
             )
         }
     }
@@ -193,6 +317,48 @@ final class StorageSettingsViewTests: XCTestCase {
             }
         }
         return nil
+    }
+
+    /// Shares of drawn and of green pixels in a horizontal band of `view`, rendered offscreen at `scale`.
+    private static func inkedPixels(
+        in view: NSView, fromFraction: Double, toFraction: Double, scale: Double
+    ) -> (inked: Double, green: Double) {
+        let pixelsWide = Int((view.bounds.width * scale).rounded())
+        let pixelsHigh = Int((view.bounds.height * scale).rounded())
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: pixelsWide, pixelsHigh: pixelsHigh, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return (0, 0) }
+        rep.size = view.bounds.size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        var inked = 0
+        var green = 0
+        let columns = Int(Double(rep.pixelsWide) * fromFraction) ..< Int(Double(rep.pixelsWide) * toFraction)
+        for y in 0 ..< rep.pixelsHigh {
+            for x in columns {
+                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.3 else { continue }
+                inked += 1
+                if color.greenComponent > color.redComponent + 0.15, color.greenComponent > color.blueComponent + 0.15 {
+                    green += 1
+                }
+            }
+        }
+        let area = Double(columns.count * rep.pixelsHigh)
+        return (Double(inked) / area, Double(green) / area)
+    }
+
+    private static func segmentedControl(in view: NSView) -> NSSegmentedControl? {
+        if let control = view as? NSSegmentedControl {
+            return control
+        }
+        return view.subviews.lazy.compactMap { segmentedControl(in: $0) }.first
+    }
+
+    private static func textField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEditable {
+            return field
+        }
+        return view.subviews.lazy.compactMap { textField(in: $0) }.first
     }
 
     private static func enclosingScrollView(above view: NSView) -> NSScrollView? {

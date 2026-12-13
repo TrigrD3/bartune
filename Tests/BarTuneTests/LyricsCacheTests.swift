@@ -628,7 +628,7 @@ final class LyricsCacheTests: XCTestCase {
         let cacheKey = AudioSyncedLyricsCache.cacheKey(forTrackId: trackId)
         let song = CachedSongSummary(
             cacheKey: cacheKey, trackId: trackId, title: "Song", artist: "Artist",
-            lineCount: 1, sizeBytes: 0, modifiedAt: Date(), syncEngine: .lyricsAlignment
+            lineCount: 1, sizeBytes: 0, modifiedAt: Date(), syncState: .upToDate
         )
 
         syncCache.save(record)
@@ -871,7 +871,7 @@ final class LyricsCacheTests: XCTestCase {
         XCTAssertEqual(finished, 20)
     }
 
-    func testSnapshotMarksAudioSyncedSongsWithoutReadingTheirRecords() throws {
+    func testSnapshotKeepsThePlainBadgeForUnreadableRecords() throws {
         let lyricsDir = tempDir.appendingPathComponent("lyrics", isDirectory: true)
         let syncDir = tempDir.appendingPathComponent("sync", isDirectory: true)
         let syncCache = AudioSyncedLyricsCache(directory: syncDir)
@@ -883,18 +883,62 @@ final class LyricsCacheTests: XCTestCase {
             let trackId = "spotify:track:\(index)"
             cache.save(trackId: trackId, lines: [LyricLine(id: 0, timestamp: 1, text: "Line \(index)")], title: "Song \(index)")
             let recordURL = syncCache.fileURL(forCacheKey: AudioSyncedLyricsCache.cacheKey(forTrackId: trackId))
-            try Data(#"{"engine":"lyricsAlignment"}"#.utf8).write(to: recordURL)
-            // An unreadable record proves the scan never opens it.
+            try Data(#"{"engine":"lyricsAlignment","algorithmVersion":3,"alignmentModel":"gpu"}"#.utf8).write(to: recordURL)
+            // The scan can't tell whether an unreadable record is current, so it keeps the plain badge.
             try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: recordURL.path)
             recordURLs.append(recordURL)
         }
         XCTAssertNil(try? Data(contentsOf: recordURLs[0]), "records must be unreadable for this test to mean anything")
 
-        let snapshot = OfflineCacheSnapshot.load(lyricsCache: cache, syncCache: syncCache)
+        let snapshot = OfflineCacheSnapshot.load(lyricsCache: cache, syncCache: syncCache, activeAlignmentModel: "gpu")
 
         XCTAssertEqual(snapshot.syncedSongCount, songCount)
         XCTAssertEqual(snapshot.songs.count, songCount)
+        XCTAssertEqual(snapshot.songs.filter { $0.syncState == .unreadable }.count, songCount)
         XCTAssertEqual(snapshot.songs.filter { $0.syncEngine == .lyricsAlignment }.count, songCount)
+    }
+
+    func testSnapshotMarksRecordsOutdatedAgainstTheModelInUse() {
+        let syncCache = AudioSyncedLyricsCache(directory: tempDir.appendingPathComponent("sync", isDirectory: true))
+        let cache = LyricsDiskCache(directory: tempDir.appendingPathComponent("lyrics", isDirectory: true), maxEntries: 100)
+        let stamps: [String: (version: Int, model: String?)] = [
+            "gpu": (3, "gpu"),
+            "neural": (3, "neuralEngine"),
+            "unstamped": (3, nil),
+            "older": (2, "gpu"),
+        ]
+        for (trackId, stamp) in stamps {
+            let lines = [LyricLine(id: 0, timestamp: 1, text: "Line \(trackId)")]
+            cache.save(trackId: trackId, lines: lines, title: trackId)
+            syncCache.save(AudioSyncedLyricsRecord(
+                trackId: trackId,
+                engine: .lyricsAlignment,
+                syncedAt: Date(),
+                medianOffset: 0,
+                alignedLineCount: 1,
+                lines: lines,
+                algorithmVersion: stamp.version,
+                alignmentModel: stamp.model
+            ))
+        }
+        cache.save(trackId: "unsynced", lines: [LyricLine(id: 0, timestamp: 1, text: "Line")], title: "unsynced")
+
+        func states(activeModel: String?) -> [String: AudioSyncCacheState?] {
+            let songs = OfflineCacheSnapshot.load(lyricsCache: cache, syncCache: syncCache, activeAlignmentModel: activeModel).songs
+            return Dictionary(uniqueKeysWithValues: songs.map { ($0.title, $0.syncState) })
+        }
+
+        XCTAssertEqual(states(activeModel: "gpu"), [
+            "gpu": .upToDate, "neural": .outdated, "unstamped": .outdated, "older": .outdated, "unsynced": nil,
+        ])
+        // Switching Preferred Model re-classifies on the next refresh.
+        XCTAssertEqual(states(activeModel: "neuralEngine"), [
+            "gpu": .outdated, "neural": .upToDate, "unstamped": .outdated, "older": .outdated, "unsynced": nil,
+        ])
+        // With no model installed only the algorithm version counts, as at playback.
+        XCTAssertEqual(states(activeModel: nil), [
+            "gpu": .upToDate, "neural": .upToDate, "unstamped": .upToDate, "older": .outdated, "unsynced": nil,
+        ])
     }
 
     func testSnapshotMatchesStatsAndListEntries() {

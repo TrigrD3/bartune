@@ -27,7 +27,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   LyricTimingSession.swift # Pure tap-stamping, word-splitting, nudging & duration-derivation model for the timing editor
   LyricTimingEditorView.swift # Manual Lyric Timing Editor window (tap-to-time lines/words on the heard clock, player position − output latency, while seeks stay in player time; fine-tune, per-song source picker, snapshot undo/redo ⌘Z/⇧⌘Z)
   AudioSyncManager.swift   # Audio sync orchestrator: Process Tap capture, track/playback handling, 12 s chunked Lyrics Alignment runs, vocal isolation, model load/release
-  AudioLyricsAligner.swift # Audio sync engine/status types, LyricsAudioAligner (recognized words → lyric line timing), AudioSyncedLyricsCache on-disk records, lyrics language detection
+  AudioLyricsAligner.swift # Audio sync engine/status types, LyricsAudioAligner (recognized words → lyric line timing), AudioSyncedLyricsCache on-disk records, `AudioSyncRecordStamp` (the outdated rule playback and Storage share, read from a record by byte search, not decoding), lyrics language detection
   LyricsForcedAligner.swift # Lyrics Alignment engine: CTC Viterbi of lyrics over a Core ML acoustic model (Neural Engine by default; a model's `bartune.*` metadata carries its own vocabulary — native-script letters fed straight to the aligner, kana/pinyin readings for Han it does not know — plus an onset shift and spike allowance; the MMS fallback romanizes, using ICU Any-Latin for scripts without a romanizer); syllable splits (Hangul, hanzi, Latin vowel groups) for Syllable Timing
   AudioChroma.swift        # Bounded 12-bin chroma profiles for Lyrics Alignment audio chunks; recovers timing for repeated passages against same-lyric locked lines
   AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`); Copy Diagnostics writes the report to the pasteboard and flips the button to "Copied" for `copiedLabelDuration`
@@ -42,7 +42,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   AlbumArtColorExtractor.swift # Dominant/accent color extraction from album artwork
   Romanizer.swift          # Offline Japanese → Romaji conversion via CFStringTokenizer, plus kana readings for kanji the aligner model does not know
   SettingsView.swift       # SwiftUI Settings window
-  StorageSettingsView.swift # Settings → Storage: cache summary, clear actions, and the cached songs list (a lazy `List`); observes only the cache stats, not `LyricsState`
+  StorageSettingsView.swift # Settings → Storage: cache summary, clear actions, and the cached songs list (a lazy `List`) with Up to Date / Outdated audio-sync badges and an All | Outdated filter; observes only the cache stats, not `LyricsState`
   AppUpdater.swift         # GitHub Releases update check & DMG download, verified by SHA-256 and the release's Ed25519 `.sig` against a built-in public key (About tab)
   AppInstaller.swift       # Install & Relaunch: mounts the verified DMG, swaps BarTune.app in place (not for Homebrew installs)
 Tests/BarTuneTests/        # XCTest unit tests (LRCParserTests, BrowserMediaParserTests, etc.)

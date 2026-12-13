@@ -77,11 +77,13 @@ struct OfflineCacheSnapshot: Equatable, Sendable {
     var syncedBytes: Int64 = 0
     var songs: [CachedSongSummary] = []
 
+    /// Reads the model at each load, so changing Preferred Model and coming back to Storage updates the badges.
     static func load(
         lyricsCache: LyricsDiskCache = .default,
-        syncCache: AudioSyncedLyricsCache = .default
+        syncCache: AudioSyncedLyricsCache = .default,
+        activeAlignmentModel: String? = LyricsAlignerModel.activeModelID()
     ) -> OfflineCacheSnapshot {
-        let lyricsSnapshot = lyricsCache.snapshot(audioSyncCache: syncCache)
+        let lyricsSnapshot = lyricsCache.snapshot(audioSyncCache: syncCache, activeAlignmentModel: activeAlignmentModel)
         let syncStats = syncCache.stats()
         return OfflineCacheSnapshot(
             cachedSongCount: lyricsSnapshot.count,

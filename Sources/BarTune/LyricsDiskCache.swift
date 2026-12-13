@@ -36,9 +36,12 @@ struct CachedSongSummary: Identifiable, Equatable, Sendable {
     let lineCount: Int
     let sizeBytes: Int64
     let modifiedAt: Date
-    let syncEngine: AudioSyncEngine?
+    /// nil when the song has no audio-sync record.
+    let syncState: AudioSyncCacheState?
 
     var id: String { cacheKey }
+    /// Lyrics Alignment is the only engine that saves records; `load` drops older engines' ones.
+    var syncEngine: AudioSyncEngine? { syncState == nil ? nil : .lyricsAlignment }
     var isAudioSynced: Bool { syncEngine != nil }
 }
 
@@ -311,9 +314,10 @@ struct LyricsDiskCache: Sendable {
 
     private static func summaries(
         from scanned: [ScannedDiskSummary],
-        audioSyncCache: AudioSyncedLyricsCache
+        audioSyncCache: AudioSyncedLyricsCache,
+        activeAlignmentModel: String?
     ) -> [CachedSongSummary] {
-        let syncedKeys = audioSyncCache.syncedCacheKeys()
+        let syncStates = audioSyncCache.syncStates(activeModel: activeAlignmentModel)
         return scanned
             .map { item in
                 CachedSongSummary(
@@ -324,25 +328,31 @@ struct LyricsDiskCache: Sendable {
                     lineCount: item.lineCount,
                     sizeBytes: item.sizeBytes,
                     modifiedAt: item.modifiedAt,
-                    // Lyrics Alignment is the only engine that saves records; `load` drops older engines' ones.
-                    syncEngine: syncedKeys.contains(item.cacheKey) ? .lyricsAlignment : nil
+                    syncState: syncStates[item.cacheKey]
                 )
             }
             .sorted { $0.modifiedAt > $1.modifiedAt }
     }
 
-    func snapshot(audioSyncCache: AudioSyncedLyricsCache = .default) -> Snapshot {
+    /// `activeAlignmentModel` is the model a sync would load now, which decides whether each record is outdated.
+    func snapshot(
+        audioSyncCache: AudioSyncedLyricsCache = .default,
+        activeAlignmentModel: String? = LyricsAlignerModel.activeModelID()
+    ) -> Snapshot {
         let (scanned, totalBytes) = scanSummaries()
         return Snapshot(
             count: scanned.count,
             bytes: totalBytes,
-            entries: Self.summaries(from: scanned, audioSyncCache: audioSyncCache)
+            entries: Self.summaries(from: scanned, audioSyncCache: audioSyncCache, activeAlignmentModel: activeAlignmentModel)
         )
     }
 
-    func listEntries(audioSyncCache: AudioSyncedLyricsCache = .default) -> [CachedSongSummary] {
+    func listEntries(
+        audioSyncCache: AudioSyncedLyricsCache = .default,
+        activeAlignmentModel: String? = LyricsAlignerModel.activeModelID()
+    ) -> [CachedSongSummary] {
         let (scanned, _) = scanSummaries()
-        return Self.summaries(from: scanned, audioSyncCache: audioSyncCache)
+        return Self.summaries(from: scanned, audioSyncCache: audioSyncCache, activeAlignmentModel: activeAlignmentModel)
     }
 
     func clear() {
