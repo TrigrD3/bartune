@@ -3,9 +3,6 @@ import SwiftUI
 
 /// Settings → Storage. It observes only the cache stats, so playback updates to `LyricsState` don't redraw it (#401).
 struct StorageSettingsView: View {
-    /// About 8 rows, so the list leaves room for the rest of the Storage form in the 520 pt Settings window.
-    private static let songListHeight: CGFloat = 260
-
     @ObservedObject var cacheStats: OfflineCacheStatsModel
     let cacheRemover: OfflineCacheRemover
     /// Held unobserved: only `CacheLimitPicker` re-renders when `LyricsState` publishes.
@@ -51,114 +48,140 @@ struct StorageSettingsView: View {
 
     var body: some View {
         let songs = Self.filteredSongs(cachedSongs, query: cacheSearchQuery)
-        Form {
-            Section {
-                HStack {
-                    Text("Cached Songs")
-                    Spacer()
-                    Text(Self.cachedCountLabel(count: cachedSongCount, limit: cacheLimit))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack {
-                    Text("Storage Used")
-                    Spacer()
-                    Text(Self.formattedSize(cacheStats.snapshot.cachedBytes))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack {
-                    Text("Audio-Synced Tracks")
-                    Spacer()
-                    Text("\(syncedSongCount) (\(Self.formattedSize(cacheStats.snapshot.syncedBytes)))")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-
-                CacheLimitPicker(state: state, onCacheChanged: refreshCacheStats)
-
-                HStack {
-                    Button("Reveal in Finder") {
-                        let dir = LyricsDiskCache.default.directory
-                        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                        NSWorkspace.shared.open(dir)
-                    }
-                    .accessibilityLabel("Reveal offline cache folder in Finder")
-                    Spacer()
-                    Button("Refresh") {
-                        refreshCacheStats()
-                    }
-                    .accessibilityLabel("Refresh storage statistics")
-                }
-            } header: {
+        // Lay out the controls in a non-scrolling VStack above a top-level List:
+        // nesting a List inside a grouped Form disables vertical scrolling on macOS (#409).
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text("Cache Summary")
-            } footer: {
+                    .font(.headline)
+
+                groupedCard {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) {
+                            summaryMetric(
+                                title: "Cached Songs",
+                                value: Self.cachedCountLabel(count: cachedSongCount, limit: cacheLimit)
+                            )
+                            Divider()
+                                .frame(height: 28)
+                            summaryMetric(
+                                title: "Storage Used",
+                                value: Self.formattedSize(cacheStats.snapshot.cachedBytes)
+                            )
+                            Divider()
+                                .frame(height: 28)
+                            summaryMetric(
+                                title: "Audio-Synced Tracks",
+                                value: "\(syncedSongCount) (\(Self.formattedSize(cacheStats.snapshot.syncedBytes)))"
+                            )
+                        }
+                        .padding(.vertical, 7)
+
+                        Divider()
+                            .padding(.horizontal, 10)
+
+                        CacheLimitPicker(state: state, onCacheChanged: refreshCacheStats)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+
+                        Divider()
+                            .padding(.horizontal, 10)
+
+                        HStack {
+                            Button("Reveal in Finder") {
+                                let dir = LyricsDiskCache.default.directory
+                                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                                NSWorkspace.shared.open(dir)
+                            }
+                            .accessibilityLabel("Reveal offline cache folder in Finder")
+                            Spacer()
+                            Button("Refresh") {
+                                refreshCacheStats()
+                            }
+                            .accessibilityLabel("Refresh storage statistics")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                    }
+                }
+
                 Text(Self.cacheFooterText(limit: cacheLimit))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
-            Section {
-                HStack {
-                    Button("Clear Audio Sync Cache", role: .destructive) {
-                        refreshCacheStats()
-                        if syncedSongCount > 0 {
-                            showClearAudioSyncConfirmation = true
-                        }
-                    }
-                    .disabled(syncedSongCount == 0)
-                    .accessibilityLabel("Clear Audio Sync Cache")
-                    .help(
-                        "Deletes cached audio-synced timings from disk. "
-                            + "Fetched lyrics, translations, and custom lyrics are kept."
-                    )
-
-                    Spacer()
-
-                    Button("Clear Offline Cache", role: .destructive) {
-                        refreshCacheStats()
-                        if cachedSongCount > 0 || syncedSongCount > 0 {
-                            showClearCacheConfirmation = true
-                        }
-                    }
-                    .disabled(cachedSongCount == 0 && syncedSongCount == 0)
-                    .accessibilityLabel("Clear Offline Cache")
-                    .help(
-                        "Deletes all cached lyrics and audio sync data from disk. "
-                            + "Custom lyrics and downloaded models are kept."
-                    )
-                }
-            } header: {
+            VStack(alignment: .leading, spacing: 5) {
                 Text("Clear Cached Data")
-            } footer: {
+                    .font(.headline)
+
+                groupedCard {
+                    HStack {
+                        Button("Clear Audio Sync Cache", role: .destructive) {
+                            refreshCacheStats()
+                            if syncedSongCount > 0 {
+                                showClearAudioSyncConfirmation = true
+                            }
+                        }
+                        .disabled(syncedSongCount == 0)
+                        .accessibilityLabel("Clear Audio Sync Cache")
+                        .help(
+                            "Deletes cached audio-synced timings from disk. "
+                                + "Fetched lyrics, translations, and custom lyrics are kept."
+                        )
+
+                        Spacer()
+
+                        Button("Clear Offline Cache", role: .destructive) {
+                            refreshCacheStats()
+                            if cachedSongCount > 0 || syncedSongCount > 0 {
+                                showClearCacheConfirmation = true
+                            }
+                        }
+                        .disabled(cachedSongCount == 0 && syncedSongCount == 0)
+                        .accessibilityLabel("Clear Offline Cache")
+                        .help(
+                            "Deletes all cached lyrics and audio sync data from disk. "
+                                + "Custom lyrics and downloaded models are kept."
+                        )
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                }
+
                 Text("Deletes cached files from disk; keeps custom lyrics and models.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
-            Section("Cached Songs (\(songs.count))") {
-                if cachedSongs.isEmpty {
-                    Text("No cached songs yet. Songs appear here automatically as you play them.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    TextField("Filter cached songs…", text: $cacheSearchQuery)
-                        .textFieldStyle(.roundedBorder)
-
-                    if songs.isEmpty {
-                        Text("No cached songs match the filter.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        // A grouped Form builds every ForEach row up front; a List builds only the rows in view.
-                        List(songs) { song in
-                            cachedSongRow(song)
-                        }
-                        .listStyle(.bordered(alternatesRowBackgrounds: true))
-                        .frame(height: Self.songListHeight)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text("Cached Songs (\(songs.count))")
+                        .font(.headline)
+                    Spacer()
+                    if !cachedSongs.isEmpty {
+                        TextField("Filter cached songs…", text: $cacheSearchQuery)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 210)
                     }
                 }
+
+                if cachedSongs.isEmpty {
+                    emptyListCard("No cached songs yet. Songs appear here automatically as you play them.")
+                } else if songs.isEmpty {
+                    emptyListCard("No cached songs match the filter.")
+                } else {
+                    // Top-level List builds only the rows in view and keeps native vertical scrolling active.
+                    List(songs) { song in
+                        cachedSongRow(song)
+                    }
+                    .listStyle(.bordered(alternatesRowBackgrounds: true))
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .formStyle(.grouped)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             refreshCacheStats()
         }
@@ -223,6 +246,41 @@ struct StorageSettingsView: View {
                 Text(SettingsView.removeCachedSongMessage(title: song.title, artist: song.artist))
             }
         )
+    }
+
+    private func summaryMetric(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(value)
+                .font(.callout.weight(.medium))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+    }
+
+    private func groupedCard(@ViewBuilder content: () -> some View) -> some View {
+        content()
+            .background(.quinary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.5)
+            )
+    }
+
+    private func emptyListCard(_ message: String) -> some View {
+        groupedCard {
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(12)
+        }
     }
 
     private func cachedSongRow(_ song: CachedSongSummary) -> some View {
@@ -308,13 +366,19 @@ private struct CacheLimitPicker: View {
     let onCacheChanged: @MainActor () -> Void
 
     var body: some View {
-        Picker("Cache Limit", selection: Binding(
-            get: { state.lyricsCacheLimit },
-            set: { limit in Task { await state.requestCacheLimit(limit) } }
-        )) {
-            ForEach(LyricsCacheLimit.allCases) { option in
-                Text(option.title).tag(option)
+        HStack {
+            Text("Cache Limit")
+            Spacer()
+            Picker("Cache Limit", selection: Binding(
+                get: { state.lyricsCacheLimit },
+                set: { limit in Task { await state.requestCacheLimit(limit) } }
+            )) {
+                ForEach(LyricsCacheLimit.allCases) { option in
+                    Text(option.title).tag(option)
+                }
             }
+            .labelsHidden()
+            .fixedSize()
         }
         .help(
             "Fetched lyrics are stored locally so repeat plays load instantly and work offline. "
