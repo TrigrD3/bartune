@@ -34,13 +34,11 @@ final class VisualizerLevelAnalyzer {
     /// A window whose peak stays at or below this is silence.
     static let audiblePeak: Float = 1e-4
     /// Levels span this many dB below the reference peak.
-    static let dynamicRangeDB: Float = 36
-    /// Added per band above the lowest, so the treble music carries less energy in still shows.
-    static let trebleTiltDB: Float = 1.5
+    static let dynamicRangeDB: Float = 24
     /// How fast the reference peak falls after a loud passage, so quieter music fills the range again.
-    static let peakDecayDBPerSecond: Float = 6
-    static let attackSeconds = 0.03
-    static let releaseSeconds = 0.22
+    static let peakDecayDBPerSecond: Float = 4.5
+    static let attackSeconds = 0.025
+    static let releaseSeconds = 0.13
     static let pulseDecaySeconds = 0.18
     /// A rise in the raw bass level this large, up to at least `pulseFloor`, counts as a bass hit.
     static let pulseRise: Float = 0.25
@@ -155,8 +153,9 @@ final class VisualizerLevelAnalyzer {
 
         let isAudible = peak > Self.audiblePeak
         let decay = Self.peakDecayDBPerSecond * Float(windowSeconds)
-        let bandDB = bandBins.enumerated().map { band, bins in
-            Self.decibels(power[bins].reduce(0, +)) + Self.trebleTiltDB * Float(band)
+        // Log-spaced octave bands already integrate bandwidth ∝ f, balancing pink-noise music across bands.
+        let bandDB = bandBins.map { bins in
+            Self.decibels(power[bins].reduce(0, +))
         }
         referencePeakDB = max(bandDB.max() ?? -.infinity, referencePeakDB - decay)
         let rawBands = bandDB.map { isAudible ? Self.normalized($0, peakDB: referencePeakDB) : 0 }
@@ -185,7 +184,9 @@ final class VisualizerLevelAnalyzer {
     }
 
     private static func normalized(_ decibels: Float, peakDB: Float) -> Float {
-        min(1, max(0, (decibels - (peakDB - dynamicRangeDB)) / dynamicRangeDB))
+        let linear = min(1, max(0, (decibels - (peakDB - dynamicRangeDB)) / dynamicRangeDB))
+        // Squaring expands the upper ~12 dB where active music lives so mastered tracks bounce instead of pegging.
+        return linear * linear
     }
 }
 

@@ -85,6 +85,128 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         XCTAssertEqual(frames.map(\.levels.pulse).max() ?? 1, 0, accuracy: 0.001)
     }
 
+    /// Deterministic loudness-compressed broadband mix (pink-weighted bed, 120 BPM kicks, snares, mid melody, soft limiter).
+    private func broadbandPopMix(windows: Int, gain: Float = 1.0, startWindow: Int = 0) -> [Float] {
+        let count = windows * VisualizerLevelAnalyzer.windowSize
+        let offset = startWindow * VisualizerLevelAnalyzer.windowSize
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15 ^ UInt64(startWindow)
+        func nextUniform() -> Double {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Double(state >> 11) / Double(1 << 53) * 2 - 1
+        }
+        var b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0, b4 = 0.0, b5 = 0.0, b6 = 0.0
+        var samples = [Float](repeating: 0, count: count)
+        for index in 0..<count {
+            let t = Double(offset + index) / sampleRate
+            let white = nextUniform()
+            b0 = 0.99886 * b0 + white * 0.0555179
+            b1 = 0.99332 * b1 + white * 0.0750759
+            b2 = 0.96900 * b2 + white * 0.1538520
+            b3 = 0.86650 * b3 + white * 0.3104856
+            b4 = 0.55000 * b4 + white * 0.5329522
+            b5 = -0.7616 * b5 - white * 0.0168980
+            let pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.10
+            b6 = white * 0.115926
+
+            let twoPi: Double = 2 * .pi
+            let beatTime = t.truncatingRemainder(dividingBy: 0.5)
+            let kick: Double
+            if beatTime < 0.18 {
+                let kickPhase: Double = twoPi * (55 * beatTime + 65 * (1 - exp(-beatTime * 35)) / 35)
+                kick = 0.55 * sin(kickPhase) * exp(-beatTime * 16)
+            } else {
+                kick = 0
+            }
+            let snareTime = (t + 0.5).truncatingRemainder(dividingBy: 1.0)
+            let snare: Double
+            if snareTime < 0.14 {
+                let snareBody: Double = 0.25 * sin(twoPi * 220 * snareTime)
+                snare = (snareBody + 0.3 * white) * exp(-snareTime * 24)
+            } else {
+                snare = 0
+            }
+            let vocalFreq: Double = 460 + 160 * sin(twoPi * 0.7 * t)
+            let vocalEnv: Double = 0.5 + 0.5 * sin(twoPi * 1.5 * t)
+            let vocal: Double = 0.2 * sin(twoPi * vocalFreq * t) * vocalEnv
+            let limited: Double = tanh((pink + kick + snare + vocal) * 1.8) * 0.9
+            samples[index] = Float(limited) * gain
+        }
+        return samples
+    }
+
+    func testLoudBroadbandPopMixStaysDynamicWithoutPeggingAllBars() throws {
+        let analyzer = try makeAnalyzer()
+        let frames = analyzer.process(broadbandPopMix(windows: 180), firstSampleUptime: 10)
+        let settled = Array(frames.dropFirst(20))
+        XCTAssertFalse(settled.isEmpty)
+
+        let bandCount = VisualizerLevels.bandCount
+        let bandMeans = (0..<bandCount).map { band in
+            settled.map { $0.levels.bands[band] }.reduce(0, +) / Float(settled.count)
+        }
+        let overallMean = bandMeans.reduce(0, +) / Float(bandCount)
+        XCTAssertGreaterThan(overallMean, 0.15)
+        XCTAssertLessThan(overallMean, 0.60)
+
+        let meanSpread = settled.map { ($0.levels.bands.max() ?? 0) - ($0.levels.bands.min() ?? 0) }
+            .reduce(0, +) / Float(settled.count)
+        XCTAssertGreaterThan(meanSpread, 0.25)
+
+        let maxSwing = (0..<bandCount).map { band -> Float in
+            let values = settled.map { $0.levels.bands[band] }
+            return (values.max() ?? 0) - (values.min() ?? 0)
+        }.max() ?? 0
+        XCTAssertGreaterThan(maxSwing, 0.35)
+
+        let peakBand = settled.compactMap { $0.levels.bands.max() }.max() ?? 0
+        XCTAssertGreaterThan(peakBand, 0.70)
+
+        let peggedFrames = settled.filter { frame in
+            VisualizerPose.barScales(frame.levels, count: 6).filter { $0 > 0.85 }.count >= 4
+        }.count
+        XCTAssertLessThan(Double(peggedFrames) / Double(settled.count), 0.10)
+    }
+
+    func testAlternatingLoudAndQuietSectionsDropThenRecover() throws {
+        let analyzer = try makeAnalyzer()
+        let loudWindows = 120
+        let quietWindows = 180
+        let chorus = analyzer.process(broadbandPopMix(windows: loudWindows, gain: 1.0), firstSampleUptime: 10)
+        let verse = analyzer.process(
+            broadbandPopMix(windows: quietWindows, gain: 0.25, startWindow: loudWindows),
+            firstSampleUptime: 10 + Double(loudWindows) * windowSeconds
+        )
+
+        func meanLevel(_ slice: ArraySlice<VisualizerFrame>) -> Float {
+            let totals = slice.map { $0.levels.bands.reduce(0, +) / Float(VisualizerLevels.bandCount) }
+            return totals.reduce(0, +) / Float(max(1, totals.count))
+        }
+
+        let chorusMean = meanLevel(chorus.dropFirst(20))
+        let earlyVerseMean = meanLevel(verse.dropFirst(15).prefix(35))
+        let lateVerseMean = meanLevel(verse.suffix(45))
+
+        XCTAssertGreaterThan(chorusMean, 0.20)
+        XCTAssertLessThan(earlyVerseMean, chorusMean * 0.5)
+        XCTAssertGreaterThan(lateVerseMean, earlyVerseMean * 2.0)
+        XCTAssertGreaterThan(lateVerseMean, 0.15)
+        XCTAssertLessThan(lateVerseMean, 0.60)
+    }
+
+    func testQuietBroadbandMixRemainsResponsiveWithoutSaturation() throws {
+        let analyzer = try makeAnalyzer()
+        let frames = analyzer.process(broadbandPopMix(windows: 180, gain: 0.01), firstSampleUptime: 10)
+        let settled = Array(frames.dropFirst(20))
+        XCTAssertTrue(settled.allSatisfy(\.isAudible))
+
+        let overallMean = settled.map { $0.levels.bands.reduce(0, +) / Float(VisualizerLevels.bandCount) }
+            .reduce(0, +) / Float(settled.count)
+        let peakBand = settled.compactMap { $0.levels.bands.max() }.max() ?? 0
+        XCTAssertGreaterThan(overallMean, 0.15)
+        XCTAssertLessThan(overallMean, 0.60)
+        XCTAssertGreaterThan(peakBand, 0.65)
+    }
+
     // MARK: - Windows and timestamps
 
     func testEachFullWindowBecomesAFrameStampedWithItsLastSample() throws {
