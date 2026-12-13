@@ -97,20 +97,22 @@ final class VisualizerMeterSink: ProcessTapBufferSink, @unchecked Sendable {
     }
 }
 
-/// What decides whether the visualizer listens to the player.
+/// What decides whether the visualizer or menu bar pet listens to the player.
 struct VisualizerCaptureConditions: Equatable {
     var motion: VisualizerMotion
     var showsVisualizer: Bool
     var animates: Bool
+    var showsPet: Bool = false
     var lyricsShown: Bool
     var isPlaying: Bool
     var reduceMotion: Bool
     /// The current track's player, as Audio Sync taps it.
     var playerTargets: Set<String>
 
-    /// The players to listen to; empty when the visualizer has no use for the audio.
+    /// The players to listen to; empty when neither the visualizer nor the pet has use for the audio.
     var captureTargets: Set<String> {
-        guard motion == .reactsToMusic, showsVisualizer, animates, lyricsShown, isPlaying, !reduceMotion else { return [] }
+        let visualizerNeedsAudio = showsVisualizer && animates && lyricsShown
+        guard motion == .reactsToMusic, visualizerNeedsAudio || showsPet, isPlaying, !reduceMotion else { return [] }
         return playerTargets
     }
 }
@@ -157,6 +159,7 @@ final class VisualizerAudioFeed {
             motion: state.visualizerMotion,
             showsVisualizer: state.showEqualizer,
             animates: state.animateVisualizer,
+            showsPet: state.showMenuBarPet,
             lyricsShown: state.isEnabled,
             isPlaying: state.isPlaying,
             reduceMotion: reduceMotion(),
@@ -170,6 +173,7 @@ final class VisualizerAudioFeed {
             state.$visualizerMotion.map { _ in () }.eraseToAnyPublisher(),
             state.$showEqualizer.map { _ in () }.eraseToAnyPublisher(),
             state.$animateVisualizer.map { _ in () }.eraseToAnyPublisher(),
+            state.$showMenuBarPet.map { _ in () }.eraseToAnyPublisher(),
             state.$isEnabled.map { _ in () }.eraseToAnyPublisher(),
             state.$isPlaying.map { _ in () }.eraseToAnyPublisher(),
             state.$currentTrack.map { _ in () }.eraseToAnyPublisher(),

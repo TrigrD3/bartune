@@ -13,6 +13,10 @@ struct VisualizerLevels: Equatable, Sendable {
     var loudness: Float
     /// Jumps to 1 on a bass hit and decays, 0...1.
     var pulse: Float
+    /// Jumps to 1 on a gated rhythmic beat onset (kick or percussive mid) and decays, 0...1.
+    var beatPulse: Float = 0
+    /// Monotonic counter incremented on each gated beat onset so low-fps pollers never miss a beat and can alternate L/R.
+    var beatCount: UInt32 = 0
 }
 
 /// One analysis window, stamped with the uptime (`ProcessInfo.systemUptime`) of its last captured sample.
@@ -43,6 +47,14 @@ final class VisualizerLevelAnalyzer {
     /// A rise in the raw bass level this large, up to at least `pulseFloor`, counts as a bass hit.
     static let pulseRise: Float = 0.25
     static let pulseFloor: Float = 0.5
+    /// Percussive band weights for rhythmic onset detection (kick through snare/clap; excludes top-end hiss).
+    static let beatFluxWeights: [Float] = [1.4, 1.2, 0.9, 0.7, 0.4, 0.2, 0, 0]
+    static let beatFluxMeanSeconds = 0.45
+    static let beatFluxRatio: Float = 1.65
+    static let beatFluxMin: Float = 0.30
+    /// Minimum spacing between detected beats so rapid transients don't double-trigger.
+    static let beatRefractorySeconds = 0.20
+    static let beatPulseDecaySeconds = 0.18
     /// Audio arriving further than this from where the last buffer ended starts a fresh window.
     static let gapTolerance = 0.1
 
@@ -60,6 +72,9 @@ final class VisualizerLevelAnalyzer {
     private var loudnessPeakDB: Float = -.infinity
     private var smoothed = VisualizerLevels.silent
     private var previousRawBass: Float = 0
+    private var previousLinearBands = [Float](repeating: 0, count: VisualizerLevels.bandCount)
+    private var beatFluxMean: Float = 0
+    private var secondsSinceLastBeat = Double.infinity
 
     init?(sampleRate: Double) {
         guard sampleRate.isFinite, sampleRate >= 8000,
@@ -158,7 +173,8 @@ final class VisualizerLevelAnalyzer {
             Self.decibels(power[bins].reduce(0, +))
         }
         referencePeakDB = max(bandDB.max() ?? -.infinity, referencePeakDB - decay)
-        let rawBands = bandDB.map { isAudible ? Self.normalized($0, peakDB: referencePeakDB) : 0 }
+        let linearBands = bandDB.map { isAudible ? Self.normalizedLinear($0, peakDB: referencePeakDB) : 0 }
+        let rawBands = linearBands.map { $0 * $0 }
         let loudnessDB = Self.decibels(meanSquare)
         loudnessPeakDB = max(loudnessDB, loudnessPeakDB - decay)
         let rawLoudness = isAudible ? Self.normalized(loudnessDB, peakDB: loudnessPeakDB) : 0
@@ -176,6 +192,26 @@ final class VisualizerLevelAnalyzer {
         smoothed.pulse = isBassHit ? 1 : smoothed.pulse * Float(exp(-windowSeconds / Self.pulseDecaySeconds))
         previousRawBass = rawBass
 
+        secondsSinceLastBeat += windowSeconds
+        let weightedFlux = zip(zip(linearBands, previousLinearBands), Self.beatFluxWeights)
+            .reduce(Float(0)) { total, item in
+                total + max(0, item.0.0 - item.0.1) * item.1
+            }
+        previousLinearBands = linearBands
+        let fluxAlpha = Float(1 - exp(-windowSeconds / Self.beatFluxMeanSeconds))
+        let beatThreshold = max(Self.beatFluxMin, beatFluxMean * Self.beatFluxRatio)
+        let isBeatHit = isAudible
+            && weightedFlux >= beatThreshold
+            && secondsSinceLastBeat >= Self.beatRefractorySeconds
+        if isBeatHit {
+            secondsSinceLastBeat = 0
+            smoothed.beatPulse = 1
+            smoothed.beatCount &+= 1
+        } else {
+            smoothed.beatPulse *= Float(exp(-windowSeconds / Self.beatPulseDecaySeconds))
+        }
+        beatFluxMean += (weightedFlux - beatFluxMean) * fluxAlpha
+
         return VisualizerFrame(uptime: endUptime, levels: smoothed, isAudible: isAudible)
     }
 
@@ -183,8 +219,12 @@ final class VisualizerLevelAnalyzer {
         10 * log10(energy + 1e-20)
     }
 
+    private static func normalizedLinear(_ decibels: Float, peakDB: Float) -> Float {
+        min(1, max(0, (decibels - (peakDB - dynamicRangeDB)) / dynamicRangeDB))
+    }
+
     private static func normalized(_ decibels: Float, peakDB: Float) -> Float {
-        let linear = min(1, max(0, (decibels - (peakDB - dynamicRangeDB)) / dynamicRangeDB))
+        let linear = normalizedLinear(decibels, peakDB: peakDB)
         // Squaring expands the upper ~12 dB where active music lives so mastered tracks bounce instead of pegging.
         return linear * linear
     }

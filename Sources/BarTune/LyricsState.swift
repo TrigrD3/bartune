@@ -459,6 +459,8 @@ final class LyricsState: ObservableObject {
         static let animateVisualizer = "bartune.animateVisualizer"
         static let visualizerStyle = "bartune.visualizerStyle"
         static let visualizerMotion = "bartune.visualizerMotion"
+        static let showMenuBarPet = "bartune.showMenuBarPet"
+        static let menuBarPetCharacter = "bartune.menuBarPetCharacter"
         static let lineTransitionStyle = "bartune.lineTransitionStyle"
         static let lineTransitionDuration = "bartune.lineTransitionDuration"
         static let lineTransitionStartsEarly = "bartune.lineTransitionStartsEarly"
@@ -749,6 +751,14 @@ final class LyricsState: ObservableObject {
 
     @Published var visualizerMotion: VisualizerMotion {
         didSet { userDefaults.set(visualizerMotion.rawValue, forKey: Keys.visualizerMotion) }
+    }
+
+    @Published var showMenuBarPet: Bool {
+        didSet { userDefaults.set(showMenuBarPet, forKey: Keys.showMenuBarPet) }
+    }
+
+    @Published var menuBarPetCharacter: MenuBarPetCharacter {
+        didSet { userDefaults.set(menuBarPetCharacter.rawValue, forKey: Keys.menuBarPetCharacter) }
     }
 
     static let lineTransitionDurationRange: ClosedRange<Double> = 0.15...0.6
@@ -1126,6 +1136,9 @@ final class LyricsState: ObservableObject {
             self.visualizerStyle = .bars
         }
         self.visualizerMotion = ud.string(forKey: Keys.visualizerMotion).flatMap(VisualizerMotion.init(rawValue:)) ?? .animated
+        self.showMenuBarPet = ud.object(forKey: Keys.showMenuBarPet) as? Bool ?? false
+        self.menuBarPetCharacter = ud.string(forKey: Keys.menuBarPetCharacter)
+            .flatMap(MenuBarPetCharacter.init(rawValue:)) ?? .cat
 
         if let raw = ud.string(forKey: Keys.visualizerColorTheme),
            let parsed = VisualizerColorTheme(rawValue: raw) {

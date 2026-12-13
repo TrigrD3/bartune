@@ -484,7 +484,7 @@ struct SettingsView: View {
         }
     }
 
-    private var appearanceTab: some View {
+    var appearanceTab: some View {
         Form {
             Section("Preview") {
                 VisualizerPreviewStrip(
@@ -647,6 +647,11 @@ struct SettingsView: View {
             } footer: {
                 Text(state.visualizerMotion.footer)
             }
+
+            MenuBarPetSettingsSection(
+                state: state,
+                isAppearanceSelected: selectedTab == .appearance
+            )
         }
         .formStyle(.grouped)
     }
@@ -1701,6 +1706,113 @@ struct AudioCapturePermissionInfo: Equatable, Sendable {
     static let privacySettingsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
 }
 
+/// Copy and visibility rules for Settings → Appearance → Menu Bar Pet.
+enum MenuBarPetSettingsCopy {
+    /// Returns nil while the pet toggle is off so no stale recording or motion copy lingers.
+    static func footer(showPet: Bool, showVisualizer: Bool, motion: VisualizerMotion) -> String? {
+        guard showPet else { return nil }
+        if motion == .reactsToMusic {
+            return VisualizerMotion.reactsToMusic.footer
+        }
+        return showVisualizer
+            ? "Jams to a steady beat. Set Motion above to Reacts to Music to follow the song."
+            : VisualizerMotion.animated.footer
+    }
+}
+
+/// Settings → Appearance → Menu Bar Pet section; lives alongside Visualizer so both can run together or independently.
+struct MenuBarPetSettingsSection: View {
+    @ObservedObject var state: LyricsState
+    let isAppearanceSelected: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var footerText: String? {
+        MenuBarPetSettingsCopy.footer(
+            showPet: state.showMenuBarPet,
+            showVisualizer: state.showEqualizer,
+            motion: state.visualizerMotion
+        )
+    }
+
+    var body: some View {
+        Section {
+            Toggle("Show Menu Bar Pet", isOn: $state.showMenuBarPet)
+                .help("Pixel-art pet that walks the menu bar and jams to the beat.")
+
+            if state.showMenuBarPet {
+                MenuBarPetPreviewStrip(
+                    state: state,
+                    isAnimating: isAppearanceSelected && state.showMenuBarPet,
+                    reduceMotion: reduceMotion
+                )
+
+                Picker("Pet", selection: $state.menuBarPetCharacter) {
+                    ForEach(MenuBarPetCharacter.allCases) { pet in
+                        Text(pet.title).tag(pet)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if !state.showEqualizer {
+                    Picker("Motion", selection: $state.visualizerMotion) {
+                        ForEach(VisualizerMotion.allCases) { motion in
+                            Text(motion.title).tag(motion)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .help("Animated loops on its own. Reacts to Music follows the player's audio.")
+
+                    VisualizerStatusRow(
+                        status: state.visualizerMotion == .reactsToMusic ? state.visualizerAudioStatus : nil
+                    )
+                }
+            }
+        } header: {
+            Text("Menu Bar Pet")
+        } footer: {
+            if let footerText {
+                Text(footerText)
+            }
+        }
+    }
+}
+
+private struct MenuBarPetPreviewStrip: View {
+    @ObservedObject var state: LyricsState
+    let isAnimating: Bool
+    let reduceMotion: Bool
+
+    private var backdropColor: Color {
+        if state.themeMode == .albumTint, let colors = state.albumColors {
+            return Color(nsColor: colors.backdropNSColor).opacity(state.backgroundOpacity)
+        }
+        return Color(nsColor: .windowBackgroundColor).opacity(state.backgroundOpacity)
+    }
+
+    var body: some View {
+        ZStack {
+            backdropColor
+            MenuBarPetPreviewView(
+                character: state.menuBarPetCharacter,
+                isAnimating: isAnimating,
+                usesLiveAudio: state.visualizerDrawsLiveLevels,
+                liveLevels: state.visualizerLevels,
+                outputLatency: state.outputLatencySeconds,
+                reduceMotion: reduceMotion
+            )
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 40)
+        .clipShape(RoundedRectangle(cornerRadius: state.barCornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: state.barCornerRadius, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(SettingsAccessibility.menuBarPetPreviewLabel(character: state.menuBarPetCharacter))
+    }
+}
+
 /// The Reacts to Music status line in Settings → Appearance → Visualizer.
 struct VisualizerStatusRow: View {
     /// Nil hides the row, as Animated has nothing to report.
@@ -2328,6 +2440,10 @@ enum SettingsAccessibility {
     static let lineTransitionSpeedLabel = "Line Transition Speed"
     static let visualizerWidthLabel = "Visualizer Width"
     static let lyricsOffsetLabel = "Lyrics Offset"
+
+    static func menuBarPetPreviewLabel(character: MenuBarPetCharacter) -> String {
+        "Preview of \(character.title) menu bar pet"
+    }
 
     static func sidebarVersionLabel(version: String, hasAvailableUpdate: Bool) -> String {
         hasAvailableUpdate ? "\(version), \(updateAvailableLabel)" : version

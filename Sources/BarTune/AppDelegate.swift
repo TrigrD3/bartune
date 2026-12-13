@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let visualizerFeed: VisualizerAudioFeed
     private let customLyricsStore: CustomLyricsStore
     private var overlayController: OverlayWindowController?
+    private var menuBarPetController: MenuBarPetWindowController?
     private var settingsController: SettingsWindowController?
     private var lyricTimingEditorController: LyricTimingEditorWindowController?
     private var lastLoadedTrack: TrackInfo?
@@ -89,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self?.lyricTimingEditorController?.confirmDiscardUnsavedChangesIfNeeded() ?? true
         }
         overlayController = OverlayWindowController(state: state, trackedMenu: statusItem?.menu)
+        menuBarPetController = MenuBarPetWindowController(state: state)
         settingsController = SettingsWindowController(
             state: state,
             cacheRemover: OfflineCacheRemover(
@@ -297,6 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        menuBarPetController = nil
         stopPlaybackMonitoring()
     }
 

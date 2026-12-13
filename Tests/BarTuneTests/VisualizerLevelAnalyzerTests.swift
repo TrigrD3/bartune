@@ -83,6 +83,53 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         _ = analyzer.process(silence(windows: 5), firstSampleUptime: 10)
         let frames = analyzer.process(tone(8000, windows: 3), firstSampleUptime: 10 + 5 * windowSeconds)
         XCTAssertEqual(frames.map(\.levels.pulse).max() ?? 1, 0, accuracy: 0.001)
+        XCTAssertEqual(frames.map(\.levels.beatPulse).max() ?? 1, 0, accuracy: 0.001)
+        XCTAssertEqual(frames.last?.levels.beatCount, 0)
+    }
+
+    func testSpectralFluxBeatDetectorTriggersOnMidBandSnareWithRefractoryGate() throws {
+        let analyzer = try makeAnalyzer()
+        _ = analyzer.process(silence(windows: 5), firstSampleUptime: 10)
+        var t = 10 + 5 * windowSeconds
+
+        // Mid-band snare/clap hit (~420 Hz) triggers a beat even without sub-bass.
+        let hit1 = analyzer.process(tone(420, windows: 2), firstSampleUptime: t)
+        t += 2 * windowSeconds
+        XCTAssertEqual(hit1.first?.levels.beatCount, 1)
+        XCTAssertEqual(hit1.first?.levels.beatPulse ?? 0, 1, accuracy: 1e-6)
+
+        // Short gap + second hit inside the 200 ms refractory window (~85 ms later) must not double-trigger.
+        _ = analyzer.process(silence(windows: 2), firstSampleUptime: t)
+        t += 2 * windowSeconds
+        let blocked = analyzer.process(tone(420, windows: 2), firstSampleUptime: t)
+        t += 2 * windowSeconds
+        XCTAssertEqual(blocked.last?.levels.beatCount, 1)
+
+        // Wait past the 200 ms refractory gate (~256 ms of silence) -> beatPulse decays and next hit triggers.
+        let decayed = analyzer.process(silence(windows: 12), firstSampleUptime: t)
+        t += 12 * windowSeconds
+        XCTAssertLessThan(try XCTUnwrap(decayed.last).levels.beatPulse, 0.35)
+
+        let hit2 = analyzer.process(tone(420, windows: 2), firstSampleUptime: t)
+        XCTAssertEqual(hit2.first?.levels.beatCount, 2)
+        XCTAssertEqual(hit2.first?.levels.beatPulse ?? 0, 1, accuracy: 1e-6)
+    }
+
+    func testBroadbandMixProducesMonotonicBeatCountsForLowFPSPolling() throws {
+        let analyzer = try makeAnalyzer()
+        let frames = analyzer.process(broadbandPopMix(windows: 180), firstSampleUptime: 10)
+        let counts = frames.map(\.levels.beatCount)
+        for (prev, next) in zip(counts, counts.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(next, prev)
+        }
+        let totalBeats = try XCTUnwrap(counts.last)
+        XCTAssertGreaterThanOrEqual(totalBeats, 4)
+        XCTAssertLessThanOrEqual(totalBeats, 16)
+
+        // Sampling every 3rd frame (~15 fps) still observes beat count steps.
+        let sampled = stride(from: 0, to: counts.count, by: 3).map { counts[$0] }
+        let observedSteps = zip(sampled, sampled.dropFirst()).filter { $0.1 > $0.0 }.count
+        XCTAssertGreaterThanOrEqual(observedSteps, 4)
     }
 
     /// Deterministic loudness-compressed broadband mix (pink-weighted bed, 120 BPM kicks, snares, mid melody, soft limiter).
