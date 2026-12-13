@@ -456,8 +456,11 @@ final class VisualizerAudioFeedTests: XCTestCase {
         for seconds in stride(from: 0.0, to: 10, by: 0.37) {
             let levels = DebugPlaybackFixture.visualizerLevels(at: seconds)
             XCTAssertEqual(levels.bands.count, VisualizerLevels.bandCount)
-            XCTAssertTrue((levels.bands + [levels.loudness, levels.pulse]).allSatisfy { (0...1).contains($0) })
+            XCTAssertTrue((levels.bands + [levels.loudness, levels.pulse, levels.beatPulse]).allSatisfy { (0...1).contains($0) })
         }
+        XCTAssertEqual(DebugPlaybackFixture.visualizerLevels(at: 0.2).beatCount, 0)
+        XCTAssertEqual(DebugPlaybackFixture.visualizerLevels(at: 0.6).beatCount, 1)
+        XCTAssertEqual(DebugPlaybackFixture.visualizerLevels(at: 1.1).beatCount, 2)
     }
 
     func testFixtureCaptureFeedsLevelsWithoutATap() async {

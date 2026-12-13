@@ -61,9 +61,17 @@ struct DebugPlaybackFixture: Decodable, Sendable {
             return Float(0.5 + 0.45 * wave)
         }
         let loudness: Double = 0.6 + 0.3 * sin(seconds)
-        let beat = seconds * 2 // 120 bpm
-        let sinceBeat: Double = beat - beat.rounded(.down)
-        return VisualizerLevels(bands: bands, loudness: Float(loudness), pulse: Float(exp(-sinceBeat * 4)))
+        let beat = max(0, seconds) * 2 // 120 bpm
+        let beatCount = UInt32(beat.rounded(.down))
+        let sinceBeat: Double = beat - Double(beatCount)
+        let pulse = Float(exp(-sinceBeat * 4))
+        return VisualizerLevels(
+            bands: bands,
+            loudness: Float(loudness),
+            pulse: pulse,
+            beatPulse: pulse,
+            beatCount: beatCount
+        )
     }
 }
 

@@ -33,8 +33,11 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`); Copy Diagnostics writes the report to the pasteboard and flips the button to "Copied" for `copiedLabelDuration`
   AudioOutputLatency.swift  # CoreAudio default-output latency monitoring for the overlay and timing editor clocks (and the visualizer's delay)
   ProcessTapAudioCapture.swift # Core Audio Process Tap capture: `ProcessTapHub` shares one tap per player among its consumers (Audio Sync, the visualizer) so a player is never tapped twice; Audio Sync's consumer resamples to target rate mid/side; tracks dynamic processes & HAL route changes
-  VisualizerLevelAnalyzer.swift # Pure visualizer audio analysis: FFT bands, auto-gain, attack/release smoothing, bass pulse; latency-delayed level timeline; per-style poses
-  VisualizerAudioFeed.swift # Reacts to Music: when the visualizer listens (shared tap meter sink), its status, and the silence/permission fallback to the Animated loop
+  VisualizerLevelAnalyzer.swift # Pure visualizer audio analysis: FFT bands, auto-gain, attack/release smoothing, bass pulse, multi-band spectral flux beat detector (`beatPulse`, `beatCount`); latency-delayed level timeline; per-style poses
+  VisualizerAudioFeed.swift # Reacts to Music: when the visualizer or menu bar pet listens (shared tap meter sink), its status, and the silence/permission fallback to the Animated loop
+  MenuBarPetSprites.swift  # Code-baked 18x16 pixel-art sprite tables (Cat, Dog, Duck, Frog, Slime) & RGBA CGImage renderer with adaptive Light/Dark outlines
+  MenuBarPetEngine.swift   # Pure menu bar pet state machine: notch-aware full-width walking, notch crossing, sleep/idle, beat-synced jamming, and hype poses
+  MenuBarPetWindowController.swift # Transparent, click-through menu-bar-level window & CALayer host for the roaming pet, plus Settings preview host view
   VocalSeparator.swift     # Optional Open-Unmix UMX-HQ isolation, shared stereo gain and spectral masks, resampling, and download-time Core ML compilation
   VocalWaveform.swift      # Voice-band vocal envelope (stereo centre-weighted) and word timing refinement for silence gating and held notes
   VocalPitch.swift         # Background vDSP/YIN pitch and harmonicity contour for held-note endings and vocal onset locking
