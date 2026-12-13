@@ -267,6 +267,8 @@ struct LyricsDiskCache: Sendable {
         var totalBytes: Int64 = 0
 
         for file in files where file.pathExtension == "json" {
+            // A newer Settings refresh cancels this scan; its result is discarded anyway.
+            guard !Task.isCancelled else { break }
             let fileName = file.lastPathComponent
             let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             if fileName.hasSuffix(Self.translationSuffix) {
@@ -311,7 +313,7 @@ struct LyricsDiskCache: Sendable {
         from scanned: [ScannedDiskSummary],
         audioSyncCache: AudioSyncedLyricsCache
     ) -> [CachedSongSummary] {
-        let syncEngines = audioSyncCache.syncEnginesByCacheKey()
+        let syncedKeys = audioSyncCache.syncedCacheKeys()
         return scanned
             .map { item in
                 CachedSongSummary(
@@ -322,7 +324,8 @@ struct LyricsDiskCache: Sendable {
                     lineCount: item.lineCount,
                     sizeBytes: item.sizeBytes,
                     modifiedAt: item.modifiedAt,
-                    syncEngine: syncEngines[item.cacheKey]
+                    // Lyrics Alignment is the only engine that saves records; `load` drops older engines' ones.
+                    syncEngine: syncedKeys.contains(item.cacheKey) ? .lyricsAlignment : nil
                 )
             }
             .sorted { $0.modifiedAt > $1.modifiedAt }

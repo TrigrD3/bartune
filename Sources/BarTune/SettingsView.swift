@@ -93,12 +93,13 @@ struct OfflineCacheSnapshot: Equatable, Sendable {
     }
 }
 
-/// Scans and decodes the Offline Cache off the main thread, publishing only the newest refresh.
+/// Scans and decodes the Offline Cache off the main thread, publishing only the newest refresh and cancelling older scans.
 @MainActor
 final class OfflineCacheStatsModel: ObservableObject {
     @Published private(set) var snapshot = OfflineCacheSnapshot()
     private let load: @Sendable () -> OfflineCacheSnapshot
     private var latestRefresh = 0
+    private var scan: Task<OfflineCacheSnapshot, Never>?
 
     init(load: @escaping @Sendable () -> OfflineCacheSnapshot = { OfflineCacheSnapshot.load() }) {
         self.load = load
@@ -109,8 +110,11 @@ final class OfflineCacheStatsModel: ObservableObject {
         latestRefresh += 1
         let refreshID = latestRefresh
         let load = load
+        scan?.cancel()
+        let scan = Task.detached(priority: .utility) { load() }
+        self.scan = scan
         return Task {
-            let snapshot = await Task.detached(priority: .utility) { load() }.value
+            let snapshot = await scan.value
             guard refreshID == latestRefresh else { return }
             self.snapshot = snapshot
         }

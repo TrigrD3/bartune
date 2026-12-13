@@ -548,24 +548,14 @@ struct AudioSyncedLyricsCache: Sendable {
         return AudioSyncEngine(rawValue: rawEngine)
     }
 
-    func syncEnginesByCacheKey() -> [String: AudioSyncEngine] {
+    /// Cache keys of the saved records, from file names alone: decoding every ~100 KB record made Storage slow (#401).
+    func syncedCacheKeys() -> Set<String> {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        ) else { return [:] }
-        let decoder = JSONDecoder()
-        var engines: [String: AudioSyncEngine] = [:]
-        for file in files where file.pathExtension == "json" {
-            let cacheKey = file.deletingPathExtension().lastPathComponent
-            guard let data = try? Data(contentsOf: file),
-                  let header = try? decoder.decode(EngineHeader.self, from: data),
-                  let rawEngine = header.engine,
-                  let engine = AudioSyncEngine(rawValue: rawEngine)
-            else { continue }
-            engines[cacheKey] = engine
-        }
-        return engines
+        ) else { return [] }
+        return Set(files.filter { $0.pathExtension == "json" }.map { $0.deletingPathExtension().lastPathComponent })
     }
 
     func prune(to limit: Int) {
