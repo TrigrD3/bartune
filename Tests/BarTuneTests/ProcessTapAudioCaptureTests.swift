@@ -1418,6 +1418,10 @@ final class MockProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
         return ioQueue !== processListHandler.queue
     }
 
+    func setRunningBundles(_ updated: Set<String>) {
+        lock.withLock { runningBundles = updated }
+    }
+
     func setProcesses(_ updated: [AudioProcessSnapshot]) {
         lock.lock()
         processes = updated

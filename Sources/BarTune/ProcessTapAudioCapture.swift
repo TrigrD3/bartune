@@ -885,13 +885,12 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
     }
 }
 
-/// Core Audio Process Tap implementation of `AudioCaptureProviding`.
+/// Core Audio Process Tap implementation of `AudioCaptureProviding`: Audio Sync's consumer of the shared tap,
+/// resampled to the requested rate and batched.
 /// Captures stereo playback audio directly from `coreaudiod` without Screen Recording permission.
 final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
-    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.arya.BarTune", category: "process-tap")
-
-    /// Each IOProc owns its resampler and batcher and uses them only on the IO queue.
-    final class BufferProcessor: @unchecked Sendable {
+    /// Each pipeline gets its own resampler and batcher, used only on the IO queue.
+    final class BufferProcessor: ProcessTapBufferSink, @unchecked Sendable {
         private let resampler: StereoAudioResampler
         private let onAudioSamples: (@Sendable (CapturedAudio) -> Void)?
         private var batcher = AudioCaptureBatcher()
@@ -916,11 +915,7 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
             }
             guard !buffer.channels.isEmpty else { return }
             let uptimeNow = ProcessInfo.processInfo.systemUptime
-            let delay = buffer.hostTimeNanos.flatMap { hostNanos -> Double? in
-                let nowNanos = AudioConvertHostTimeToNanos(AudioGetCurrentHostTime())
-                guard hostNanos > 0, hostNanos <= nowNanos else { return nil }
-                return Double(nowNanos - hostNanos) / 1_000_000_000
-            }
+            let delay = buffer.captureDelay()
             let capturedAt = uptimeNow - (delay ?? 0)
 
             let (mid, side) = resampler.process(channels: buffer.channels)
@@ -941,6 +936,8 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
         }
     }
 
+    private let hub: ProcessTapHub
+    private let clientID = ProcessTapHub.makeClientID()
     private let callbackLock = NSLock()
     private var _onAudioSamples: (@Sendable (CapturedAudio) -> Void)?
     private var _onCaptureFailure: (@Sendable (Error) -> Void)?
@@ -955,7 +952,201 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
         set { callbackLock.withLock { _onCaptureFailure = newValue } }
     }
 
-    /// The control queue retains these resources through teardown, even after the capture is released.
+    init(hub: ProcessTapHub = .shared) {
+        self.hub = hub
+    }
+
+    /// A capture with its own hub, for tests.
+    convenience init(backend: ProcessTapBackend, rebuildDebounceSeconds: Double = 0.2, excludedPID: pid_t = getpid()) {
+        self.init(hub: ProcessTapHub(backend: backend, rebuildDebounceSeconds: rebuildDebounceSeconds, excludedPID: excludedPID))
+    }
+
+    deinit {
+        hub.detach(client: clientID)
+    }
+
+    @MainActor
+    func start(targetBundleIds: Set<String>, sampleRate: Int = 16000) async throws {
+        let resolvedRate = sampleRate > 0 ? Double(sampleRate) : StereoAudioResampler.targetSampleRate
+        let (audioHandler, failureHandler) = callbackLock.withLock { (_onAudioSamples, _onCaptureFailure) }
+        try await hub.attach(
+            client: clientID,
+            targetBundleIds: targetBundleIds,
+            makeSink: { format in
+                StereoAudioResampler(asbd: format, targetSampleRate: resolvedRate).map {
+                    BufferProcessor(resampler: $0, onAudioSamples: audioHandler)
+                }
+            },
+            onFailure: failureHandler
+        )
+    }
+
+    @MainActor
+    func stop() {
+        hub.detach(client: clientID)
+    }
+}
+
+/// Receives one shared tap's raw buffers on the tap's IO queue.
+protocol ProcessTapBufferSink: AnyObject, Sendable {
+    func receive(_ buffer: ProcessTapAudioBuffer)
+    /// No more buffers follow: the pipeline was rebuilt or torn down, or the consumer detached.
+    func retire()
+}
+
+/// Shares one Core Audio process tap per player among its consumers, so Audio Sync and the visualizer never tap
+/// the same player twice. Consumers asking for a different set of players get a separate tap.
+/// Each consumer builds a fresh sink for every pipeline, because a rebuild can change the tap's stream format.
+final class ProcessTapHub: @unchecked Sendable {
+    typealias SinkFactory = @Sendable (AudioStreamBasicDescription) -> ProcessTapBufferSink?
+    typealias FailureHandler = @Sendable (Error) -> Void
+
+    static let shared = ProcessTapHub()
+    private static let clientCounter = OSAllocatedUnfairLock(initialState: UInt64(0))
+
+    static func makeClientID() -> UInt64 {
+        clientCounter.withLock { value in
+            value &+= 1
+            return value
+        }
+    }
+
+    private let backend: ProcessTapBackend
+    // HAL invokes the IOProc synchronously. Lifecycle calls must be free to wait for it.
+    private let controlQueue = DispatchQueue(label: "com.arya.bartune.processtap.control", qos: .utility)
+    private let ioQueue = DispatchQueue(label: "com.arya.bartune.processtap.io", qos: .userInitiated)
+    private let rebuildDebounceSeconds: Double
+    private let excludedPID: pid_t
+
+    // Confined to `controlQueue`.
+    private var taps: [Set<String>: SharedProcessTap] = [:]
+    private var clientTargets: [UInt64: Set<String>] = [:]
+
+    init(
+        backend: ProcessTapBackend = LiveProcessTapBackend(),
+        rebuildDebounceSeconds: Double = 0.2,
+        excludedPID: pid_t = getpid()
+    ) {
+        self.backend = backend
+        self.rebuildDebounceSeconds = rebuildDebounceSeconds
+        self.excludedPID = excludedPID
+    }
+
+    deinit {
+        controlQueue.async { [taps] in
+            for tap in taps.values {
+                tap.teardownAllOnQueue()
+            }
+        }
+    }
+
+    /// Attaches `client` to the tap for `targetBundleIds`, starting that tap when no other consumer holds it,
+    /// and detaches the client from any tap it held before.
+    func attach(
+        client: UInt64,
+        targetBundleIds: Set<String>,
+        makeSink: @escaping SinkFactory,
+        onFailure: FailureHandler?
+    ) async throws {
+        guard !targetBundleIds.isEmpty else {
+            throw SystemAudioCaptureError.unresolvedPlayer
+        }
+        let consumer = SharedProcessTap.Consumer(makeSink: makeSink, onFailure: onFailure)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            controlQueue.async {
+                do {
+                    try self.attachOnQueue(client: client, targetBundleIds: targetBundleIds, consumer: consumer)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Detaches `client`; a tap stops once its last consumer leaves.
+    func detach(client: UInt64) {
+        controlQueue.async {
+            self.detachOnQueue(client: client)
+        }
+    }
+
+    private func attachOnQueue(client: UInt64, targetBundleIds: Set<String>, consumer: SharedProcessTap.Consumer) throws {
+        detachOnQueue(client: client)
+        if let tap = taps[targetBundleIds] {
+            try tap.join(client: client, consumer: consumer)
+        } else {
+            let tap = SharedProcessTap(
+                targetBundleIds: targetBundleIds,
+                backend: backend,
+                controlQueue: controlQueue,
+                ioQueue: ioQueue,
+                rebuildDebounceSeconds: rebuildDebounceSeconds,
+                excludedPID: excludedPID
+            )
+            tap.onTerminated = { [weak self] terminated in
+                self?.forget(terminated)
+            }
+            try tap.start(client: client, consumer: consumer)
+            taps[targetBundleIds] = tap
+        }
+        clientTargets[client] = targetBundleIds
+    }
+
+    private func detachOnQueue(client: UInt64) {
+        guard let targets = clientTargets.removeValue(forKey: client), let tap = taps[targets] else { return }
+        tap.leave(client: client)
+        if tap.hasNoConsumers {
+            tap.teardownAllOnQueue()
+            taps[targets] = nil
+        }
+    }
+
+    private func forget(_ tap: SharedProcessTap) {
+        taps[tap.targetBundleIds] = nil
+        clientTargets = clientTargets.filter { $0.value != tap.targetBundleIds }
+    }
+}
+
+/// The sinks one pipeline feeds; touched only on the IO queue.
+private final class ProcessTapSinkFanout: @unchecked Sendable {
+    private var sinks: [UInt64: ProcessTapBufferSink]
+
+    init(sinks: [UInt64: ProcessTapBufferSink]) {
+        self.sinks = sinks
+    }
+
+    func receive(_ buffer: ProcessTapAudioBuffer) {
+        for sink in sinks.values {
+            sink.receive(buffer)
+        }
+    }
+
+    func add(_ sink: ProcessTapBufferSink, for client: UInt64) {
+        sinks[client]?.retire()
+        sinks[client] = sink
+    }
+
+    func remove(_ client: UInt64) {
+        sinks.removeValue(forKey: client)?.retire()
+    }
+
+    func retireAll() {
+        for sink in sinks.values {
+            sink.retire()
+        }
+        sinks.removeAll()
+    }
+}
+
+/// One tap of one set of players and its consumers; confined to the hub's control queue.
+private final class SharedProcessTap: @unchecked Sendable {
+    struct Consumer {
+        let makeSink: ProcessTapHub.SinkFactory
+        let onFailure: ProcessTapHub.FailureHandler?
+    }
+
+    /// The control queue retains these resources through teardown, even after the tap is released.
     private final class HALResources: @unchecked Sendable {
         var processListListener: HALListenerToken?
         var defaultOutputListener: HALListenerToken?
@@ -964,7 +1155,8 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
         var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
         var ioProcID: AudioDeviceIOProcID?
         var tappedProcessIDs: [AudioObjectID] = []
-        var bufferProcessor: BufferProcessor?
+        var fanout: ProcessTapSinkFanout?
+        var pipelineFormat: AudioStreamBasicDescription?
         var pipelineGeneration: UInt64 = 0
 
         func teardownPipeline(backend: ProcessTapBackend, ioQueue: DispatchQueue) {
@@ -974,10 +1166,11 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
                 backend.stopAndDestroyIOProc(deviceID: aggregateDeviceID, ioProcID: ioProcID)
                 self.ioProcID = nil
             }
-            if let processor = bufferProcessor {
-                bufferProcessor = nil
-                ioQueue.async { processor.retire() }
+            if let fanout {
+                self.fanout = nil
+                ioQueue.async { fanout.retireAll() }
             }
+            pipelineFormat = nil
             if aggregateDeviceID != kAudioObjectUnknown {
                 backend.destroyAggregateDevice(deviceID: aggregateDeviceID)
                 aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
@@ -996,97 +1189,52 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
         }
     }
 
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.arya.BarTune", category: "process-tap")
+
+    let targetBundleIds: Set<String>
+    var onTerminated: ((SharedProcessTap) -> Void)?
+
     private let backend: ProcessTapBackend
-    private let resources = HALResources()
-    // HAL invokes the IOProc synchronously. Lifecycle calls must be free to wait for it.
-    private let controlQueue = DispatchQueue(label: "com.arya.bartune.processtap.control", qos: .utility)
-    private let ioQueue = DispatchQueue(label: "com.arya.bartune.processtap.io", qos: .userInitiated)
+    private let controlQueue: DispatchQueue
+    private let ioQueue: DispatchQueue
     private let rebuildDebounceSeconds: Double
     private let excludedPID: pid_t
+    private let resources = HALResources()
     private var processSnapshotRetryDelay: Double { max(rebuildDebounceSeconds, 0.2) }
 
-    // All mutable capture state below is confined to `controlQueue`.
+    private var consumers: [UInt64: Consumer] = [:]
     private var isActive = false
     private var sessionID: UInt64 = 0
-    private var targetBundleIds: Set<String> = []
-    private var targetSampleRate: Double = StereoAudioResampler.targetSampleRate
-    private var sessionAudioHandler: (@Sendable (CapturedAudio) -> Void)?
-    private var sessionFailureHandler: (@Sendable (Error) -> Void)?
     private var pendingRebuild: DispatchWorkItem?
     private var pendingProcessSnapshotRetry: DispatchWorkItem?
 
+    var hasNoConsumers: Bool { consumers.isEmpty }
+
     init(
-        backend: ProcessTapBackend = LiveProcessTapBackend(),
-        rebuildDebounceSeconds: Double = 0.2,
-        excludedPID: pid_t = getpid()
+        targetBundleIds: Set<String>,
+        backend: ProcessTapBackend,
+        controlQueue: DispatchQueue,
+        ioQueue: DispatchQueue,
+        rebuildDebounceSeconds: Double,
+        excludedPID: pid_t
     ) {
+        self.targetBundleIds = targetBundleIds
         self.backend = backend
+        self.controlQueue = controlQueue
+        self.ioQueue = ioQueue
         self.rebuildDebounceSeconds = rebuildDebounceSeconds
         self.excludedPID = excludedPID
     }
 
-    deinit {
-        controlQueue.async { [resources, backend, ioQueue] in
-            resources.teardownAll(backend: backend, ioQueue: ioQueue)
-        }
-    }
-
-    @MainActor
-    func start(targetBundleIds: Set<String>, sampleRate: Int = 16000) async throws {
-        guard !targetBundleIds.isEmpty else {
-            throw SystemAudioCaptureError.unresolvedPlayer
-        }
-
-        let resolvedRate = sampleRate > 0 ? Double(sampleRate) : StereoAudioResampler.targetSampleRate
-        let (audioHandler, failureHandler) = callbackLock.withLock { (_onAudioSamples, _onCaptureFailure) }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            controlQueue.async {
-                do {
-                    try self.startOnQueue(
-                        targetBundleIds: targetBundleIds,
-                        targetSampleRate: resolvedRate,
-                        audioHandler: audioHandler,
-                        failureHandler: failureHandler
-                    )
-                    continuation.resume()
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
-    }
-
-    @MainActor
-    func stop() {
-        controlQueue.async { [weak self] in
-            self?.teardownAllOnQueue()
-        }
-    }
-
-    // MARK: - Queue-confined lifecycle
-
-    private func startOnQueue(
-        targetBundleIds: Set<String>,
-        targetSampleRate: Double,
-        audioHandler: (@Sendable (CapturedAudio) -> Void)?,
-        failureHandler: (@Sendable (Error) -> Void)?
-    ) throws {
-        teardownAllOnQueue()
+    func start(client: UInt64, consumer: Consumer) throws {
         let currentSession = sessionID
-        self.targetBundleIds = targetBundleIds
-        self.targetSampleRate = targetSampleRate
-        sessionAudioHandler = audioHandler
-        sessionFailureHandler = failureHandler
-
+        consumers[client] = consumer
         installSystemListenersOnQueue(session: currentSession)
         let matched = matchingProcessesOnQueue()
 
         do {
             if matched?.isEmpty != false {
-                let normalizedTargets = Set(targetBundleIds.map { $0.lowercased() })
-                guard !normalizedTargets.isDisjoint(with: backend.runningApplicationBundleIDs()) else {
-                    throw SystemAudioCaptureError.unresolvedPlayer
-                }
+                try requireRunningTarget()
             }
             guard resources.processListListener != nil else {
                 throw ProcessTapCaptureError.processListListenerUnavailable
@@ -1105,6 +1253,33 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
         } catch {
             teardownAllOnQueue()
             throw error
+        }
+    }
+
+    /// Adds a consumer to this running tap. A tap still waiting for the player's stream checks the player again.
+    func join(client: UInt64, consumer: Consumer) throws {
+        if let fanout = resources.fanout, let format = resources.pipelineFormat {
+            guard let sink = consumer.makeSink(format) else {
+                throw ProcessTapCaptureError.invalidStreamFormat
+            }
+            ioQueue.async { fanout.add(sink, for: client) }
+        } else {
+            try requireRunningTarget()
+        }
+        consumers[client] = consumer
+    }
+
+    func leave(client: UInt64) {
+        consumers[client] = nil
+        if let fanout = resources.fanout {
+            ioQueue.async { fanout.remove(client) }
+        }
+    }
+
+    private func requireRunningTarget() throws {
+        let normalizedTargets = Set(targetBundleIds.map { $0.lowercased() })
+        guard !normalizedTargets.isDisjoint(with: backend.runningApplicationBundleIDs()) else {
+            throw SystemAudioCaptureError.unresolvedPlayer
         }
     }
 
@@ -1132,15 +1307,23 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
             guard resources.tapFormatListener != nil else {
                 throw ProcessTapCaptureError.formatListenerUnavailable
             }
-            guard let format = backend.tapFormat(tapID: createdTap.tapID),
-                  let resampler = StereoAudioResampler(asbd: format, targetSampleRate: targetSampleRate)
-            else { throw ProcessTapCaptureError.invalidStreamFormat }
+            guard let format = backend.tapFormat(tapID: createdTap.tapID) else {
+                throw ProcessTapCaptureError.invalidStreamFormat
+            }
+            var sinks: [UInt64: ProcessTapBufferSink] = [:]
+            for (client, consumer) in consumers {
+                guard let sink = consumer.makeSink(format) else {
+                    throw ProcessTapCaptureError.invalidStreamFormat
+                }
+                sinks[client] = sink
+            }
 
             resources.aggregateDeviceID = try backend.createAggregateDevice(tapUID: createdTap.tapUID)
-            let processor = BufferProcessor(resampler: resampler, onAudioSamples: sessionAudioHandler)
-            resources.bufferProcessor = processor
+            let fanout = ProcessTapSinkFanout(sinks: sinks)
+            resources.fanout = fanout
+            resources.pipelineFormat = format
             resources.ioProcID = try backend.startIOProc(deviceID: resources.aggregateDeviceID, format: format, queue: ioQueue) { buffer in
-                processor.receive(buffer)
+                fanout.receive(buffer)
             }
             resources.tappedProcessIDs = processObjectIDs
         } catch {
@@ -1207,9 +1390,12 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
                 try self.buildPipelineOnQueue(processObjectIDs: matched, session: session)
             } catch {
                 Self.logger.error("Process tap rebuild (\(reason)) failed: \(error.localizedDescription)")
-                let failureHandler = self.sessionFailureHandler
+                let failureHandlers = self.consumers.values.compactMap(\.onFailure)
                 self.teardownAllOnQueue()
-                failureHandler?(error)
+                self.onTerminated?(self)
+                for handler in failureHandlers {
+                    handler(error)
+                }
             }
         }
         pendingRebuild = work
@@ -1221,16 +1407,21 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
         }
     }
 
-    private func teardownAllOnQueue() {
+    func teardownAllOnQueue() {
         sessionID &+= 1
         isActive = false
         pendingRebuild?.cancel()
         pendingRebuild = nil
         pendingProcessSnapshotRetry?.cancel()
         pendingProcessSnapshotRetry = nil
-        targetBundleIds = []
         resources.teardownAll(backend: backend, ioQueue: ioQueue)
-        sessionAudioHandler = nil
-        sessionFailureHandler = nil
+    }
+}
+
+extension ProcessTapAudioBuffer {
+    /// Seconds between this buffer's first sample and now, from its host timestamp.
+    func captureDelay(nowNanos: UInt64 = AudioConvertHostTimeToNanos(AudioGetCurrentHostTime())) -> Double? {
+        guard let hostTimeNanos, hostTimeNanos > 0, hostTimeNanos <= nowNanos else { return nil }
+        return Double(nowNanos - hostTimeNanos) / 1_000_000_000
     }
 }

@@ -32,7 +32,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   AudioChroma.swift        # Bounded 12-bin chroma profiles for Lyrics Alignment audio chunks; recovers timing for repeated passages against same-lyric locked lines
   AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`); Copy Diagnostics writes the report to the pasteboard and flips the button to "Copied" for `copiedLabelDuration`
   AudioOutputLatency.swift  # CoreAudio default-output latency monitoring for the overlay and timing editor clocks
-  ProcessTapAudioCapture.swift # Core Audio Process Tap capture backend (resamples to target rate mid/side, tracks dynamic processes & HAL route changes)
+  ProcessTapAudioCapture.swift # Core Audio Process Tap capture: `ProcessTapHub` shares one tap per player among its consumers (Audio Sync, the visualizer) so a player is never tapped twice; Audio Sync's consumer resamples to target rate mid/side; tracks dynamic processes & HAL route changes
   VocalSeparator.swift     # Optional Open-Unmix UMX-HQ isolation, shared stereo gain and spectral masks, resampling, and download-time Core ML compilation
   VocalWaveform.swift      # Voice-band vocal envelope (stereo centre-weighted) and word timing refinement for silence gating and held notes
   VocalPitch.swift         # Background vDSP/YIN pitch and harmonicity contour for held-note endings and vocal onset locking
