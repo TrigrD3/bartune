@@ -718,15 +718,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         return capture.sampleRate
     }
 
-    @MainActor
-    private func waitUntil(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<100 {
-            if condition() { return true }
-            try? await Task.sleep(nanoseconds: 20_000_000)
-        }
-        return condition()
-    }
-
     func testNeedsRefreshIgnoresAnUnknownActiveModel() {
         let record = AudioSyncedLyricsRecord(
             trackId: "spotify:track:model-unknown",

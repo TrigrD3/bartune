@@ -1174,7 +1174,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let sent = await waitUntil { !requests.withLock { $0.isEmpty } }
         XCTAssertTrue(sent, "audio within a second of the end is sent without waiting for a whole chunk")
         fakeCapture.emit(samples: [Float](repeating: 0.1, count: 50), sampleRate: 100)
-        _ = await waitUntil(timeout: 0.2) { requests.withLock { $0.count } > 1 }
+        await assertStaysTrue(for: .milliseconds(200)) { requests.withLock { $0.count } == 1 }
 
         let sentRequests = requests.withLock { $0 }
         XCTAssertEqual(sentRequests.map(\.samples), [90])
@@ -2116,7 +2116,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let firstChunk = Array(audio[..<Int(12 * rate)])
         state.playbackAnchorInstant = PlaybackClock.now()
         capture.emit(samples: firstChunk, sampleRate: rate)
-        let firstLocked = await waitUntil(timeout: 5) { cache.load(trackId: track.id)?.lockedLineIDs == [0] }
+        let firstLocked = await waitUntil(timeout: .seconds(5)) { cache.load(trackId: track.id)?.lockedLineIDs == [0] }
         XCTAssertTrue(firstLocked)
 
         state.playbackAnchorPosition = 12
@@ -2135,7 +2135,7 @@ final class AudioSyncManagerTests: XCTestCase {
             state.playbackAnchorInstant = PlaybackClock.now()
             capture.emit(samples: secondChunk, sampleRate: rate)
         }
-        let processed = await waitUntil(timeout: 5) { manager.diagnostics.snapshot?.resultCount == 2 }
+        let processed = await waitUntil(timeout: .seconds(5)) { manager.diagnostics.snapshot?.resultCount == 2 }
         XCTAssertTrue(processed)
         await manager.flushCacheOperations()
         return try (XCTUnwrap(cache.load(trackId: track.id)), XCTUnwrap(manager.diagnostics.snapshot))
@@ -2683,7 +2683,7 @@ final class AudioSyncManagerTests: XCTestCase {
         for second in 0..<6 {
             fakeCapture.emit(samples: Array(audio[(second * rate)..<((second + 1) * rate)]), sampleRate: Double(rate))
         }
-        let saved = await waitUntil(timeout: 5) { cache.load(trackId: self.sampleTrack().id) != nil }
+        let saved = await waitUntil(timeout: .seconds(5)) { cache.load(trackId: self.sampleTrack().id) != nil }
         XCTAssertTrue(saved)
 
         let record = try XCTUnwrap(cache.load(trackId: sampleTrack().id))
@@ -2748,30 +2748,9 @@ final class AudioSyncManagerTests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntil(
-        timeout: TimeInterval = 2.0,
-        pollInterval: Duration? = nil,
-        _ condition: () -> Bool
-    ) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(timeout))
-        while !condition() {
-            if clock.now >= deadline {
-                return false
-            }
-            if let pollInterval {
-                try? await Task.sleep(for: pollInterval)
-            } else {
-                await Task.yield()
-            }
-        }
-        return true
-    }
-
-    @MainActor
     private func waitForVocalIsolationChunk(_ condition: () -> Bool) async -> Bool {
         // Real audio preprocessing runs at background priority, even with fake capture and inference.
-        await waitUntil(timeout: 20, pollInterval: .milliseconds(5), condition)
+        await waitUntil(timeout: .seconds(20), condition)
     }
 
     private func sampleTrack() -> TrackInfo {
@@ -5100,7 +5079,7 @@ final class AudioSyncManagerTests: XCTestCase {
         for second in 0..<12 {
             fakeCapture.emit(samples: Array(steady[(second * rate)..<((second + 1) * rate)]), sampleRate: Double(rate))
         }
-        let locked = await waitUntil(timeout: 5) {
+        let locked = await waitUntil(timeout: .seconds(5)) {
             cache.load(trackId: self.sampleTrack().id)?.lockedLineIDs?.sorted() == [0, 1, 2]
         }
         XCTAssertTrue(locked, "nearly-confident line 2 should lock via local LRC offset agreement with lines 0 and 1")
@@ -5685,7 +5664,7 @@ final class AudioSyncManagerTests: XCTestCase {
 
         // The player stops with nothing queued after the track: the audio held back for the last line still counts.
         app.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: false, track: nil, position: 0))
-        let finished = await waitUntil(timeout: 5) { engine.callLog == ["chunk", "finishRun"] }
+        let finished = await waitUntil(timeout: .seconds(5)) { engine.callLog == ["chunk", "finishRun"] }
         XCTAssertTrue(finished, "calls \(engine.callLog)")
         await manager.flushCacheOperations()
 
@@ -6246,8 +6225,9 @@ final class AudioSyncManagerTests: XCTestCase {
 
         let fakeCapture = FakeAudioCapture()
         let first = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in [] })
+        let releaseB = DispatchSemaphore(value: 0)
         let second = FakeChunkEngine(finishRun: { [] }, transcribe: { _ in
-            Thread.sleep(forTimeInterval: 0.1)
+            releaseB.wait()
             return []
         })
         let launches = LockedBox(0)
@@ -6267,7 +6247,7 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertTrue(bufferedA)
         state.updatePlayback(isPlaying: false, position: 10.5)
         manager.handlePlaybackStateChanged(isPlaying: false, position: 10.5)
-        let flushedA = await waitUntil(timeout: 3) { first.callLog.contains("finishRunBeforeGap") }
+        let flushedA = await waitUntil(timeout: .seconds(3)) { first.callLog.contains("finishRunBeforeGap") }
         XCTAssertTrue(flushedA, "log: \(first.callLog)")
 
         // Session B starts playing on a new track, then pauses while a chunk is in flight.
@@ -6284,6 +6264,7 @@ final class AudioSyncManagerTests: XCTestCase {
         manager.handlePlaybackStateChanged(isPlaying: false, position: 1.5)
 
         // The in-flight chunk completes well before session B's own pause delay has passed.
+        releaseB.signal()
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertEqual(second.callLog, ["chunk"])
     }
@@ -6983,7 +6964,7 @@ final class AudioSyncManagerTests: XCTestCase {
         }
 
         // Generous timeout: a loaded machine can slow the off-main chunk pipeline well past 5 s.
-        let synced = await waitUntil(timeout: 15) {
+        let synced = await waitUntil(timeout: .seconds(15)) {
             cache.load(trackId: track.id)?.lockedLineIDs?.sorted() == [0, 1]
                 && manager.diagnostics.snapshot?.voicedFramePercent != nil
         }
@@ -7049,6 +7030,7 @@ final class AudioSyncManagerTests: XCTestCase {
             fakeCapture.emit(samples: [Float](repeating: 0.2, count: 50), sampleRate: 100.0)
         }
         state.playbackAnchorPosition = 90.0
+        state.playbackAnchorInstant = PlaybackClock.now()
         manager.handlePlaybackStateChanged(isPlaying: true, position: 90.0)
         XCTAssertEqual(manager.bufferedSampleCount, 0)
 
@@ -7062,6 +7044,7 @@ final class AudioSyncManagerTests: XCTestCase {
         let oldHandler = fakeCapture.onAudioSamples
         currentPhase.withLock { $0 = "B" }
         state.playbackAnchorPosition = 50.0
+        state.playbackAnchorInstant = PlaybackClock.now()
         manager.handleTrackLoaded(track: trackB, rawLines: lines)
         oldHandler?(CapturedAudio(samples: [Float](repeating: 0.3, count: 80), sampleRate: 100.0))
 
