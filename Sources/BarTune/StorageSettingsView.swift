@@ -10,6 +10,7 @@ struct StorageSettingsView: View {
     let cacheLimit: LyricsCacheLimit
 
     @State private var cacheSearchQuery: String = ""
+    @State private var syncFilter: CachedSongsFilter = .all
     @State private var inspectingSong: CachedSongSummary?
     @State private var songPendingDeletion: CachedSongSummary?
     @State private var showClearCacheConfirmation: Bool = false
@@ -34,12 +35,22 @@ struct StorageSettingsView: View {
         return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
-    static func filteredSongs(_ songs: [CachedSongSummary], query: String) -> [CachedSongSummary] {
+    static func filteredSongs(
+        _ songs: [CachedSongSummary],
+        query: String,
+        showing filter: CachedSongsFilter = .all
+    ) -> [CachedSongSummary] {
+        let shown = filter == .outdated ? songs.filter { $0.syncState == .outdated } : songs
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return songs }
-        return songs.filter {
+        guard !query.isEmpty else { return shown }
+        return shown.filter {
             $0.title.lowercased().contains(query) || $0.artist.lowercased().contains(query)
         }
+    }
+
+    /// Shown while any song is outdated, and kept while Outdated is selected so a refresh can't strand an empty list.
+    static func showsSyncFilter(outdatedCount: Int, filter: CachedSongsFilter) -> Bool {
+        outdatedCount > 0 || filter == .outdated
     }
 
     private var cachedSongCount: Int { cacheStats.snapshot.cachedSongCount }
@@ -47,7 +58,8 @@ struct StorageSettingsView: View {
     private var cachedSongs: [CachedSongSummary] { cacheStats.snapshot.songs }
 
     var body: some View {
-        let songs = Self.filteredSongs(cachedSongs, query: cacheSearchQuery)
+        let songs = Self.filteredSongs(cachedSongs, query: cacheSearchQuery, showing: syncFilter)
+        let outdatedCount = cachedSongs.filter { $0.syncState == .outdated }.count
         // Lay out the controls in a non-scrolling VStack above a top-level List:
         // nesting a List inside a grouped Form disables vertical scrolling on macOS (#409).
         VStack(alignment: .leading, spacing: 12) {
@@ -163,6 +175,18 @@ struct StorageSettingsView: View {
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 210)
                     }
+                }
+
+                // Own row: a segmented control gives every segment the widest label's width, too wide for the heading row.
+                if Self.showsSyncFilter(outdatedCount: outdatedCount, filter: syncFilter) {
+                    Picker("Show", selection: $syncFilter) {
+                        Text("All").tag(CachedSongsFilter.all)
+                        Text("Outdated (\(outdatedCount))").tag(CachedSongsFilter.outdated)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityLabel("Show cached songs")
                 }
 
                 if cachedSongs.isEmpty {
@@ -306,14 +330,7 @@ struct StorageSettingsView: View {
 
             Spacer(minLength: 4)
 
-            if let engine = song.syncEngine {
-                Label(engine.title, systemImage: "checkmark.circle.fill")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.green)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.green.opacity(0.14)))
-            }
+            CachedSongSyncBadge(state: song.syncState)
 
             Button {
                 inspectingSong = song
@@ -357,6 +374,55 @@ struct StorageSettingsView: View {
 
     private func refreshCacheStats() {
         cacheStats.refresh()
+    }
+}
+
+enum CachedSongsFilter: Hashable {
+    case all
+    case outdated
+}
+
+/// A cached song's audio-sync badge. An unreadable record keeps the plain engine badge, since its state is unknown.
+struct CachedSongSyncBadge: View {
+    /// nil when the song has no audio-sync record.
+    let state: AudioSyncCacheState?
+
+    static func title(for state: AudioSyncCacheState) -> String {
+        switch state {
+        case .upToDate: return "Up to Date"
+        case .outdated: return "Outdated"
+        case .unreadable: return AudioSyncEngine.lyricsAlignment.title
+        }
+    }
+
+    static func help(for state: AudioSyncCacheState) -> String {
+        switch state {
+        case .upToDate: return "Synced with the current model and version."
+        case .outdated: return "Synced with an older model or version; re-syncs next time it plays with Audio Sync on."
+        case .unreadable: return ""
+        }
+    }
+
+    static func accessibilityLabel(for state: AudioSyncCacheState) -> String {
+        switch state {
+        case .upToDate: return "Audio sync up to date"
+        case .outdated: return "Audio sync outdated"
+        case .unreadable: return AudioSyncEngine.lyricsAlignment.title
+        }
+    }
+
+    var body: some View {
+        if let state {
+            let isOutdated = state == .outdated
+            Label(Self.title(for: state), systemImage: isOutdated ? "clock.arrow.circlepath" : "checkmark.circle.fill")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(isOutdated ? AnyShapeStyle(.secondary) : AnyShapeStyle(.green))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(isOutdated ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Color.green.opacity(0.14))))
+                .help(Self.help(for: state))
+                .accessibilityLabel(Self.accessibilityLabel(for: state))
+        }
     }
 }
 

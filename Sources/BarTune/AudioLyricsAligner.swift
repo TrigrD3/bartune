@@ -133,6 +133,50 @@ struct AudioAlignmentResult: Equatable, Sendable {
     var clampedRunawayLineIDs: Set<Int> = []
 }
 
+/// The two fields of a saved audio sync that decide whether it is outdated; playback and Settings → Storage share its rule.
+struct AudioSyncRecordStamp: Equatable, Sendable {
+    private static let algorithmVersionKey = Data(#""algorithmVersion":"#.utf8)
+    private static let alignmentModelKey = Data(#""alignmentModel":""#.utf8)
+
+    let algorithmVersion: Int
+    let alignmentModel: String?
+
+    init(algorithmVersion: Int, alignmentModel: String?) {
+        self.algorithmVersion = algorithmVersion
+        self.alignmentModel = alignmentModel
+    }
+
+    /// Reads the stamp from a record as `JSONEncoder` wrote it, by byte search rather than decoding its ~100 KB of lines (#401).
+    /// Its keys come in any order, so the whole record is searched; a quote inside lyric text is escaped and never matches.
+    init(encodedRecord data: Data) {
+        // A record without the field predates it, as `AudioSyncedLyricsRecord.init(from:)` reads it.
+        var algorithmVersion = 1
+        if let key = data.range(of: Self.algorithmVersionKey) {
+            let digits = data[key.upperBound...].prefix { (UInt8(ascii: "0") ... UInt8(ascii: "9")).contains($0) }
+            algorithmVersion = String(bytes: digits, encoding: .ascii).flatMap { Int($0) } ?? 0
+        }
+        var alignmentModel: String?
+        if let key = data.range(of: Self.alignmentModelKey) {
+            alignmentModel = String(bytes: data[key.upperBound...].prefix { $0 != UInt8(ascii: "\"") }, encoding: .utf8)
+        }
+        self.init(algorithmVersion: algorithmVersion, alignmentModel: alignmentModel)
+    }
+
+    /// True when an older algorithm, or another model than the known `activeModel`, produced the record.
+    func needsRefresh(activeModel: String?) -> Bool {
+        algorithmVersion < AudioSyncedLyricsRecord.currentAlgorithmVersion || (activeModel != nil && alignmentModel != activeModel)
+    }
+}
+
+/// How a cached song's audio sync compares with the model and algorithm in use, as Settings → Storage shows it.
+enum AudioSyncCacheState: Equatable, Sendable {
+    case upToDate
+    /// The next play with Audio Sync on re-syncs it.
+    case outdated
+    /// The record could not be read, so its state is unknown.
+    case unreadable
+}
+
 struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
     /// Bump when an alignment accuracy improvement should transparently re-sync older cached
     /// tracks on their next play (while still displaying the old cached alignment immediately).
@@ -222,9 +266,13 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         alignmentModel = try container.decodeIfPresent(String.self, forKey: .alignmentModel)
     }
 
+    var stamp: AudioSyncRecordStamp {
+        AudioSyncRecordStamp(algorithmVersion: algorithmVersion, alignmentModel: alignmentModel)
+    }
+
     /// True when an older algorithm, or another model than the known `activeModel`, produced this record.
     func needsRefresh(activeModel: String?) -> Bool {
-        algorithmVersion < Self.currentAlgorithmVersion || (activeModel != nil && alignmentModel != activeModel)
+        stamp.needsRefresh(activeModel: activeModel)
     }
 
     /// Evaluates whether a cached alignment is trustworthy enough to skip live re-syncing.
@@ -548,14 +596,26 @@ struct AudioSyncedLyricsCache: Sendable {
         return AudioSyncEngine(rawValue: rawEngine)
     }
 
-    /// Cache keys of the saved records, from file names alone: decoding every ~100 KB record made Storage slow (#401).
-    func syncedCacheKeys() -> Set<String> {
+    /// Each saved record's state by cache key, from its stamp alone: decoding every ~100 KB record made Storage slow (#401).
+    /// Reads one file at a time, so memory stays flat on a large cache.
+    func syncStates(activeModel: String?) -> [String: AudioSyncCacheState] {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        ) else { return [] }
-        return Set(files.filter { $0.pathExtension == "json" }.map { $0.deletingPathExtension().lastPathComponent })
+        ) else { return [:] }
+        var states: [String: AudioSyncCacheState] = [:]
+        for file in files where file.pathExtension == "json" {
+            // A newer Settings refresh cancels this scan; its result is discarded anyway.
+            guard !Task.isCancelled else { break }
+            let cacheKey = file.deletingPathExtension().lastPathComponent
+            guard let data = try? Data(contentsOf: file) else {
+                states[cacheKey] = .unreadable
+                continue
+            }
+            states[cacheKey] = AudioSyncRecordStamp(encodedRecord: data).needsRefresh(activeModel: activeModel) ? .outdated : .upToDate
+        }
+        return states
     }
 
     func prune(to limit: Int) {
