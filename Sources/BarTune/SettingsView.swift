@@ -599,10 +599,20 @@ struct SettingsView: View {
 
             Section {
                 Toggle("Show Visualizer", isOn: $state.showEqualizer)
-                    .help("Lightweight animated indicator that requires no audio recording permission.")
+                    .help("Small visualizer left of the lyrics.")
 
                 if state.showEqualizer {
                     Toggle("Animate Visualizer", isOn: $state.animateVisualizer)
+
+                    Picker("Motion", selection: $state.visualizerMotion) {
+                        ForEach(VisualizerMotion.allCases) { motion in
+                            Text(motion.title).tag(motion)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .help("Animated loops on its own. Reacts to Music follows the player's audio.")
+
+                    VisualizerStatusRow(status: state.visualizerMotion == .reactsToMusic ? state.visualizerAudioStatus : nil)
 
                     Picker("Style", selection: $state.visualizerStyle) {
                         ForEach(VisualizerStyle.allCases) { style in
@@ -633,7 +643,7 @@ struct SettingsView: View {
             } header: {
                 Text("Visualizer")
             } footer: {
-                Text("Needs no audio recording permission.")
+                Text(state.visualizerMotion.footer)
             }
         }
         .formStyle(.grouped)
@@ -1681,9 +1691,65 @@ struct AudioCapturePermissionInfo: Equatable, Sendable {
         }
         return AudioCapturePermissionInfo(
             title: "System Audio Recording",
-            settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
+            settingsURL: privacySettingsURL,
             state: state
         )
+    }
+
+    static let privacySettingsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
+}
+
+/// The Reacts to Music status line in Settings → Appearance → Visualizer.
+struct VisualizerStatusRow: View {
+    /// Nil hides the row, as Animated has nothing to report.
+    let status: VisualizerAudioStatus?
+
+    var body: some View {
+        if let status {
+            HStack(spacing: 8) {
+                Text("Status")
+                Spacer()
+                Text(status.label)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if status.suggestsPrivacySettings {
+                    Button("Open Privacy Settings") {
+                        if let url = URL(string: AudioCapturePermissionInfo.privacySettingsURL) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+}
+
+extension VisualizerMotion {
+    var footer: String {
+        switch self {
+        case .animated: return "Animated needs no recording permission."
+        case .reactsToMusic: return "Needs System Audio Recording. Hears only the music player, never the mic."
+        }
+    }
+}
+
+extension VisualizerAudioStatus {
+    var label: String {
+        switch self {
+        case .off: return "Starts when music plays"
+        case .waiting: return "Waiting for sound"
+        case .live: return "Following the music"
+        case .noAudio: return "No sound from the player"
+        case .denied: return "System Audio Recording is off"
+        case let .unavailable(detail): return "Can't listen: \(detail)"
+        }
+    }
+
+    /// Silence or a refusal can both mean BarTune lacks System Audio Recording.
+    var suggestsPrivacySettings: Bool {
+        self == .noAudio || self == .denied
     }
 }
 
@@ -2153,7 +2219,9 @@ private struct VisualizerPreviewStrip: View {
                         tint: equalizerColor,
                         lowCPUMode: true,
                         style: state.visualizerStyle,
-                        width: state.visualizerWidth
+                        width: state.visualizerWidth,
+                        liveLevels: state.visualizerDrawsLiveLevels ? state.visualizerLevels : nil,
+                        outputLatency: state.outputLatencySeconds
                     )
                 }
 

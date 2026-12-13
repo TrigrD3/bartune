@@ -7,56 +7,37 @@ struct EqualizerIconView: View {
     let lowCPUMode: Bool
     let style: VisualizerStyle
     let width: Double
+    /// The player's analyzed audio to draw; nil draws the Animated loop.
+    var liveLevels: VisualizerLevelStore?
+    /// Seconds the drawing trails the capture, so it moves with what the speakers play.
+    var outputLatency: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let w = CGFloat(width)
-        switch style {
-        case .wave:
-            TimelineView(.animation(minimumInterval: lowCPUMode ? 0.30 : 0.10, paused: !isPlaying || reduceMotion)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                Canvas { context, size in
-                    var path = Path()
-                    let midY = size.height / 2
-                    let amp = isPlaying ? (size.height * 0.38) : 0.6
-                    let steps = max(14, Int(size.width))
-                    let cycles = max(2.2, Double(size.width) / 9.0)
-                    for i in 0...steps {
-                        let frac = Double(i) / Double(steps)
-                        let x = frac * size.width
-                        let y = midY + sin(frac * .pi * cycles + t * 6.0) * amp
-                        if i == 0 {
-                            path.move(to: CGPoint(x: x, y: y))
-                        } else {
-                            path.addLine(to: CGPoint(x: x, y: y))
-                        }
-                    }
-                    context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-                }
-                .frame(width: w, height: 12)
-            }
-
-        case .bars, .dots, .vinyl, .note:
-            CALayerEqualizerView(
-                isPlaying: isPlaying,
-                tint: NSColor(tint),
-                style: style,
-                width: w,
-                reduceMotion: reduceMotion,
-                lowCPUMode: lowCPUMode
-            )
-            .frame(width: w, height: 12)
-        }
+        CALayerEqualizerView(
+            isPlaying: isPlaying,
+            tint: NSColor(tint),
+            style: style,
+            width: w,
+            reduceMotion: reduceMotion,
+            lowCPUMode: lowCPUMode,
+            liveLevels: liveLevels,
+            outputLatency: outputLatency
+        )
+        .frame(width: w, height: 12)
     }
 }
 
-private struct CALayerEqualizerView: NSViewRepresentable {
+struct CALayerEqualizerView: NSViewRepresentable {
     let isPlaying: Bool
     let tint: NSColor
     let style: VisualizerStyle
     let width: CGFloat
     let reduceMotion: Bool
     let lowCPUMode: Bool
+    var liveLevels: VisualizerLevelStore?
+    var outputLatency: Double = 0
 
     func makeNSView(context: Context) -> EqualizerLayerHostView {
         let view = EqualizerLayerHostView()
@@ -73,15 +54,23 @@ private struct CALayerEqualizerView: NSViewRepresentable {
     }
 }
 
-private final class EqualizerLayerHostView: NSView {
+final class EqualizerLayerHostView: NSView {
     private var currentStyle: VisualizerStyle?
     private var currentWidth: CGFloat = 0
     private var currentIsPlaying: Bool = false
     private var currentReduceMotion: Bool = false
     private var currentLowCPUMode: Bool = false
     private var currentTint: NSColor = .labelColor
-    private var itemLayers: [CALayer] = []
+    private var currentLiveLevels: VisualizerLevelStore?
+    private var currentOutputLatency: Double = 0
+    private(set) var itemLayers: [CALayer] = []
     private var lastBuiltWidth: CGFloat = 0
+    private var liveTimer: Timer?
+    private var lastLiveTick: Double?
+    private var motion = VisualizerMotionState()
+
+    private var liveTickInterval: Double { currentLowCPUMode ? 1.0 / 15 : 1.0 / 30 }
+    var isDrawingLiveLevels: Bool { liveTimer != nil }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -121,6 +110,7 @@ private final class EqualizerLayerHostView: NSView {
         let animationChanged = currentIsPlaying != props.isPlaying
             || currentReduceMotion != props.reduceMotion
             || currentLowCPUMode != props.lowCPUMode
+            || currentLiveLevels !== props.liveLevels
         let tintChanged = currentTint != props.tint
 
         currentStyle = props.style
@@ -129,6 +119,8 @@ private final class EqualizerLayerHostView: NSView {
         currentReduceMotion = props.reduceMotion
         currentLowCPUMode = props.lowCPUMode
         currentTint = props.tint
+        currentLiveLevels = props.liveLevels
+        currentOutputLatency = props.outputLatency
 
         if needsRebuild {
             rebuildIfNeeded(forceLayout: true)
@@ -143,6 +135,7 @@ private final class EqualizerLayerHostView: NSView {
     }
 
     func tearDown() {
+        stopLiveTimer()
         for item in itemLayers {
             item.removeAllAnimations()
             if currentStyle == .note {
@@ -168,7 +161,9 @@ private final class EqualizerLayerHostView: NSView {
             }
         case .note:
             itemLayers.first?.contentsScale = scale
-        case .bars, .dots, .wave, .none:
+        case .wave:
+            waveShape?.contentsScale = scale
+        case .bars, .dots, .none:
             break
         }
     }
@@ -254,7 +249,19 @@ private final class EqualizerLayerHostView: NSView {
             itemLayers.append(noteLayer)
 
         case .wave:
-            break
+            let container = CALayer()
+            container.frame = CGRect(x: 0, y: 0, width: w, height: h)
+            container.masksToBounds = true
+            let shape = CAShapeLayer()
+            shape.frame = container.bounds
+            shape.fillColor = nil
+            shape.lineWidth = 1.6
+            shape.lineCap = .round
+            shape.lineJoin = .round
+            shape.contentsScale = scale
+            container.addSublayer(shape)
+            root.addSublayer(container)
+            itemLayers.append(container)
         }
 
         applyTint()
@@ -292,16 +299,33 @@ private final class EqualizerLayerHostView: NSView {
                 noteLayer.contents = tinted
             }
         case .wave:
-            break
+            waveShape?.strokeColor = cgColor
         }
+    }
+
+    private var waveShape: CAShapeLayer? {
+        itemLayers.first?.sublayers?.first as? CAShapeLayer
+    }
+
+    private var frameRange: CAFrameRateRange {
+        currentLowCPUMode
+            ? CAFrameRateRange(minimum: 10, maximum: 15, preferred: 10)
+            : CAFrameRateRange(minimum: 24, maximum: 60, preferred: 30)
     }
 
     private func applyAnimations() {
         guard let style = currentStyle else { return }
+        stopLiveTimer()
         let shouldAnimate = currentIsPlaying && !currentReduceMotion
-        let frameRange = currentLowCPUMode
-            ? CAFrameRateRange(minimum: 10, maximum: 15, preferred: 10)
-            : CAFrameRateRange(minimum: 24, maximum: 60, preferred: 30)
+        let frameRange = frameRange
+        waveShape?.removeAllAnimations()
+        if shouldAnimate, currentLiveLevels != nil {
+            for item in itemLayers {
+                item.removeAllAnimations()
+            }
+            startLiveTimer()
+            return
+        }
 
         for (idx, item) in itemLayers.enumerated() {
             item.removeAllAnimations()
@@ -348,6 +372,7 @@ private final class EqualizerLayerHostView: NSView {
                     anim.duration = 3.0
                     anim.repeatCount = .infinity
                     anim.preferredFrameRateRange = frameRange
+                    item.transform = CATransform3DIdentity
                     item.add(anim, forKey: "vinylSpin")
                 } else {
                     item.transform = CATransform3DIdentity
@@ -370,9 +395,105 @@ private final class EqualizerLayerHostView: NSView {
                 }
 
             case .wave:
-                break
+                guard let shape = waveShape else { break }
+                let wavelength = VisualizerPose.waveLength(width: currentWidth)
+                let amplitude = currentIsPlaying ? 12 * 0.38 : VisualizerPose.restingWaveAmplitude
+                shape.path = Self.path(through: VisualizerPose.animatedWavePoints(width: currentWidth, height: 12, amplitude: amplitude))
+                if shouldAnimate {
+                    let anim = CABasicAnimation(keyPath: "transform.translation.x")
+                    anim.fromValue = 0
+                    anim.toValue = -wavelength
+                    anim.duration = 2 * .pi / VisualizerMotionState.waveRadiansPerSecond
+                    anim.repeatCount = .infinity
+                    anim.preferredFrameRateRange = frameRange
+                    shape.add(anim, forKey: "waveScroll")
+                }
             }
         }
+    }
+
+    private func startLiveTimer() {
+        lastLiveTick = nil
+        liveTimer = MainModeScheduling.scheduledTimer(timeInterval: liveTickInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.tickLive()
+            }
+        }
+        tickLive()
+    }
+
+    private func stopLiveTimer() {
+        liveTimer?.invalidate()
+        liveTimer = nil
+    }
+
+    private func tickLive() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let levels = currentLiveLevels?.levels(at: now - currentOutputLatency) ?? .silent
+        let elapsed = lastLiveTick.map { now - $0 } ?? 0
+        lastLiveTick = now
+        applyLiveFrame(levels, elapsed: elapsed)
+    }
+
+    /// Draws `levels`, easing from the current pose over one tick; `elapsed` advances the wave and the record.
+    func applyLiveFrame(_ levels: VisualizerLevels, elapsed: Double) {
+        guard let style = currentStyle else { return }
+        motion.advance(by: elapsed, levels: levels)
+        switch style {
+        case .bars:
+            for (bar, scale) in zip(itemLayers, VisualizerPose.barScales(levels, count: itemLayers.count)) {
+                ease(bar, to: CATransform3DMakeScale(1, scale, 1))
+            }
+        case .dots:
+            for (dot, scale) in zip(itemLayers, VisualizerPose.dotScales(levels, count: itemLayers.count)) {
+                ease(dot, to: CATransform3DMakeScale(scale, scale, 1))
+            }
+        case .vinyl:
+            let scale = VisualizerPose.vinylScale(levels)
+            for record in itemLayers {
+                ease(record, to: CATransform3DScale(CATransform3DMakeRotation(motion.vinylAngle, 0, 0, 1), scale, scale, 1))
+            }
+        case .note:
+            let scale = VisualizerPose.noteScale(levels)
+            for note in itemLayers {
+                ease(note, to: CATransform3DMakeScale(scale, scale, 1))
+            }
+        case .wave:
+            guard let shape = waveShape else { return }
+            let points = VisualizerPose.wavePoints(
+                levels,
+                phase: motion.wavePhase,
+                width: currentWidth,
+                height: 12,
+                pointCount: VisualizerPose.wavePointCount(width: currentWidth)
+            )
+            let path = Self.path(through: points)
+            let anim = CABasicAnimation(keyPath: "path")
+            anim.fromValue = shape.presentation()?.path ?? shape.path
+            anim.toValue = path
+            anim.duration = liveTickInterval
+            anim.preferredFrameRateRange = frameRange
+            shape.path = path
+            // Keyed like the implicit animation the assignment adds, so this one replaces it.
+            shape.add(anim, forKey: "path")
+        }
+    }
+
+    /// Eases `layer` to `transform` over one tick, at the overlay's frame rate.
+    private func ease(_ layer: CALayer, to transform: CATransform3D) {
+        let anim = CABasicAnimation(keyPath: "transform")
+        anim.fromValue = NSValue(caTransform3D: layer.presentation()?.transform ?? layer.transform)
+        anim.toValue = NSValue(caTransform3D: transform)
+        anim.duration = liveTickInterval
+        anim.preferredFrameRateRange = frameRange
+        layer.transform = transform
+        layer.add(anim, forKey: "transform")
+    }
+
+    private static func path(through points: [CGPoint]) -> CGPath {
+        let path = CGMutablePath()
+        path.addLines(between: points)
+        return path
     }
 }
 
@@ -592,7 +713,9 @@ struct LyricsOverlayView: View {
                             tint: activeEqualizerColor,
                             lowCPUMode: state.lowCPUMode,
                             style: state.visualizerStyle,
-                            width: state.visualizerWidth
+                            width: state.visualizerWidth,
+                            liveLevels: state.visualizerDrawsLiveLevels ? state.visualizerLevels : nil,
+                            outputLatency: state.outputLatencySeconds
                         )
                     }
                 }

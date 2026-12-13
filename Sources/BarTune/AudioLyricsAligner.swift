@@ -18,7 +18,7 @@ enum AudioSyncEngine: String, CaseIterable, Identifiable, Codable, Sendable {
     var description: String {
         switch self {
         case .off:
-            return "Uses fetched LRC/YRC timestamps only (no System Audio Recording permission required)."
+            return "Uses fetched LRC/YRC timestamps only; syncing records no audio."
         case .lyricsAlignment:
             return "Aligns the fetched lyrics to the song's audio on the Neural Engine instead of transcribing it (Apple silicon, alignment model required)."
         }
