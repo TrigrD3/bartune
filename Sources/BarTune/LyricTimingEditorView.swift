@@ -66,6 +66,19 @@ struct TimelineAccessibilityBlock: Identifiable, Equatable {
     }
 }
 
+/// Window and control metrics for the Lyric Timing Editor, re-measured by `TimingEditorLayoutTests` (#395).
+enum LyricTimingEditorLayout {
+    /// Default editor window content size.
+    static let defaultContentSize = NSSize(width: 960, height: 560)
+
+    /// `stampingBar`'s HStack spacing and per-side horizontal padding.
+    static let stampingBarSpacing: CGFloat = 10
+    static let stampingBarHorizontalPadding: CGFloat = 16
+
+    /// Shared width of the line, word, and line-end timestamp fields; fits the widest `formatTime` output ("99:59.99").
+    static let timestampFieldWidth: CGFloat = 76
+}
+
 /// VoiceOver text and actions for the editor's small buttons and timeline blocks.
 enum TimingEditorAccessibility {
     static let nudgeStep = 0.1
@@ -1962,62 +1975,68 @@ struct LyricTimingEditorView: View {
 
     // MARK: - Stamping Bar
 
-    private var stampingBar: some View {
-        HStack(spacing: 10) {
-            if model.session.stampingMode == .lines {
-                Button {
-                    model.session.stopStamping()
-                } label: {
-                    Label("Stop Line Pass", systemImage: "stop.circle.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
-            } else {
-                Button {
-                    let startIndex = model.selectedLineIndex ?? 0
-                    model.session.beginLinePass(from: startIndex)
-                } label: {
-                    Label("Stamp Lines (Space)", systemImage: "hand.tap")
-                }
-                .disabled(model.session.lines.isEmpty || model.pendingNewTrack != nil)
-            }
-
-            if case .words = model.session.stampingMode {
-                Button {
-                    model.session.stopStamping()
-                } label: {
-                    Label("Stop Word Pass", systemImage: "stop.circle.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
-            } else {
-                Button {
-                    if let idx = model.selectedLineIndex {
-                        model.beginWordPass(forLine: idx)
+    /// Internal so `TimingEditorLayoutTests` can host the real bar (#395).
+    var stampingBar: some View {
+        HStack(spacing: LyricTimingEditorLayout.stampingBarSpacing) {
+            HStack(spacing: LyricTimingEditorLayout.stampingBarSpacing) {
+                if model.session.stampingMode == .lines {
+                    Button {
+                        model.session.stopStamping()
+                    } label: {
+                        Label("Stop Line Pass", systemImage: "stop.circle.fill")
                     }
-                } label: {
-                    Label("Stamp Words (Space)", systemImage: "character.cursor.ibeam")
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                } else {
+                    Button {
+                        let startIndex = model.selectedLineIndex ?? 0
+                        model.session.beginLinePass(from: startIndex)
+                    } label: {
+                        Label("Stamp Lines (Space)", systemImage: "hand.tap")
+                    }
+                    .disabled(model.session.lines.isEmpty || model.pendingNewTrack != nil)
                 }
-                .disabled(model.selectedLineIndex == nil || model.pendingNewTrack != nil)
-            }
 
-            Button {
-                model.undoLastStamp()
-            } label: {
-                Label("Undo Stamp", systemImage: "arrow.uturn.backward")
-            }
-            .disabled(!model.session.canUndoStamp)
+                if case .words = model.session.stampingMode {
+                    Button {
+                        model.session.stopStamping()
+                    } label: {
+                        Label("Stop Word Pass", systemImage: "stop.circle.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                } else {
+                    Button {
+                        if let idx = model.selectedLineIndex {
+                            model.beginWordPass(forLine: idx)
+                        }
+                    } label: {
+                        Label("Stamp Words (Space)", systemImage: "character.cursor.ibeam")
+                    }
+                    .disabled(model.selectedLineIndex == nil || model.pendingNewTrack != nil)
+                }
 
-            Toggle(isOn: $showTimeline) {
-                Label("Timeline", systemImage: "waveform.path")
+                Button {
+                    model.undoLastStamp()
+                } label: {
+                    Label("Undo Stamp", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(!model.session.canUndoStamp)
+
+                Toggle(isOn: $showTimeline) {
+                    Label("Timeline", systemImage: "waveform.path")
+                }
+                .toggleStyle(.button)
             }
-            .toggleStyle(.button)
+            .fixedSize()
 
             Spacer()
 
             stampingStatusPill
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, LyricTimingEditorLayout.stampingBarHorizontalPadding)
         .padding(.vertical, 8)
         .background(.bar)
     }
@@ -2304,7 +2323,7 @@ struct LyricTimingEditorView: View {
                             }
                         )
                         .id(line.id)
-                        .frame(width: 74)
+                        .frame(width: LyricTimingEditorLayout.timestampFieldWidth)
                         if line.endTimestamp != nil {
                             Button("Auto") {
                                 model.setLineEndTimestamp(at: idx, to: nil)
@@ -2547,7 +2566,7 @@ private struct LineEditorRow: View {
                     onFieldEditingChanged(editing)
                 }
             )
-            .frame(width: 68)
+            .frame(width: LyricTimingEditorLayout.timestampFieldWidth)
 
             Button { onNudge(0.1) } label: {
                 Text("+0.1").minimumHitArea()
@@ -2644,7 +2663,8 @@ private struct LineEditorRow: View {
     }
 }
 
-private struct WordEditorRow: View {
+/// One word row of the word inspector; `TimingEditorLayoutTests` hosts it to pin its timestamp field width (#395).
+struct WordEditorRow: View {
     let word: EditableWord
     let wordNumber: Int
     let romajiPreview: String
@@ -2721,7 +2741,7 @@ private struct WordEditorRow: View {
                 onCommit: onSetTime,
                 onEditingChanged: onFieldEditingChanged
             )
-            .frame(width: 64)
+            .frame(width: LyricTimingEditorLayout.timestampFieldWidth)
 
             Button { onNudge(0.1) } label: {
                 Text("+0.1").minimumHitArea()
@@ -2928,7 +2948,7 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
         win.undoTarget = editorModel
         win.title = "Lyric Timing Editor"
         win.styleMask = [.titled, .closable, .resizable, .miniaturizable]
-        win.setContentSize(NSSize(width: 780, height: 560))
+        win.setContentSize(LyricTimingEditorLayout.defaultContentSize)
         win.minSize = NSSize(width: 700, height: 520)
         win.isReleasedWhenClosed = false
         win.delegate = self
