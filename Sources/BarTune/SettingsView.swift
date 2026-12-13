@@ -1786,10 +1786,15 @@ private struct AudioSyncDiagnosticsContent: View {
 
             HStack {
                 Spacer()
-                Button("Copy Diagnostics") {
-                    let report = "Status: \(statusLabel)\n" + snapshot.report()
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(report, forType: .string)
+                // mutation-exempt: SwiftUI button wiring; unit tests do not drive the view, expires 2027-06-13, approved by @TrigrD3
+                Button {
+                    model.copyReport(statusLabel: statusLabel, report: snapshot.report())
+                } label: {
+                    ZStack {
+                        // Keeps the wider label's width while "Copied" shows, so the button never shrinks under the cursor.
+                        Text("Copy Diagnostics").hidden()
+                        Text(model.reportIsCopied ? "Copied" : "Copy Diagnostics")
+                    }
                 }
             }
         } else {

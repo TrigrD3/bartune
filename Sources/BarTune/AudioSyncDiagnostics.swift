@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import os
 
@@ -141,7 +142,20 @@ struct AudioSyncDiagnostics: Equatable, Sendable {
 final class AudioSyncDiagnosticsModel: ObservableObject {
     @Published private(set) var snapshot: AudioSyncDiagnostics?
 
+    /// While true, the Copy Diagnostics button reads "Copied" as click feedback.
+    @Published private(set) var reportIsCopied = false
+
     static let logger = Logger(subsystem: "com.arya.BarTune", category: "audio-sync")
+
+    private var resetReportCopiedTask: Task<Void, Never>?
+
+    /// How long "Copied" stays on the button after a copy click. Tests inject a
+    /// shorter duration; production uses the 2-second default.
+    let copiedLabelDuration: Duration
+
+    init(copiedLabelDuration: Duration = .seconds(2)) {
+        self.copiedLabelDuration = copiedLabelDuration
+    }
 
     func clear() {
         snapshot = nil
@@ -151,6 +165,7 @@ final class AudioSyncDiagnosticsModel: ObservableObject {
         var fresh = AudioSyncDiagnostics(engine: engine, trackDescription: "\(track.artist) — \(track.title)")
         fresh.totalLines = totalLines
         snapshot = fresh
+        reportIsCopied = false
         Self.logger.info("Live sync started: engine=\(engine.rawValue, privacy: .public) lines=\(totalLines, privacy: .public)")
     }
 
@@ -180,5 +195,22 @@ final class AudioSyncDiagnosticsModel: ObservableObject {
     func note(_ message: String) {
         update { $0.note = message }
         Self.logger.notice("\(message, privacy: .public)")
+    }
+
+    /// Copies the diagnostics report to the pasteboard and shows "Copied" for
+    /// `copiedLabelDuration`. Each click restarts the window, so a stale timer
+    /// never resets the label early.
+    func copyReport(statusLabel: String, report: String, to pasteboard: NSPasteboard = .general) {
+        let text = "Status: \(statusLabel)\n" + report
+        pasteboard.clearContents()
+        guard pasteboard.setString(text, forType: .string) else { return }
+        reportIsCopied = true
+        let duration = copiedLabelDuration
+        resetReportCopiedTask?.cancel()
+        resetReportCopiedTask = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            self?.reportIsCopied = false
+        }
     }
 }

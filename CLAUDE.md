@@ -30,7 +30,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   AudioLyricsAligner.swift # Audio sync engine/status types, LyricsAudioAligner (recognized words → lyric line timing), AudioSyncedLyricsCache on-disk records, lyrics language detection
   LyricsForcedAligner.swift # Lyrics Alignment engine: CTC Viterbi of lyrics over a Core ML acoustic model (Neural Engine by default; a model's `bartune.*` metadata carries its own vocabulary — native-script letters fed straight to the aligner, kana/pinyin readings for Han it does not know — plus an onset shift and spike allowance; the MMS fallback romanizes, using ICU Any-Latin for scripts without a romanizer); syllable splits (Hangul, hanzi, Latin vowel groups) for Syllable Timing
   AudioChroma.swift        # Bounded 12-bin chroma profiles for Lyrics Alignment audio chunks; recovers timing for repeated passages against same-lyric locked lines
-  AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`)
+  AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`); Copy Diagnostics writes the report to the pasteboard and flips the button to "Copied" for `copiedLabelDuration`
   AudioOutputLatency.swift  # CoreAudio default-output latency monitoring for the overlay and timing editor clocks
   ProcessTapAudioCapture.swift # Core Audio Process Tap capture backend (resamples to target rate mid/side, tracks dynamic processes & HAL route changes)
   VocalSeparator.swift     # Optional Open-Unmix UMX-HQ isolation, shared stereo gain and spectral masks, resampling, and download-time Core ML compilation
