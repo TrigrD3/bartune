@@ -100,7 +100,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>NSAppleEventsUsageDescription</key>
     <string>BarTune needs Automation access to read the currently playing track and playback position from Spotify.</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>BarTune captures playback audio from your active music player to synchronize lyrics in real time.</string>
+    <string>BarTune captures audio from your music player to sync lyrics and move the visualizer. It never uses the microphone.</string>
 </dict>
 </plist>
 EOF

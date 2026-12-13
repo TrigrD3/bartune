@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let appUpdater = AppUpdaterModel(defaults: .standard)
     private let audioSyncManager: AudioSyncManager
     private let audioOutputLatencyMonitor = AudioOutputLatencyMonitor()
+    private let visualizerFeed: VisualizerAudioFeed
     private let customLyricsStore: CustomLyricsStore
     private var overlayController: OverlayWindowController?
     private var settingsController: SettingsWindowController?
@@ -57,7 +58,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         audioSyncManager: AudioSyncManager? = nil,
         lyricsRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30)],
         audioSyncCache: AudioSyncedLyricsCache = .default,
-        customLyricsStore: CustomLyricsStore = .default
+        customLyricsStore: CustomLyricsStore = .default,
+        makeVisualizerFeed: @MainActor (LyricsState) -> VisualizerAudioFeed = {
+            VisualizerAudioFeed(state: $0, capture: ProcessTapVisualizerCapture())
+        }
     ) {
         let resolvedState = state ?? LyricsState(userDefaults: .standard)
         self.state = resolvedState
@@ -68,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         self.colorExtractor = colorExtractor
         self.audioSyncManager = audioSyncManager ?? AudioSyncManager(state: resolvedState, cache: audioSyncCache)
         self.customLyricsStore = customLyricsStore
+        self.visualizerFeed = makeVisualizerFeed(resolvedState)
         super.init()
         self.spotifyMonitor.nextLineBoundaryInterval = { [weak resolvedState] in
             resolvedState?.nextLineTransitionInterval()
@@ -140,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             guard let self, self.state.outputLatencySeconds != latency else { return }
             self.state.outputLatencySeconds = latency
         }
+        visualizerFeed.start()
         spotifyMonitor.onUpdate = { [weak self] snapshot in
             self?.handlePlaybackUpdate(snapshot)
         }
@@ -297,6 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func stopPlaybackMonitoring() {
         cancellables.removeAll()
         audioOutputLatencyMonitor.stop()
+        visualizerFeed.stop()
         audioSyncManager.stop()
         spotifyMonitor.stop()
         fetchTask?.cancel()

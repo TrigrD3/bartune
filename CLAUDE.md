@@ -7,10 +7,10 @@ VERSION                    # App version (single source of truth, read by build.
 Package.swift              # SwiftPM manifest (macOS 14.2+, BarTune executable + BarTuneTests)
 Sources/BarTune/           # Native Swift macOS menu-bar app
   main.swift               # App entry point
-  DebugPlaybackFixture.swift # Debug builds only: `BARTUNE_DEBUG_FIXTURE` plays one fixture track in place of every player and seeds its lyrics, for the verify-bartune skill
+  DebugPlaybackFixture.swift # Debug builds only: `BARTUNE_DEBUG_FIXTURE` plays one fixture track in place of every player, seeds its lyrics, and feeds the visualizer a repeatable level pattern instead of tapping a player, for the verify-bartune skill
   AppDelegate.swift        # Menu bar status item, hidden main menu routing ⌘,/⌘Q/⌘W/⌘M and Edit shortcuts (⌘Z/⌘X/⌘C/⌘V/⌘A), app lifecycle
   OverlayWindowController.swift # Left-of-notch overlay window (auxiliaryTopLeftArea) & hover/spotlight mask
-  LyricsOverlayView.swift  # Menu bar overlay container, line transitions, spotlight mask, equalizer, and track marquee
+  LyricsOverlayView.swift  # Menu bar overlay container, line transitions, spotlight mask, visualizer (Core Animation: Animated loop, or live levels eased at 15/30 fps), and track marquee
   KaraokeSweepSchedule.swift # Pure keyframe schedule (progress, scroll, caret waiting, word pop) and ScheduleKey for the karaoke sweep
   KaraokeSweepView.swift   # Core Animation CALayer renderer driving the karaoke sweep, scroll, caret, and word pop at display rate
   LyricsState.swift        # Observable state & persisted user preferences
@@ -31,8 +31,10 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   LyricsForcedAligner.swift # Lyrics Alignment engine: CTC Viterbi of lyrics over a Core ML acoustic model (Neural Engine by default; a model's `bartune.*` metadata carries its own vocabulary — native-script letters fed straight to the aligner, kana/pinyin readings for Han it does not know — plus an onset shift and spike allowance; the MMS fallback romanizes, using ICU Any-Latin for scripts without a romanizer); syllable splits (Hangul, hanzi, Latin vowel groups) for Syllable Timing
   AudioChroma.swift        # Bounded 12-bin chroma profiles for Lyrics Alignment audio chunks; recovers timing for repeated passages against same-lyric locked lines
   AudioSyncDiagnostics.swift # Live audio sync diagnostics (Settings → Audio Sync → Advanced, unified log `audio-sync`); Copy Diagnostics writes the report to the pasteboard and flips the button to "Copied" for `copiedLabelDuration`
-  AudioOutputLatency.swift  # CoreAudio default-output latency monitoring for the overlay and timing editor clocks
+  AudioOutputLatency.swift  # CoreAudio default-output latency monitoring for the overlay and timing editor clocks (and the visualizer's delay)
   ProcessTapAudioCapture.swift # Core Audio Process Tap capture: `ProcessTapHub` shares one tap per player among its consumers (Audio Sync, the visualizer) so a player is never tapped twice; Audio Sync's consumer resamples to target rate mid/side; tracks dynamic processes & HAL route changes
+  VisualizerLevelAnalyzer.swift # Pure visualizer audio analysis: FFT bands, auto-gain, attack/release smoothing, bass pulse; latency-delayed level timeline; per-style poses
+  VisualizerAudioFeed.swift # Reacts to Music: when the visualizer listens (shared tap meter sink), its status, and the silence/permission fallback to the Animated loop
   VocalSeparator.swift     # Optional Open-Unmix UMX-HQ isolation, shared stereo gain and spectral masks, resampling, and download-time Core ML compilation
   VocalWaveform.swift      # Voice-band vocal envelope (stereo centre-weighted) and word timing refinement for silence gating and held notes
   VocalPitch.swift         # Background vDSP/YIN pitch and harmonicity contour for held-note endings and vocal onset locking
@@ -94,6 +96,7 @@ Spotify / Apple Music (AppleScript + distributed notifications)
   → LyricsFetcher (NetEase YRC word-level sync → LRCLIB enhanced/standard LRC fallback; LRCLIB rows NetEase's LRC times within 0.15 s are marked corroborated, and unlocked alignment guesses on them yield to that timing; an instrumental version, marked by the title word or LRCLIB's `instrumental` flag on the exact match, gets no lyrics, while karaoke and off-vocal versions keep the original's)
   → Models (LRCParser / YRC) + Romanizer (CFStringTokenizer) + AlbumArtColorExtractor
   ↳ Audio sync (optional): Core Audio Process Taps stereo capture → optional Open-Unmix vocal isolation (full-mix fallback) → Lyrics Alignment words + VocalWaveform loudness + VocalPitch harmonicity + AudioChroma profiles → word refinement → LyricsAudioAligner → vocal onset locking & repeat timing recovery
+  ↳ Visualizer (optional, Reacts to Music): the same shared tap (`ProcessTapHub`, one tap per player) → VisualizerMeterSink (mono mix at the tap's rate) → VisualizerLevelAnalyzer → VisualizerLevelStore → overlay visualizer, drawn one output latency late; Animated loop while it can't hear the player
   → LyricsState (observable state, lyrics offset (fetched lyrics only; Custom lyrics are never shifted), hover/theme/precision/browser prefs)
   → OverlayWindowController + LyricsOverlayView (left-of-notch menu bar karaoke sweep)
 ```

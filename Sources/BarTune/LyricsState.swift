@@ -288,6 +288,21 @@ enum VisualizerStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// How the visualizer moves: a fixed loop, or with the music player's audio.
+enum VisualizerMotion: String, CaseIterable, Identifiable {
+    case animated
+    case reactsToMusic
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .animated: return "Animated"
+        case .reactsToMusic: return "Reacts to Music"
+        }
+    }
+}
+
 enum LyricsColorPreset: String, CaseIterable, Identifiable {
     case matchTheme
     case goldenHour
@@ -443,6 +458,7 @@ final class LyricsState: ObservableObject {
         static let showEqualizer = "bartune.showEqualizer"
         static let animateVisualizer = "bartune.animateVisualizer"
         static let visualizerStyle = "bartune.visualizerStyle"
+        static let visualizerMotion = "bartune.visualizerMotion"
         static let lineTransitionStyle = "bartune.lineTransitionStyle"
         static let lineTransitionDuration = "bartune.lineTransitionDuration"
         static let lineTransitionStartsEarly = "bartune.lineTransitionStartsEarly"
@@ -641,7 +657,34 @@ final class LyricsState: ObservableObject {
         audioSyncEngine != .off && hasSourceLyrics && audioSyncStatus.allowsResync
     }
     /// The latest confirmed Process Tap permission result, independent of the current track.
-    @Published var systemAudioCapturePermission: SystemAudioCapturePermission = .unknown
+    @Published var systemAudioCapturePermission: SystemAudioCapturePermission = .unknown {
+        didSet {
+            // A user who never picked a visualizer motion gets Reacts to Music once BarTune is seen hearing the player.
+            if systemAudioCapturePermission == .granted, userDefaults.object(forKey: Keys.visualizerMotion) == nil {
+                visualizerMotion = .reactsToMusic
+            }
+        }
+    }
+
+    /// Whether the visualizer is listening to the player, and why not when it can't.
+    @Published var visualizerAudioStatus: VisualizerAudioStatus = .off
+    /// The player's analyzed audio, filled off the main thread while the visualizer listens.
+    let visualizerLevels = VisualizerLevelStore()
+
+    /// Whether the visualizer draws the player's audio instead of its Animated loop. While it waits for the
+    /// first sound it draws silence only when BarTune is known to hear the player, so a missing permission
+    /// never leaves it flat.
+    var visualizerDrawsLiveLevels: Bool {
+        guard visualizerMotion == .reactsToMusic else { return false }
+        switch visualizerAudioStatus {
+        case .live:
+            return true
+        case .waiting:
+            return systemAudioCapturePermission == .granted
+        case .off, .noAudio, .denied, .unavailable:
+            return false
+        }
+    }
     var onResyncCurrentTrack: (() -> Void)?
 
     // Persisted user settings
@@ -702,6 +745,10 @@ final class LyricsState: ObservableObject {
 
     @Published var visualizerStyle: VisualizerStyle {
         didSet { userDefaults.set(visualizerStyle.rawValue, forKey: Keys.visualizerStyle) }
+    }
+
+    @Published var visualizerMotion: VisualizerMotion {
+        didSet { userDefaults.set(visualizerMotion.rawValue, forKey: Keys.visualizerMotion) }
     }
 
     static let lineTransitionDurationRange: ClosedRange<Double> = 0.15...0.6
@@ -1078,6 +1125,7 @@ final class LyricsState: ObservableObject {
         } else {
             self.visualizerStyle = .bars
         }
+        self.visualizerMotion = ud.string(forKey: Keys.visualizerMotion).flatMap(VisualizerMotion.init(rawValue:)) ?? .animated
 
         if let raw = ud.string(forKey: Keys.visualizerColorTheme),
            let parsed = VisualizerColorTheme(rawValue: raw) {

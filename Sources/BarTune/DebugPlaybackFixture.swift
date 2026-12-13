@@ -51,5 +51,45 @@ struct DebugPlaybackFixture: Decodable, Sendable {
     func seedLyrics(into cache: LyricsDiskCache = .default) {
         cache.save(trackId: Self.trackId, lines: LRCParser.parse(lrc), title: title, artist: artist)
     }
+
+    /// The fixture's stand-in for analyzed audio: the same levels at the same time into listening, every run.
+    static func visualizerLevels(at seconds: Double) -> VisualizerLevels {
+        let bands = (0..<VisualizerLevels.bandCount).map { band -> Float in
+            let offset = Double(band)
+            let rate: Double = 1.7 + offset * 0.9
+            let wave: Double = sin(seconds * rate + offset)
+            return Float(0.5 + 0.45 * wave)
+        }
+        let loudness: Double = 0.6 + 0.3 * sin(seconds)
+        let beat = seconds * 2 // 120 bpm
+        let sinceBeat: Double = beat - beat.rounded(.down)
+        return VisualizerLevels(bands: bands, loudness: Float(loudness), pulse: Float(exp(-sinceBeat * 4)))
+    }
+}
+
+/// Feeds the visualizer `DebugPlaybackFixture.visualizerLevels` instead of tapping a player, so BarTune Dev
+/// never records the audio of the Spotify the Mac's owner is listening to.
+final class FixtureVisualizerCapture: VisualizerCapturing {
+    static let frameInterval = 1.0 / 30
+    private var timer: Timer?
+
+    @MainActor
+    func start(targetBundleIds _: Set<String>, handlers: VisualizerCaptureHandlers) async {
+        let started = ProcessInfo.processInfo.systemUptime
+        timer = MainModeScheduling.scheduledTimer(timeInterval: Self.frameInterval, repeats: true) { _ in
+            let now = ProcessInfo.processInfo.systemUptime
+            let levels = DebugPlaybackFixture.visualizerLevels(at: now - started)
+            handlers.onFrames([VisualizerFrame(uptime: now, levels: levels, isAudible: true)])
+        }
+        // Like a real tap, the start hands control back before the first sound arrives.
+        await Task.yield()
+        handlers.onFirstAudible()
+    }
+
+    @MainActor
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
 }
 #endif
