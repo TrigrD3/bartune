@@ -228,6 +228,11 @@ test('release.yml publish-stable builds descriptive release notes with PR read p
   assert.match(publishJob, /body_path:\s*release-notes\.md/);
 });
 
+test('release.yml fails a stable release when the site does not name VERSION and its minimum macOS', () => {
+  const buildJob = extractJobBlock(readWorkflow('release.yml'), 'build');
+  assert.match(buildJob, /if: steps\.channel\.outputs\.channel == 'stable'\n\s+run: bash scripts\/check-min-macos\.sh\n/);
+});
+
 test('release.yml signs DMGs only in the publish jobs, never in the build job that runs PR code (#328)', () => {
   const release = readWorkflow('release.yml');
   assert.doesNotMatch(extractJobBlock(release, 'build'), /UPDATE_SIGNING_KEY|sign-release/);
