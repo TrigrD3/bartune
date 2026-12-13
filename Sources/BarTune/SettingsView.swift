@@ -784,21 +784,22 @@ struct SettingsView: View {
 
             Section {
                 HStack {
-                    Text("Timing Offset (this track)")
+                    // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
+                    Text("Lyrics Offset (this track)")
                     Spacer()
                     Text(SettingsAccessibility.timingOffsetValue(state.offsetSeconds))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                     Stepper("", value: $state.offsetSeconds, in: -5.0...5.0, step: 0.05)
                         .labelsHidden()
-                        .accessibilityLabel("\(SettingsAccessibility.timingOffsetLabel) for this track")
+                        .accessibilityLabel("\(SettingsAccessibility.lyricsOffsetLabel) for this track")
                         .accessibilityValue(SettingsAccessibility.timingOffsetValue(state.offsetSeconds))
                         .help("Shifts lyric timing for this track and saves automatically.")
                     Button("Reset") {
                         state.offsetSeconds = 0.0
                     }
                     .disabled(abs(state.offsetSeconds) < 0.01)
-                    .accessibilityLabel("Reset Timing Offset for this track")
+                    .accessibilityLabel("Reset Lyrics Offset for this track")
                 }
                 .disabled(state.showsCustomLyrics)
 
@@ -1756,7 +1757,8 @@ private struct AudioSyncDiagnosticsContent: View {
             diagnosticRow("Words Heard", "\(snapshot.totalRecognizedWords)")
             diagnosticRow("Lines Matched", "\(snapshot.matchedLineCount)/\(snapshot.totalLines)")
             diagnosticRow("Words Matched", "\(snapshot.matchedWordCount)")
-            diagnosticRow("Timing Offset", AudioSyncDiagnostics.formatOffset(snapshot.medianOffset))
+            // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
+            diagnosticRow("Measured Offset", AudioSyncDiagnostics.formatOffset(snapshot.medianOffset))
             if let note = snapshot.note {
                 Text(note)
                     .font(.caption)
@@ -2255,7 +2257,7 @@ enum SettingsAccessibility {
     static let fontSizeLabel = "Font Size"
     static let lineTransitionSpeedLabel = "Line Transition Speed"
     static let visualizerWidthLabel = "Visualizer Width"
-    static let timingOffsetLabel = "Timing Offset"
+    static let lyricsOffsetLabel = "Lyrics Offset"
 
     static func sidebarVersionLabel(version: String, hasAvailableUpdate: Bool) -> String {
         hasAvailableUpdate ? "\(version), \(updateAvailableLabel)" : version

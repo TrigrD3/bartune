@@ -515,7 +515,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
     }
 
     @MainActor
-    func testCurrentPlaybackPositionExcludesSyncOffset() {
+    func testCurrentPlaybackPositionExcludesLyricsOffset() {
         let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
         let track = TrackInfo(id: "spotify:track:pos", title: "Pos", artist: "Art", album: "", duration: 180, artworkURL: nil)

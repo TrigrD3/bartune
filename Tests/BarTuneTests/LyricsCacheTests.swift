@@ -226,7 +226,7 @@ final class LyricsCacheTests: XCTestCase {
     }
 
     @MainActor
-    func testPerTrackTimingOffsetsPersistAcrossTrackSwitches() {
+    func testPerTrackLyricsOffsetsPersistAcrossTrackSwitches() {
         let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)

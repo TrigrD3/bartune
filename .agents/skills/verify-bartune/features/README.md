@@ -28,7 +28,7 @@ Each feature file starts with an H1 and a paragraph on the user-visible behaviou
 
 ## Features
 
-- [Status menu](./status-menu.md): track line, transport, Show Lyrics, Hover Mode, sync offset, the window entry points, Quit.
+- [Status menu](./status-menu.md): track line, transport, Show Lyrics, Hover Mode, lyrics offset, the window entry points, Quit.
 - [Lyrics overlay](./lyrics-overlay.md): the left-of-notch bar with the karaoke sweep, visualizer, track title and elapsed time.
 - [Settings](./settings.md): the seven-tab Settings window and settings that change the overlay.
 - [Lyric Timing Editor](./lyric-timing-editor.md): per-song lyric source, tap timing, Save Custom, undo and redo.

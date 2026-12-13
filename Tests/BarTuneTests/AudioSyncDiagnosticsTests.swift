@@ -50,6 +50,7 @@ final class AudioSyncDiagnosticsTests: XCTestCase {
         let report = diagnostics.report()
         XCTAssertTrue(report.contains("Locale: en-US"))
         XCTAssertTrue(report.contains("Lines matched: 1/2"))
+        XCTAssertTrue(report.contains("Measured offset:"))
         XCTAssertTrue(report.contains("✓ 10.00s → 10.40s  Hello world from test"))
         XCTAssertTrue(report.contains("· 15.00s → 15.00s  Second line of lyrics"))
         XCTAssertTrue(report.contains("10.40s  hello  (0.80)"))

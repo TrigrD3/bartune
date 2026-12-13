@@ -166,12 +166,12 @@ final class LyricsStateTests: XCTestCase {
     }
 
     func testOffsetMenuHeaderReadsOffInsteadOfTheStoredOffsetForCustomLyrics() {
-        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.5, showsCustomLyrics: false), "Sync Offset: +0.5s")
-        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: -1.0, showsCustomLyrics: false), "Sync Offset: -1.0s")
-        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.5, showsCustomLyrics: true), "Sync Offset: Off for Custom Lyrics")
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.5, showsCustomLyrics: false), "Lyrics Offset: +0.5s")
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: -1.0, showsCustomLyrics: false), "Lyrics Offset: -1.0s")
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.5, showsCustomLyrics: true), "Lyrics Offset: Off for Custom Lyrics")
     }
 
-    func testTimingOffsetShiftsFetchedLyricsButNeverCustomLyrics() async throws {
+    func testLyricsOffsetShiftsFetchedLyricsButNeverCustomLyrics() async throws {
         let (state, _) = makeIsolatedState()
         state.audioSyncEngine = .off
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("offset-\(UUID().uuidString)", isDirectory: true)

@@ -102,7 +102,7 @@ struct AudioSyncDiagnostics: Equatable, Sendable {
         if chorusRecoveredCount > 0 {
             out.append("Repeated lines recovered: \(chorusRecoveredCount)")
         }
-        out.append("Timing offset: \(Self.formatOffset(medianOffset))")
+        out.append("Measured offset: \(Self.formatOffset(medianOffset))")
         out.append("Capture delay: \(captureDelay.map(Self.formatTime) ?? "—")")
         let captureRate = captureSampleRate.map { String(format: "%.0f Hz", $0) } ?? "—"
         out.append("Capture sample rate: \(captureRate)")
