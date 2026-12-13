@@ -255,12 +255,8 @@ struct SettingsView: View {
     var onSelectTab: (SettingsTab) -> Void = { _ in }
 
     @State private var selectedTab: SettingsTab
-    @StateObject private var cacheStats = OfflineCacheStatsModel()
-    @State private var cacheSearchQuery: String = ""
-    @State private var inspectingSong: CachedSongSummary?
-    @State private var songPendingDeletion: CachedSongSummary?
-    @State private var showClearCacheConfirmation: Bool = false
-    @State private var showClearAudioSyncConfirmation: Bool = false
+    /// Held unobserved so a new snapshot re-renders only `StorageSettingsView`; it survives tab switches.
+    @State private var cacheStats = OfflineCacheStatsModel()
     @State private var resyncPendingTrack: TrackInfo?
     @State private var installedAlignerVariants: Set<AlignerModelVariant> = []
     @State private var legacyAlignerInstalled: Bool = false
@@ -360,7 +356,12 @@ struct SettingsView: View {
                 case .audioSync:
                     audioSyncTab
                 case .storage:
-                    storageTab
+                    StorageSettingsView(
+                        cacheStats: cacheStats,
+                        cacheRemover: cacheRemover,
+                        state: state,
+                        cacheLimit: state.lyricsCacheLimit
+                    )
                 case .about:
                     aboutTab
                 }
@@ -1227,251 +1228,6 @@ struct SettingsView: View {
         }
     }
 
-    private var storageTab: some View {
-        Form {
-            Section {
-                HStack {
-                    Text("Cached Songs")
-                    Spacer()
-                    Text(cachedCountLabel)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack {
-                    Text("Storage Used")
-                    Spacer()
-                    Text(formattedCacheSize)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack {
-                    Text("Audio-Synced Tracks")
-                    Spacer()
-                    Text("\(syncedSongCount) (\(formattedSyncedSize))")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-
-                Picker("Cache Limit", selection: Binding(
-                    get: { state.lyricsCacheLimit },
-                    set: { limit in Task { await state.requestCacheLimit(limit) } }
-                )) {
-                    ForEach(LyricsCacheLimit.allCases) { option in
-                        Text(option.title).tag(option)
-                    }
-                }
-                .help(
-                    "Fetched lyrics are stored locally so repeat plays load instantly and work offline. "
-                        + "When a limit is set, oldest entries are pruned automatically once reached."
-                )
-                .onChange(of: state.lyricsCacheLimit) { _ in
-                    refreshCacheStats()
-                }
-
-                HStack {
-                    Button("Reveal in Finder") {
-                        let dir = LyricsDiskCache.default.directory
-                        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                        NSWorkspace.shared.open(dir)
-                    }
-                    .accessibilityLabel("Reveal offline cache folder in Finder")
-                    Spacer()
-                    Button("Refresh") {
-                        refreshCacheStats()
-                    }
-                    .accessibilityLabel("Refresh storage statistics")
-                }
-            } header: {
-                Text("Cache Summary")
-            } footer: {
-                Text(cacheFooterText)
-            }
-
-            Section {
-                HStack {
-                    Button("Clear Audio Sync Cache", role: .destructive) {
-                        refreshCacheStats()
-                        if syncedSongCount > 0 {
-                            showClearAudioSyncConfirmation = true
-                        }
-                    }
-                    .disabled(syncedSongCount == 0)
-                    .accessibilityLabel("Clear Audio Sync Cache")
-                    .help(
-                        "Deletes cached audio-synced timings from disk. "
-                            + "Fetched lyrics, translations, and custom lyrics are kept."
-                    )
-
-                    Spacer()
-
-                    Button("Clear Offline Cache", role: .destructive) {
-                        refreshCacheStats()
-                        if cachedSongCount > 0 || syncedSongCount > 0 {
-                            showClearCacheConfirmation = true
-                        }
-                    }
-                    .disabled(cachedSongCount == 0 && syncedSongCount == 0)
-                    .accessibilityLabel("Clear Offline Cache")
-                    .help(
-                        "Deletes all cached lyrics and audio sync data from disk. "
-                            + "Custom lyrics and downloaded models are kept."
-                    )
-                }
-            } header: {
-                Text("Clear Cached Data")
-            } footer: {
-                Text("Deletes cached files from disk; keeps custom lyrics and models.")
-            }
-
-            Section("Cached Songs (\(filteredCachedSongs.count))") {
-                if cachedSongs.isEmpty {
-                    Text("No cached songs yet. Songs appear here automatically as you play them.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    TextField("Filter cached songs…", text: $cacheSearchQuery)
-                        .textFieldStyle(.roundedBorder)
-
-                    ForEach(filteredCachedSongs) { song in
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(song.title)
-                                    .font(.callout.weight(.medium))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                HStack(spacing: 6) {
-                                    if !song.artist.isEmpty {
-                                        Text(song.artist)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                    }
-                                    Text("\(song.lineCount) lines")
-                                    Text("·")
-                                    Text(ByteCountFormatter.string(fromByteCount: song.sizeBytes, countStyle: .file))
-                                }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            }
-
-                            Spacer(minLength: 4)
-
-                            if let engine = song.syncEngine {
-                                Label(engine.title, systemImage: "checkmark.circle.fill")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.green)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(Color.green.opacity(0.14)))
-                            }
-
-                            Button {
-                                inspectingSong = song
-                            } label: {
-                                Image(systemName: "doc.text")
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Inspect cached file & lyrics")
-                            .accessibilityLabel(SettingsAccessibility.inspectCachedSongLabel(title: song.title))
-
-                            Button {
-                                revealCachedSongInFinder(song)
-                            } label: {
-                                Image(systemName: "folder")
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Reveal file in Finder")
-                            .accessibilityLabel(SettingsAccessibility.revealCachedSongLabel(title: song.title))
-
-                            Button(role: .destructive) {
-                                songPendingDeletion = song
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Remove from cache")
-                            .accessibilityLabel(SettingsAccessibility.deleteCachedSongLabel(title: song.title))
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .onAppear {
-            refreshCacheStats()
-        }
-        .sheet(item: $inspectingSong) { song in
-            CachedSongFileSheet(song: song)
-        }
-        .alert("Clear Offline Cache?", isPresented: $showClearCacheConfirmation) {
-            Button("Clear Offline Cache", role: .destructive) {
-                Task {
-                    await cacheRemover.removeAll()
-                    refreshCacheStats()
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(Self.clearOfflineCacheMessage(cachedSongCount: cachedSongCount, syncedSongCount: syncedSongCount))
-        }
-        .alert("Clear Audio Sync Cache?", isPresented: $showClearAudioSyncConfirmation) {
-            Button("Clear Audio Sync Cache", role: .destructive) {
-                let remover = cacheRemover
-                Task {
-                    // Deleting files off the main thread keeps Settings responsive on a large cache.
-                    await Task.detached { await remover.removeAllAudioSync() }.value
-                    refreshCacheStats()
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(Self.clearAudioSyncCacheMessage(syncedSongCount: syncedSongCount))
-        }
-        .alert(
-            "Lower Cache Limit?",
-            isPresented: Binding(
-                get: { state.pendingCacheLimit != nil },
-                set: { if !$0 { state.cancelCacheLimitChange() } }
-            ),
-            presenting: state.pendingCacheLimit
-        ) { change in
-            Button("Remove \(change.removalCount) \(change.removalCount == 1 ? "Song" : "Songs")", role: .destructive) {
-                Task {
-                    await state.confirmCacheLimitChange(change)
-                    refreshCacheStats()
-                }
-            }
-            Button("Cancel", role: .cancel) {
-                state.cancelCacheLimitChange()
-            }
-        } message: { change in
-            Text(Self.lowerCacheLimitMessage(limitTitle: change.limit.title, removalCount: change.removalCount))
-        }
-        .alert(
-            "Remove Cached Song?",
-            isPresented: Binding(
-                get: { songPendingDeletion != nil },
-                set: { if !$0 { songPendingDeletion = nil } }
-            ),
-            presenting: songPendingDeletion
-        ) { song in
-            Button("Remove", role: .destructive) {
-                deleteCachedSong(song)
-                songPendingDeletion = nil
-            }
-            Button("Cancel", role: .cancel) {
-                songPendingDeletion = nil
-            }
-        } message: { song in
-            Text(Self.removeCachedSongMessage(title: song.title, artist: song.artist))
-        }
-    }
-
     private var aboutTab: some View {
         Form {
             Section {
@@ -1698,45 +1454,7 @@ struct SettingsView: View {
         }
     }
 
-    private var cachedSongCount: Int { cacheStats.snapshot.cachedSongCount }
-    private var cachedBytes: Int64 { cacheStats.snapshot.cachedBytes }
-    private var syncedSongCount: Int { cacheStats.snapshot.syncedSongCount }
-    private var syncedBytes: Int64 { cacheStats.snapshot.syncedBytes }
-    private var cachedSongs: [CachedSongSummary] { cacheStats.snapshot.songs }
-
-    private var cachedCountLabel: String {
-        if state.lyricsCacheLimit == .unlimited {
-            return "\(cachedSongCount)"
-        }
-        return "\(cachedSongCount) / \(state.lyricsCacheLimit.rawValue)"
-    }
-
-    private var cacheFooterText: String {
-        if state.lyricsCacheLimit == .unlimited {
-            return "Lyrics cache locally with no limit for offline play."
-        }
-        return "Caches locally; prunes oldest past \(state.lyricsCacheLimit.title)."
-    }
-
-    private var formattedCacheSize: String {
-        guard cachedBytes > 0 else { return "0 KB" }
-        return ByteCountFormatter.string(fromByteCount: cachedBytes, countStyle: .file)
-    }
-
-    private var formattedSyncedSize: String {
-        guard syncedBytes > 0 else { return "0 KB" }
-        return ByteCountFormatter.string(fromByteCount: syncedBytes, countStyle: .file)
-    }
-
-    private var filteredCachedSongs: [CachedSongSummary] {
-        let query = cacheSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return cachedSongs }
-        return cachedSongs.filter {
-            $0.title.lowercased().contains(query) || $0.artist.lowercased().contains(query)
-        }
-    }
-
-    private func revealCachedSongInFinder(_ song: CachedSongSummary) {
+    static func revealCachedSongInFinder(_ song: CachedSongSummary) {
         let lyricsURL = LyricsDiskCache.default.fileURL(forCacheKey: song.cacheKey)
         let syncURL = AudioSyncedLyricsCache.default.fileURL(forCacheKey: song.cacheKey)
         var urls: [URL] = []
@@ -1749,17 +1467,6 @@ struct SettingsView: View {
         if !urls.isEmpty {
             NSWorkspace.shared.activateFileViewerSelecting(urls)
         }
-    }
-
-    private func deleteCachedSong(_ song: CachedSongSummary) {
-        Task {
-            await cacheRemover.remove(song)
-            refreshCacheStats()
-        }
-    }
-
-    private func refreshCacheStats() {
-        cacheStats.refresh()
     }
 
     private func refreshLyricsAlignerStatus() {
@@ -2112,7 +1819,7 @@ private struct AudioSyncDiagnosticsContent: View {
     }
 }
 
-private struct CachedSongFileSheet: View {
+struct CachedSongFileSheet: View {
     let song: CachedSongSummary
     @Environment(\.dismiss) private var dismiss
     @State private var lines: [LyricLine] = []
