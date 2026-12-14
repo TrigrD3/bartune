@@ -380,7 +380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         let resyncItem = NSMenuItem(title: "Re-sync Audio…", action: #selector(resyncAudio), keyEquivalent: "")
         resyncItem.target = self
-        resyncItem.toolTip = "Clears cached audio sync for this track and re-aligns it."
+        resyncItem.toolTip = SettingsView.resyncAudioHelpText(modelInstalled: true)
         menu.addItem(resyncItem)
 
         let editTimingItem = NSMenuItem(title: "Edit Lyric Timing…", action: #selector(openLyricTimingEditor), keyEquivalent: "")
@@ -854,6 +854,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(resyncAudio) {
+            menuItem.toolTip = SettingsView.resyncAudioHelpText(modelInstalled: state.alignmentModelInstalled)
             return state.canResyncCurrentTrack
         }
         if menuItem.action == #selector(nudgeEarlier) || menuItem.action == #selector(nudgeLater)

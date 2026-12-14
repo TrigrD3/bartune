@@ -128,6 +128,55 @@ final class LyricsStateTests: XCTestCase {
         )
     }
 
+    func testReSyncAudioIsDisabledWhileTheAlignmentModelIsMissing() {
+        let (state, _) = makeIsolatedState()
+        let appDelegate = AppDelegate(state: state)
+        let action = NSSelectorFromString("resyncAudio")
+        let item = NSMenuItem(title: "Re-sync Audio", action: action, keyEquivalent: "")
+        item.target = appDelegate
+
+        state.audioSyncEngine = .lyricsAlignment
+        let track = TrackInfo(id: "track-1", title: "Midnight City", artist: "M83", album: "", duration: 243, artworkURL: nil)
+        state.setTrack(track, lyrics: [LyricLine(id: 0, timestamp: 1, text: "Waiting in a car")])
+        state.audioSyncStatus = .idle
+        XCTAssertTrue(state.canResyncCurrentTrack)
+        XCTAssertTrue(appDelegate.validateMenuItem(item))
+
+        state.alignmentModelInstalled = false
+        XCTAssertFalse(state.canResyncCurrentTrack, "Re-sync without a model deletes the sync with no way to rebuild it")
+        XCTAssertFalse(appDelegate.validateMenuItem(item))
+        XCTAssertEqual(item.toolTip, "Download the alignment model in Settings → Audio Sync → Models.")
+
+        state.audioSyncStatus = .cached(.lyricsAlignment)
+        XCTAssertFalse(state.canResyncCurrentTrack, "A saved sync is not re-synced away while the model is missing")
+
+        state.alignmentModelInstalled = true
+        XCTAssertTrue(state.canResyncCurrentTrack, "Installing the model re-enables re-sync")
+        XCTAssertTrue(appDelegate.validateMenuItem(item))
+        XCTAssertEqual(item.toolTip, SettingsView.resyncAudioHelpText(modelInstalled: true))
+    }
+
+    func testRemovingTheLastAlignmentModelInSettingsDisablesReSync() throws {
+        let (state, _) = makeIsolatedState()
+        let models = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: models) }
+        state.audioSyncEngine = .lyricsAlignment
+        let track = TrackInfo(id: "track-1", title: "Midnight City", artist: "M83", album: "", duration: 243, artworkURL: nil)
+        state.setTrack(track, lyrics: [LyricLine(id: 0, timestamp: 1, text: "Waiting in a car")])
+        let compiled = models.appendingPathComponent(AlignerModelVariant.neuralEngine.compiledName, isDirectory: true)
+        try FileManager.default.createDirectory(at: compiled, withIntermediateDirectories: true)
+
+        let installed = SettingsView.publishInstalledAligners(to: state, in: models)
+        XCTAssertEqual(installed.variants, [.neuralEngine])
+        XCTAssertTrue(state.canResyncCurrentTrack)
+
+        try FileManager.default.removeItem(at: compiled)
+        let removed = SettingsView.publishInstalledAligners(to: state, in: models)
+        XCTAssertTrue(removed.variants.isEmpty)
+        XCTAssertFalse(state.canResyncCurrentTrack, "Removing the last model mid-track must disable Re-sync")
+    }
+
     func testOutputLatencyDelaysDisplayWithoutChangingTrackPosition() {
         let (state, ud) = makeIsolatedState()
 
