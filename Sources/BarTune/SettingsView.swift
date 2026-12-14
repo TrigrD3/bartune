@@ -933,14 +933,7 @@ struct SettingsView: View {
                 }
 
                 if state.audioSyncEngine != .off {
-                    HStack {
-                        Text("Status")
-                        Spacer()
-                        Text(state.audioSyncStatus.label)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
+                    AudioSyncStatusRow(status: state.audioSyncStatus)
 
                     HStack {
                         if case .permissionRequired = state.audioSyncStatus {
@@ -1865,6 +1858,20 @@ struct MenuBarPetPreviewStrip: View {
             )
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(SettingsAccessibility.menuBarPetPreviewLabel(character: state.menuBarPetCharacter))
+        }
+    }
+}
+
+struct AudioSyncStatusRow: View {
+    let status: AudioSyncStatus
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("Status")
+            Spacer()
+            Text(status.label)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
         }
     }
 }
