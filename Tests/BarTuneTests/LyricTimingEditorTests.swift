@@ -1817,6 +1817,15 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertFalse(pastEnd.isActive)
         XCTAssertEqual(pastEnd.sweepFraction, 1.0, accuracy: 0.001)
     }
+
+    func testClampedTimedWordXKeepsFirstWordInsideLineClip() {
+        let edgeWord = TimelineLayoutMath.clampedTimedWordX(wordX: 40.0, lineMinX: 40.0)
+        XCTAssertEqual(edgeWord, 44.0, accuracy: 0.001)
+        let nearEdgeWord = TimelineLayoutMath.clampedTimedWordX(wordX: 42.0, lineMinX: 40.0)
+        XCTAssertEqual(nearEdgeWord, 44.0, accuracy: 0.001)
+        let laterWord = TimelineLayoutMath.clampedTimedWordX(wordX: 100.0, lineMinX: 40.0)
+        XCTAssertEqual(laterWord, 100.0, accuracy: 0.001)
+    }
 }
 
 private final class NoopAudioCapture: AudioCaptureProviding {

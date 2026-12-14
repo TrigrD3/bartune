@@ -3241,6 +3241,10 @@ enum TimelineLayoutMath {
         max(lineStart + 0.01, originEnd + deltaSeconds)
     }
 
+    static func clampedTimedWordX(wordX: CGFloat, lineMinX: CGFloat) -> CGFloat {
+        max(wordX, lineMinX + 4)
+    }
+
     static func wordDuration(
         word: EditableWord,
         wordStart: Double,
@@ -3797,7 +3801,7 @@ private struct LyricTimelinePane: View {
     }
 }
 
-private struct ViewportTimelineCanvas: View {
+struct ViewportTimelineCanvas: View {
     let lines: [EditableLine]
     let nextLaterByStart: [Double: Double]
     let nextWordStartsByLine: [UUID: [Double?]]
@@ -4020,13 +4024,14 @@ private struct ViewportTimelineCanvas: View {
 
                 var wordTicks = Path()
                 for (slot, span) in timedSpans.enumerated() {
-                    let wordX = screenX(for: span.start)
+                    let rawWordX = screenX(for: span.start)
+                    let wordX = TimelineLayoutMath.clampedTimedWordX(wordX: rawWordX, lineMinX: rect.minX)
                     let nextX: CGFloat = if slot + 1 < timedSpans.count {
                         min(screenX(for: timedSpans[slot + 1].start), max(screenX(for: span.end), wordX + 12))
                     } else {
                         min(rect.maxX - 8, max(screenX(for: span.end), wordX + 12))
                     }
-                    if slot > 0, wordX > rect.minX + 2, wordX < rect.maxX - 8 {
+                    if slot > 0, rawWordX > rect.minX + 2, wordX < rect.maxX - 8 {
                         wordTicks.move(to: CGPoint(x: wordX, y: rect.minY + 4))
                         wordTicks.addLine(to: CGPoint(x: wordX, y: rect.maxY - 4))
                     }
