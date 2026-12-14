@@ -1292,6 +1292,19 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         processor.receive(batchAudio)
         XCTAssertEqual(deliveredCount.withValue { $0 }, 0)
     }
+
+    func testAggregateDeviceHoldsOnlyTheTapAndNoInputDevice() throws {
+        let description = LiveProcessTapBackend.aggregateDeviceDescription(tapUID: "tap-uid", aggregateUID: "aggregate-uid")
+
+        XCTAssertNil(description[kAudioAggregateDeviceSubDeviceListKey], "A sub-device with input streams would start its microphone")
+        XCTAssertNil(description[kAudioAggregateDeviceMainSubDeviceKey])
+        XCTAssertNil(description[kAudioAggregateDeviceClockDeviceKey])
+        XCTAssertEqual(description[kAudioAggregateDeviceIsPrivateKey] as? Bool, true)
+        XCTAssertEqual(description[kAudioAggregateDeviceUIDKey] as? String, "aggregate-uid")
+        let taps = try XCTUnwrap(description[kAudioAggregateDeviceTapListKey] as? [[String: Any]])
+        XCTAssertEqual(taps.count, 1)
+        XCTAssertEqual(taps.first?[kAudioSubTapUIDKey] as? String, "tap-uid")
+    }
 }
 
 // MARK: - Test Doubles

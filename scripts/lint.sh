@@ -2,7 +2,7 @@
 # Usage: lint.sh [--format-only | --lint-only | --repo-only [--staged] | --files [path ...]]
 # --files lints only the given Swift files, or with no paths the ones changed since HEAD
 # (staged, unstaged or untracked), with the same SwiftFormat and SwiftLint config.
-# --repo-only runs the repository checks (CLAUDE.md map, minimum macOS), which need only bash and git;
+# --repo-only runs the repository checks (CLAUDE.md map, minimum macOS, no microphone usage description), which need only bash and git;
 # --staged checks what the next commit holds instead of the working tree.
 # With no flags, also checks Swift compiler SendableClosureCaptures errors.
 set -euo pipefail
@@ -19,6 +19,14 @@ run_repo_checks() {
     bash "$SCRIPT_DIR/check-claude-map.sh" "$@" || status=1
     echo "==> Checking stated minimum macOS versions..."
     bash "$SCRIPT_DIR/check-min-macos.sh" "$@" || status=1
+    echo "==> Checking that nothing asks for the microphone..."
+    local grep_scope=()
+    [[ "${1:-}" == "--staged" ]] && grep_scope=(--cached)
+    # BarTune never uses a mic, so it never declares a microphone usage description.
+    if git -C "$ROOT_DIR" grep -n ${grep_scope[@]+"${grep_scope[@]}"} NSMicrophoneUsageDescription -- ':!scripts/lint.sh' ':!CLAUDE.md'; then
+        echo "lint.sh: BarTune never uses the microphone; remove NSMicrophoneUsageDescription." >&2
+        status=1
+    fi
     return "$status"
 }
 

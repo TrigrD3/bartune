@@ -135,6 +135,13 @@ custom_rules:
     message: "Use MainModeScheduling.scheduledTimer(...) or .receive(on: MainModeScheduling.scheduler) in MainModeScheduling.swift: .default-mode timers and RunLoop.main deliveries stop while a menu is open."
     severity: error
 
+  no_microphone_input:
+    name: "No microphone input"
+    included: 'Sources/.*\.swift'
+    regex: '\binputNode\b|AVCaptureDevice|AVCaptureSession|AVAudioRecorder|AudioQueueNewInput|kAudioHardwarePropertyDefault(System)?InputDevice|kAudioOutputUnitProperty_EnableIO|kAudioAggregateDevice(SubDeviceList|MainSubDevice|ClockDevice)Key'
+    message: "BarTune never opens a microphone: it hears the player only through a process tap whose aggregate device holds the tap alone. Opening an input (or adding a sub-device, which can carry a headset's input) switches Bluetooth earbuds to call quality."
+    severity: error
+
   tests_shared_wait:
     name: "One wait helper in tests"
     included: 'Tests/.*\.swift'
