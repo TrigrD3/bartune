@@ -1103,6 +1103,30 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         await assertStaysTrue(for: .milliseconds(50)) { controller.currentTrack == beforeTearDownTrack }
     }
 
+    func testIsFullscreenHiddenFollowsSpaceTypeWhenMenuBarGapPersists() {
+        let gapScreen = MenuBarPetWindowController.PetScreenMetrics(
+            frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 870)
+        )
+        XCTAssertFalse(MenuBarPetWindowController.isFullscreenHidden(hideInFullscreen: true, screen: gapScreen))
+
+        let fullscreenGapScreen = MenuBarPetWindowController.PetScreenMetrics(
+            frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 870),
+            isFullscreenSpace: true
+        )
+        XCTAssertTrue(MenuBarPetWindowController.isFullscreenHidden(hideInFullscreen: true, screen: fullscreenGapScreen))
+        XCTAssertFalse(MenuBarPetWindowController.isFullscreenHidden(hideInFullscreen: false, screen: fullscreenGapScreen))
+
+        let notched = MenuBarPetWindowController.PetScreenMetrics(
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 945),
+            auxiliaryTopLeftArea: NSRect(x: 0, y: 945, width: 650, height: 37),
+            isFullscreenSpace: true
+        )
+        XCTAssertFalse(MenuBarPetWindowController.isFullscreenHidden(hideInFullscreen: true, screen: notched))
+    }
+
     func testMenuBarPetWindowControllerAvoidsLiveOverlayShowHideMoveAndZeroSpace() async throws {
         let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
