@@ -1525,6 +1525,31 @@ final class LyricTimingEditorModel: ObservableObject {
         statusMessage = "Loaded \(session.lines.count) lines. Click Stamp Lines to time them."
     }
 
+    @Published var showPasteSheet = false
+    @Published var pasteBuffer = ""
+    @Published var showPasteReplaceConfirmation = false
+
+    func openPasteSheet() {
+        pasteBuffer = session.lines.map(\.text).joined(separator: "\n")
+        showPasteSheet = true
+    }
+
+    func loadPastedLines() {
+        let hasExistingTimings = hasPendingChanges
+            || session.lines.contains(where: { $0.timestamp != nil })
+        if hasExistingTimings {
+            showPasteReplaceConfirmation = true
+        } else {
+            pastePlainLyrics(pasteBuffer)
+            showPasteSheet = false
+        }
+    }
+
+    func replaceWithPastedLines() {
+        pastePlainLyrics(pasteBuffer)
+        showPasteSheet = false
+    }
+
     func updateLineText(at index: Int, to newText: String) {
         if isEditingField {
             let lineId = session.lines.indices.contains(index) ? session.lines[index].id : nil
@@ -1617,9 +1642,6 @@ struct LyricTimingEditorView: View {
 
     let state: LyricsState
     @ObservedObject var model: LyricTimingEditorModel
-    @State private var showPasteSheet = false
-    @State private var showPasteReplaceConfirmation = false
-    @State private var pasteBuffer = ""
     @State private var trackPendingDeletion: TrackInfo?
     @State private var pendingOverwriteSave: LyricTimingEditorModel.PendingCustomSave?
     @State private var pendingSourceSwitch: TrackLyricSource?
@@ -1669,7 +1691,7 @@ struct LyricTimingEditorView: View {
             }
         }
         .frame(minWidth: 700, minHeight: 520)
-        .sheet(isPresented: $showPasteSheet) {
+        .sheet(isPresented: $model.showPasteSheet) {
             pasteLyricsSheet
         }
         .alert(
@@ -2089,8 +2111,7 @@ struct LyricTimingEditorView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("Paste Lyrics…") {
-                    pasteBuffer = model.session.lines.map(\.text).joined(separator: "\n")
-                    showPasteSheet = true
+                    model.openPasteSheet()
                 }
                 .controlSize(.small)
                 Button {
@@ -2111,8 +2132,7 @@ struct LyricTimingEditorView: View {
                     Text("No lyrics loaded for this track.")
                         .foregroundStyle(.secondary)
                     Button("Paste Lyrics…") {
-                        pasteBuffer = ""
-                        showPasteSheet = true
+                        model.openPasteSheet()
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -2423,7 +2443,7 @@ struct LyricTimingEditorView: View {
             Text("Each line becomes a lyric line. Clears current timings.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            TextEditor(text: $pasteBuffer)
+            TextEditor(text: $model.pasteBuffer)
                 .font(.body)
                 .frame(minHeight: 260)
                 .overlay(
@@ -2433,30 +2453,18 @@ struct LyricTimingEditorView: View {
             HStack {
                 Spacer()
                 Button("Cancel") {
-                    showPasteSheet = false
+                    model.showPasteSheet = false
                 }
                 .keyboardShortcut(.cancelAction)
-                Button("Load Lines") {
-                    let hasExistingTimings = model.hasPendingChanges
-                        || model.session.lines.contains(where: { $0.timestamp != nil })
-                    if hasExistingTimings {
-                        showPasteReplaceConfirmation = true
-                    } else {
-                        model.pastePlainLyrics(pasteBuffer)
-                        showPasteSheet = false
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(pasteBuffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Load Lines", action: model.loadPastedLines)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.pasteBuffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(16)
         .frame(width: 460, height: 380)
-        .alert("Replace Existing Lyrics?", isPresented: $showPasteReplaceConfirmation) {
-            Button("Replace", role: .destructive) {
-                model.pastePlainLyrics(pasteBuffer)
-                showPasteSheet = false
-            }
+        .alert("Replace Existing Lyrics?", isPresented: $model.showPasteReplaceConfirmation) {
+            Button("Replace", role: .destructive, action: model.replaceWithPastedLines)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Replaces all lines and timings in the editor.")
