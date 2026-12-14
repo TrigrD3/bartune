@@ -27,6 +27,9 @@ final class LyricsStateTests: XCTestCase {
         let action = NSSelectorFromString("resyncAudio")
         let item = NSMenuItem(title: "Re-sync Audio", action: action, keyEquivalent: "")
         item.target = appDelegate
+        var presentationActions: [WindowPresentation.Action] = []
+        appDelegate.presentation = WindowPresentation(staysInBackground: false)
+        appDelegate.presentation.perform = { action, _ in presentationActions.append(action) }
 
         state.audioSyncEngine = .lyricsAlignment
         state.setTrack(nil, lyrics: [])
@@ -79,6 +82,7 @@ final class LyricsStateTests: XCTestCase {
         appDelegate.perform(action)
         XCTAssertEqual(resyncCount, 0, "Cancelling the confirmation keeps the saved sync")
         XCTAssertEqual(confirmMessages.count, 1)
+        XCTAssertEqual(presentationActions, [.activateApp], "The confirmation must open in front of the user's app")
         XCTAssertTrue(confirmMessages[0].contains("Midnight City — M83"))
 
         appDelegate.confirmResyncAudio = { message in

@@ -825,8 +825,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         state.offsetSeconds = 0.0
     }
 
+    var presentation = WindowPresentation.current
+
     var confirmResyncAudio: (String) -> Bool = { message in
-        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Re-sync Audio?"
@@ -842,6 +843,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             title: pendingTrack.title,
             artist: pendingTrack.artist
         )
+        presentation.activateForAlert()
         guard confirmResyncAudio(message) else { return }
         SettingsView.resyncAudioIfTrackMatches(pendingTrackId: pendingTrack.id, in: state)
     }

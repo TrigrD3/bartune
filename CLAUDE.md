@@ -46,6 +46,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   AlbumArtColorExtractor.swift # Dominant/accent color extraction from album artwork
   Romanizer.swift          # Offline Japanese → Romaji conversion via CFStringTokenizer, plus kana readings for kanji the aligner model does not know
   SettingsView.swift       # SwiftUI Settings window
+  WindowPresentation.swift # How Settings, the timing editor and the Re-sync Audio alert come forward; debug `BARTUNE_BACKGROUND_WINDOWS=1` (verify-bartune) keeps them behind the owner's app, never activating or taking key focus
   StorageSettingsView.swift # Settings → Storage: cache summary, clear actions, and the cached songs list (a lazy `List`) with Up to Date / Outdated audio-sync badges and an All | Outdated filter; observes only the cache stats, not `LyricsState`
   AppUpdater.swift         # GitHub Releases update check & DMG download, verified by SHA-256 and the release's Ed25519 `.sig` against a built-in public key (About tab)
   AppInstaller.swift       # Install & Relaunch: mounts the verified DMG, swaps BarTune.app in place (not for Homebrew installs)
@@ -129,6 +130,8 @@ git config core.hooksPath scripts/hooks
 # Redirect to a file (`> /tmp/run.log 2>&1`) or enable `set -o pipefail` instead.
 swift build
 swift test
+# On a Mac someone is using: keeps the editor and Settings tests from bringing the test runner to the front
+BARTUNE_BACKGROUND_WINDOWS=1 swift test
 
 # Score audio sync against annotated songs (opt-in, skipped without the env var; needs the
 # Lyrics Alignment model installed). Run it on main and on a branch to compare an audio sync change.

@@ -2873,6 +2873,8 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
     private var keyMonitor: Any?
 
     var presentCloseSheet: ((NSAlert, NSWindow, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
+    var presentation = WindowPresentation.current
+    var runCloseAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
 
     init(
         state: LyricsState,
@@ -2903,8 +2905,7 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
 
     func show() {
         if let existing = window {
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            presentation.present(existing)
             return
         }
 
@@ -2935,8 +2936,7 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.center()
-        win.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        presentation.present(win)
 
         self.window = win
         installKeyMonitor()
@@ -2981,14 +2981,14 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
     func confirmDiscardUnsavedChangesIfNeeded() -> Bool {
         guard let model, model.hasPendingChanges else { return true }
         if window?.attachedSheet != nil {
-            window?.makeKeyAndOrderFront(nil)
+            presentation.refocus(window)
             return false
         }
         let alert = EditorUnsavedChangesAlert.makeAlert(replacesExistingCustom: model.hasCustomLyrics)
-        let choice = EditorCloseChoice(modalResponse: alert.runModal())
+        let choice = EditorCloseChoice(modalResponse: runCloseAlert(alert))
         let mayClose = EditorUnsavedChangesAlert.shouldClose(for: choice, save: savePendingChangesForClose)
         if choice == .save, !mayClose {
-            window?.makeKeyAndOrderFront(nil)
+            presentation.refocus(window)
         }
         return mayClose
     }

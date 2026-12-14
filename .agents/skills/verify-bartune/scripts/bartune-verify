@@ -32,7 +32,7 @@ usage: bartune-verify <command> [args]
   doctor                 is BarTune Dev healthy and isolated? read-only; exit 1 on a failure
   menu                   the status menu as text: one item per line, ✓ checked, (off) disabled
   click <item> [<sub>]   choose a status menu item, e.g. click "Hover Mode" "Hide Entire Bar"
-  open-menu | close-menu open the status menu and leave it open (for shot menu), or close it with Escape
+  open-menu | close-menu open the status menu and leave it open (for shot menu; it takes keystrokes while open), or close it
   wait-fixture <s>       sleep until the fixture track is <s> seconds in, give or take a second
   windows                BarTune Dev's on-screen windows: id, layer, alpha, x, y, width, height, title
   describe [<title>]     accessibility outline of a BarTune Dev window (default: its first titled window)
@@ -105,6 +105,17 @@ fullscreen_note() {
     fi
 }
 
+front_pid() {
+    osascript -e 'tell application "System Events" to get unix id of first process whose frontmost is true' 2> /dev/null || true
+}
+
+require_not_front() {
+    local front
+    front="$(front_pid)"
+    [[ -n "$front" ]] || die "could not read the frontmost app from System Events"
+    [[ "$front" != "$PID" ]] || die "BarTune Dev took focus from the owner's app; this is a bug: report it, then run: bartune-verify cleanup"
+}
+
 stop_if_fullscreen() {
     local reason
     reason="$(fullscreen_note)"
@@ -157,7 +168,8 @@ cmd_launch() {
     installed_pids > "$RUN/installed-pids"
     date '+%Y-%m-%d %H:%M:%S' > "$RUN/launched-at"
 
-    local args=(-n -g --stdout "$RUN/stdout.log" --stderr "$RUN/stderr.log" --env "CFFIXED_USER_HOME=$RUN/home")
+    local args=(-n -g --stdout "$RUN/stdout.log" --stderr "$RUN/stderr.log" --env "CFFIXED_USER_HOME=$RUN/home"
+        --env "BARTUNE_BACKGROUND_WINDOWS=1")
     if [[ "$live" == 0 ]]; then
         args+=(--env "BARTUNE_DEBUG_FIXTURE=$FIXTURE")
     fi
@@ -191,6 +203,7 @@ cmd_launch() {
     local title
     title="$(ax 'get name of menu item 1 of menu 1 of menu bar item 1 of menu bar 2')"
     [[ "$live" == 1 || "$title" == "$FIXTURE_SUMMARY" ]] || die "status menu shows '$title', expected '$FIXTURE_SUMMARY'"
+    require_not_front
     note "BarTune Dev running: PID $PID, $([[ "$live" == 0 ]] && echo "fixture track" || echo "live players")"
     note "Evidence: $VERIFY_DIR/evidence/$run_id"
 }
@@ -218,6 +231,16 @@ cmd_doctor() {
         return 1
     fi
     pass "process $PID runs $EXE"
+
+    local front
+    front="$(front_pid)"
+    if [[ -z "$front" ]]; then
+        fail "could not read the frontmost app from System Events"
+    elif [[ "$front" == "$PID" ]]; then
+        fail "BarTune Dev is the frontmost app; it must stay behind the owner's app"
+    else
+        pass "BarTune Dev is not the frontmost app"
+    fi
 
     local bundle
     bundle="$(ax 'get bundle identifier' 2> /dev/null || true)"
@@ -324,15 +347,16 @@ cmd_close_menu() {
 
 cmd_click() {
     [[ $# -ge 1 ]] || die "usage: bartune-verify click <item> [<submenu item>]"
-    cmd_open_menu
+    require_pid
+    stop_if_fullscreen
+    status_menu_reachable || die "no status item in the menu bar"
     if [[ $# -ge 2 ]]; then
-        ax 'click menu item (item 2 of argv) of menu 1 of menu bar item 1 of menu bar 2' "$1" > /dev/null
-        sleep 0.5
-        ax 'click menu item (item 3 of argv) of menu 1 of menu item (item 2 of argv) of menu 1 of menu bar item 1 of menu bar 2' "$1" "$2" > /dev/null
+        ax 'perform action "AXPress" of menu item (item 3 of argv) of menu 1 of menu item (item 2 of argv) of menu 1 of menu bar item 1 of menu bar 2' "$1" "$2" > /dev/null
     else
-        ax 'click menu item (item 2 of argv) of menu 1 of menu bar item 1 of menu bar 2' "$1" > /dev/null
+        ax 'perform action "AXPress" of menu item (item 2 of argv) of menu 1 of menu bar item 1 of menu bar 2' "$1" > /dev/null
     fi
     sleep 0.5
+    require_not_front
 }
 
 cmd_wait_fixture() {
@@ -375,6 +399,7 @@ cmd_press() {
     ensure_ax
     "$AX_BIN" press "$PID" "$1" "$2"
     sleep 0.5
+    require_not_front
 }
 
 cmd_shot() {
@@ -442,12 +467,9 @@ cmd_quit() {
         note "BarTune Dev is not running"
         return 0
     fi
-    (
-        cmd_open_menu
-        ax 'with timeout of 3 seconds
-    click menu item "Quit BarTune" of menu 1 of menu bar item 1 of menu bar 2
-end timeout' > /dev/null
-    ) 2> /dev/null || true
+    ax 'with timeout of 3 seconds
+    perform action "AXPress" of menu item "Quit BarTune" of menu 1 of menu bar item 1 of menu bar 2
+end timeout' > /dev/null 2>&1 || true
     local _
     for _ in $(seq 1 25); do
         [[ -z "$(dev_pid)" ]] && break
