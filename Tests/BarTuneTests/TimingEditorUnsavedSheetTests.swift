@@ -11,7 +11,7 @@ final class TimingEditorUnsavedSheetTests: XCTestCase {
         XCTAssertEqual(alert.messageText, "Save changes before closing?")
         XCTAssertEqual(
             alert.informativeText,
-            "Your unsaved lyric text and timing edits will be lost if you don't save."
+            "Unsaved edits will be lost if you don't save."
         )
         XCTAssertEqual(alert.buttons.map(\.title), ["Save", "Cancel", "Don't Save"])
 
@@ -21,7 +21,7 @@ final class TimingEditorUnsavedSheetTests: XCTestCase {
 
         let replaceAlert = EditorUnsavedChangesAlert.makeAlert(replacesExistingCustom: true)
         XCTAssertEqual(replaceAlert.informativeText, EditorUnsavedChangesAlert.replaceCustomInformativeText)
-        XCTAssertTrue(replaceAlert.informativeText.contains("replaces your saved Custom timing"))
+        XCTAssertTrue(replaceAlert.informativeText.contains("replaces your saved Custom lyrics"))
     }
 
     func testModalResponseMapsToExpectedCloseChoice() {

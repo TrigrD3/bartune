@@ -1463,7 +1463,7 @@ final class LyricTimingEditorModel: ObservableObject {
     func prepareCustomSave() -> PendingCustomSave? {
         guard let track = activeTrack else { return nil }
         guard cachedCustomRecord?.trackId == track.id else {
-            statusMessage = "Checking for saved Custom timing. Please save again when the check finishes."
+            statusMessage = "Checking for saved Custom lyrics. Save again when the check finishes."
             return nil
         }
         let unstamped = session.unstampedLineNumbers
@@ -1491,7 +1491,7 @@ final class LyricTimingEditorModel: ObservableObject {
     func commitCustomSave(_ pending: PendingCustomSave) -> Bool {
         guard activeTrack?.id == pending.track.id else { return false }
         guard draftRevision == pending.draftRevision else {
-            statusMessage = "The draft changed. Please save again to use the current timing."
+            statusMessage = "The draft changed. Save again to use the current timing."
             return false
         }
         let hadPendingRefresh = pendingAutomaticRefresh
@@ -1515,11 +1515,11 @@ final class LyricTimingEditorModel: ObservableObject {
             appliedSource = .custom
             loadedRawLines = state.rawLyricLines
             baselineLines = session.lines
-            statusMessage = "Saved Custom timing (\(pending.lines.count) lines)."
+            statusMessage = "Saved Custom lyrics (\(pending.lines.count) lines)."
             return true
         } catch {
             isCommittingSave = false
-            let errorMessage = "Could not save Custom timing: \(error.localizedDescription)"
+            let errorMessage = "Couldn't save Custom lyrics: \(error.localizedDescription)"
             pendingAutomaticRefresh = hadPendingRefresh
             if pendingAutomaticRefresh {
                 applyAutomaticRefreshIfEligible()
@@ -1563,7 +1563,7 @@ final class LyricTimingEditorModel: ObservableObject {
         }
         refreshPreviewLanguage()
         selectedLineId = session.lines.first?.id
-        statusMessage = "Loaded \(session.lines.count) lines. Press Stamp Lines to time them."
+        statusMessage = "Loaded \(session.lines.count) lines. Click Stamp Lines to time them."
     }
 
     func updateLineText(at index: Int, to newText: String) {
@@ -1730,8 +1730,8 @@ struct LyricTimingEditorView: View {
             }
         } message: { capturedTrack in
             Text(
-                "This removes your saved Custom timing for \(capturedTrack.title). "
-                    + "Fetched lyrics and automatic audio sync records will not be affected."
+                "Deletes your Custom lyrics for \"\(capturedTrack.title)\". "
+                    + "Fetched lyrics and audio sync are kept."
             )
         }
         .alert(
@@ -1751,7 +1751,7 @@ struct LyricTimingEditorView: View {
             }
         } message: { pending in
             Text(
-                "This permanently replaces your previously saved Custom timing for \(pending.track.title)."
+                "Permanently replaces your saved Custom lyrics for \"\(pending.track.title)\"."
             )
         }
         .alert(
@@ -1771,7 +1771,7 @@ struct LyricTimingEditorView: View {
             }
         } message: { targetSource in
             Text(
-                "Switching to \(targetSource.title) will discard your unsaved lyric text and timing edits."
+                "Switching to \(targetSource.title) discards your unsaved edits."
             )
         }
         .alert(
@@ -1794,7 +1794,7 @@ struct LyricTimingEditorView: View {
             }
         } message: { pending in
             Text(
-                "Loading \(pending.destinationTrack.title) will discard your unsaved lyric text and timing edits."
+                "Loading \"\(pending.destinationTrack.title)\" discards your unsaved edits."
             )
         }
         .onChange(of: model.pendingNewTrack) { newPending in
@@ -1820,7 +1820,7 @@ struct LyricTimingEditorView: View {
                 lineIdPendingClearWords = nil
             }
         } message: { _ in
-            Text("This removes all word timestamps on the selected line.")
+            Text("Removes all word timings on this line.")
         }
         .alert(
             "Delete Lyric Line?",
@@ -1983,7 +1983,7 @@ struct LyricTimingEditorView: View {
                     Button {
                         model.session.stopStamping()
                     } label: {
-                        Label("Stop Line Pass", systemImage: "stop.circle.fill")
+                        Label("Stop Stamping", systemImage: "stop.circle.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
@@ -1992,8 +1992,9 @@ struct LyricTimingEditorView: View {
                         let startIndex = model.selectedLineIndex ?? 0
                         model.session.beginLinePass(from: startIndex)
                     } label: {
-                        Label("Stamp Lines (Space)", systemImage: "hand.tap")
+                        Label("Stamp Lines", systemImage: "hand.tap")
                     }
+                    .help("Press Space to stamp each line")
                     .disabled(model.session.lines.isEmpty || model.pendingNewTrack != nil)
                 }
 
@@ -2001,7 +2002,7 @@ struct LyricTimingEditorView: View {
                     Button {
                         model.session.stopStamping()
                     } label: {
-                        Label("Stop Word Pass", systemImage: "stop.circle.fill")
+                        Label("Stop Stamping", systemImage: "stop.circle.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
@@ -2011,8 +2012,9 @@ struct LyricTimingEditorView: View {
                             model.beginWordPass(forLine: idx)
                         }
                     } label: {
-                        Label("Stamp Words (Space)", systemImage: "character.cursor.ibeam")
+                        Label("Stamp Words", systemImage: "character.cursor.ibeam")
                     }
+                    .help("Press Space to stamp each word")
                     .disabled(model.selectedLineIndex == nil || model.pendingNewTrack != nil)
                 }
 
@@ -2041,20 +2043,28 @@ struct LyricTimingEditorView: View {
         .background(.bar)
     }
 
+    static func idleStampingHint(hasLines: Bool) -> String? {
+        hasLines ? "Click Stamp Lines, then press Space" : nil
+    }
+
     @ViewBuilder
     private var stampingStatusPill: some View {
         switch model.session.stampingMode {
         case .off:
-            Text("Editing mode — Space types normally")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if let idleHint = Self.idleStampingHint(hasLines: !model.session.lines.isEmpty) {
+                Text(idleHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         case .lines:
             if model.session.nextLineIndex < model.session.lines.count {
-                Text("Press Space → Line \(model.session.nextLineIndex + 1)/\(model.session.lines.count)")
+                // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+                Text("Press Space: Line \(model.session.nextLineIndex + 1)/\(model.session.lines.count)")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.orange)
             } else {
-                Text("All lines stamped — click Stop or Save")
+                // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+                Text("All lines stamped — click Stop Stamping or Save Custom")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.green)
             }
@@ -2071,7 +2081,8 @@ struct LyricTimingEditorView: View {
                             : ""
                         return hint.isEmpty ? "" : " (\(hint))"
                     }()
-                    Text("Press Space → Word \(model.session.nextWordIndex + 1)/\(words.count): \"\(nextText)\"\(romajiHint)")
+                    // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+                    Text("Press Space: Word \(model.session.nextWordIndex + 1)/\(words.count): \"\(nextText)\"\(romajiHint)")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.orange)
                 } else {
@@ -2110,7 +2121,8 @@ struct LyricTimingEditorView: View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.yellow)
-            Text("Some timestamps are out of order. Lines are kept in your order; adjust highlighted times if unintended.")
+            // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+            Text("Some timestamps are out of order. Lines are kept in your order. Check the highlighted times.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
@@ -2123,14 +2135,15 @@ struct LyricTimingEditorView: View {
     // MARK: - Lines List
 
     private var linesListPane: some View {
-        let outOfOrder = model.session.outOfOrderLineIndices()
+        let outOfOrderMessages = model.session.outOfOrderLineMessages()
         return VStack(spacing: 0) {
             HStack {
                 Text("Lines (\(model.session.lines.count))")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Paste Plain Lyrics…") {
+                // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+                Button("Paste Lyrics…") {
                     pasteBuffer = model.session.lines.map(\.text).joined(separator: "\n")
                     showPasteSheet = true
                 }
@@ -2152,7 +2165,8 @@ struct LyricTimingEditorView: View {
                 VStack(spacing: 10) {
                     Text("No lyrics loaded for this track.")
                         .foregroundStyle(.secondary)
-                    Button("Paste Plain Lyrics…") {
+                    // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+                    Button("Paste Lyrics…") {
                         pasteBuffer = ""
                         showPasteSheet = true
                     }
@@ -2170,7 +2184,8 @@ struct LyricTimingEditorView: View {
                                 isSelected: model.selectedLineId == line.id,
                                 highlight: model.playingHighlight,
                                 isNextStamp: model.session.stampingMode == .lines && model.session.nextLineIndex == index,
-                                isOutOfOrder: outOfOrder.contains(index),
+                                isOutOfOrder: outOfOrderMessages[index] != nil,
+                                outOfOrderMessage: outOfOrderMessages[index] ?? "",
                                 canSeek: true,
                                 onSelect: {
                                     model.selectedLineId = line.id
@@ -2265,7 +2280,7 @@ struct LyricTimingEditorView: View {
 
             if let idx = model.selectedLineIndex, model.session.lines.indices.contains(idx) {
                 let line = model.session.lines[idx]
-                let wordWarnings = model.session.outOfOrderWordIndices(inLine: idx)
+                let wordWarningMessages = model.session.outOfOrderWordMessages(inLine: idx)
                 let isWordStampingThisLine = model.session.stampingMode == .words(lineIndex: idx)
                 let wordRomaji = model.romanizedWordPreviews(for: line.words)
 
@@ -2283,7 +2298,8 @@ struct LyricTimingEditorView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Button(isWordStampingThisLine ? "Stop Word Pass" : "Start Word Pass") {
+                        // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+                        Button(isWordStampingThisLine ? "Stop Stamping" : "Stamp Words") {
                             if isWordStampingThisLine {
                                 model.session.stopStamping()
                             } else {
@@ -2299,7 +2315,7 @@ struct LyricTimingEditorView: View {
                         }
                         .disabled(!model.canStampSelectedLineEnd)
                         .controlSize(.small)
-                        .help("Set optional end timestamp for this line at the current playback position")
+                        .help("Set line end to current playback time")
                     }
 
                     HStack(spacing: 6) {
@@ -2335,7 +2351,8 @@ struct LyricTimingEditorView: View {
                     Divider()
 
                     if line.words.isEmpty {
-                        Text("No word timings yet. Click Start Word Pass and press Space as each word begins.")
+                        // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+                        Text("No word timings yet.\nClick Stamp Words, then press Space on each word.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .padding(.top, 4)
@@ -2350,7 +2367,8 @@ struct LyricTimingEditorView: View {
                                         romajiPreview: wordRomaji.indices.contains(wordIdx) ? wordRomaji[wordIdx] : "",
                                         highlight: model.playingHighlight,
                                         isNextStamp: isWordStampingThisLine && model.session.nextWordIndex == wordIdx,
-                                        isOutOfOrder: wordWarnings.contains(wordIdx),
+                                        isOutOfOrder: wordWarningMessages[wordIdx] != nil,
+                                        outOfOrderMessage: wordWarningMessages[wordIdx] ?? "",
                                         onSelectForStamp: {
                                             if isWordStampingThisLine {
                                                 model.session.nextWordIndex = wordIdx
@@ -2438,7 +2456,11 @@ struct LyricTimingEditorView: View {
             Image(systemName: "music.note")
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
-            Text("Play a song in Spotify, Apple Music, or a supported browser to edit its lyric timing.")
+            // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+            Text("No track playing")
+                .font(.headline)
+            // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+            Text("Play a song in Spotify, Apple Music, or a supported browser to time its lyrics.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
@@ -2448,9 +2470,11 @@ struct LyricTimingEditorView: View {
 
     private var pasteLyricsSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Paste Plain Lyrics")
+            // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+            Text("Paste Lyrics")
                 .font(.headline)
-            Text("One lyric line per line. Existing line timings in the editor will be cleared.")
+            // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
+            Text("Each line becomes a lyric line. Clears current timings.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             TextEditor(text: $pasteBuffer)
@@ -2489,7 +2513,7 @@ struct LyricTimingEditorView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This will replace all existing lyric lines, timestamps, and word timings in the editor.")
+            Text("Replaces all lines and timings in the editor.")
         }
     }
 }
@@ -2522,6 +2546,7 @@ private struct LineEditorRow: View {
     let highlight: EditorPlayingHighlight
     let isNextStamp: Bool
     let isOutOfOrder: Bool
+    let outOfOrderMessage: String
     let canSeek: Bool
     let onSelect: () -> Void
     let onSeek: () -> Void
@@ -2580,7 +2605,7 @@ private struct LineEditorRow: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.yellow)
-                    .help("Timestamp is earlier than a preceding line")
+                    .help(outOfOrderMessage)
             }
 
             VStack(alignment: .leading, spacing: 1) {
@@ -2671,6 +2696,7 @@ struct WordEditorRow: View {
     @ObservedObject var wordState: EditorPlayingWordState
     let isNextStamp: Bool
     let isOutOfOrder: Bool
+    let outOfOrderMessage: String
     let onSelectForStamp: () -> Void
     let onNudge: (Double) -> Void
     let onSetTime: (Double?) -> Void
@@ -2683,6 +2709,7 @@ struct WordEditorRow: View {
         highlight: EditorPlayingHighlight,
         isNextStamp: Bool,
         isOutOfOrder: Bool,
+        outOfOrderMessage: String = "Earlier than a preceding word",
         onSelectForStamp: @escaping () -> Void,
         onNudge: @escaping (Double) -> Void,
         onSetTime: @escaping (Double?) -> Void,
@@ -2694,6 +2721,7 @@ struct WordEditorRow: View {
         self.wordState = highlight.wordState
         self.isNextStamp = isNextStamp
         self.isOutOfOrder = isOutOfOrder
+        self.outOfOrderMessage = outOfOrderMessage
         self.onSelectForStamp = onSelectForStamp
         self.onNudge = onNudge
         self.onSetTime = onSetTime
@@ -2725,7 +2753,7 @@ struct WordEditorRow: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.caption2)
                     .foregroundStyle(.yellow)
-                    .help("Word timestamp is out of order")
+                    .help(outOfOrderMessage)
             }
 
             Button { onNudge(-0.1) } label: {
@@ -3059,9 +3087,9 @@ enum EditorCloseChoice: Equatable {
 
 enum EditorUnsavedChangesAlert {
     static let messageText = "Save changes before closing?"
-    static let informativeText = "Your unsaved lyric text and timing edits will be lost if you don't save."
+    static let informativeText = "Unsaved edits will be lost if you don't save."
     static let replaceCustomInformativeText =
-        "Saving replaces your saved Custom timing for this track. Your unsaved lyric text and timing edits will be lost if you don't save."
+        "Saving replaces your saved Custom lyrics. Closing without saving discards your edits."
     static let saveButtonTitle = "Save"
     static let cancelButtonTitle = "Cancel"
     static let dontSaveButtonTitle = "Don't Save"
@@ -3670,7 +3698,7 @@ private struct LyricTimelinePane: View {
             LiveEditorKaraokePreview(
                 state: state,
                 model: model,
-                fallbackLabel: hasVocalData ? "Vocal waveform cached" : "Play with Audio Sync on for vocal peaks"
+                fallbackLabel: hasVocalData ? "Vocal waveform ready" : "Play with Audio Sync on for vocal peaks"
             )
             .padding(.horizontal, 140)
         }
