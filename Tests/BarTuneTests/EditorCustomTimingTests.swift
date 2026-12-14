@@ -160,7 +160,7 @@ final class EditorCustomTimingTests: XCTestCase {
         let beforeEdit = try XCTUnwrap(model.prepareCustomSave())
         model.updateLineText(at: 0, to: "Revised")
         XCTAssertFalse(model.commitCustomSave(beforeEdit))
-        XCTAssertTrue(try XCTUnwrap(model.statusMessage).contains("save again"))
+        XCTAssertTrue(try XCTUnwrap(model.statusMessage).contains("Save again"))
         XCTAssertTrue(model.hasUnsavedEdits)
         model.loadCurrentTrack()
         XCTAssertTrue(model.hasCustomLyrics)

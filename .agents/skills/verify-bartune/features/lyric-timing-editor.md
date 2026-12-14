@@ -5,7 +5,7 @@ The `Lyric Timing Editor` window times lyrics by hand for the song that is playi
 ## Sub-features
 
 - `editor-open` opens the window from the status menu or from Settings → `Lyrics` → `Open Editor…`.
-- `editor-load` keeps the playing song's lines loaded on open, offers `Load Now Playing` if a new track starts over an unsaved draft, or loads pasted text (`Paste Plain Lyrics…`).
+- `editor-load` keeps the playing song's lines loaded on open, offers `Load Now Playing` if a new track starts over an unsaved draft, or loads pasted text (`Paste Lyrics…`).
 - `editor-source` picks the song's lyric source (`Source`: Default, Custom, Automatic).
 - `editor-save` saves Custom lyrics (`Save Custom`); the overlay then shows them and the lyrics offset turns off for them.
 - `editor-delete` removes Custom lyrics (`Delete Custom…`) behind a confirmation.

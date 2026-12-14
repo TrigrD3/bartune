@@ -576,38 +576,58 @@ struct LyricTimingSession: Equatable, Sendable {
 
     // MARK: - Out-of-Order Warnings
 
-    func outOfOrderLineIndices() -> Set<Int> {
-        var warnings: Set<Int> = []
+    func outOfOrderLineMessages() -> [Int: String] {
+        var warnings: [Int: String] = [:]
         var maxSeen: Double?
         for (index, line) in lines.enumerated() {
             guard let ts = line.timestamp else { continue }
-            if let maxSeen, ts < maxSeen {
-                warnings.insert(index)
-            }
+            let earlierThanPreceding = maxSeen.map { ts < $0 } ?? false
             maxSeen = max(maxSeen ?? ts, ts)
-            if let end = line.endTimestamp, end < ts {
-                warnings.insert(index)
+            let endBeforeStart = line.endTimestamp.map { $0 < ts } ?? false
+            switch (earlierThanPreceding, endBeforeStart) {
+            case (true, true):
+                warnings[index] = "Earlier than a preceding line; end time is earlier than start time"
+            case (true, false):
+                warnings[index] = "Earlier than a preceding line"
+            case (false, true):
+                warnings[index] = "End time is earlier than start time"
+            case (false, false):
+                break
+            }
+        }
+        return warnings
+    }
+
+    func outOfOrderLineIndices() -> Set<Int> {
+        Set(outOfOrderLineMessages().keys)
+    }
+
+    func outOfOrderWordMessages(inLine lineIndex: Int) -> [Int: String] {
+        let candidate = lines.indices.contains(lineIndex) ? lines[lineIndex] : nil
+        guard let line = candidate else { return [:] }
+        var warnings: [Int: String] = [:]
+        var maxSeen: Double?
+        for (index, word) in line.words.enumerated() {
+            guard let ts = word.timestamp else { continue }
+            let beforeLineStart = line.timestamp.map { ts < $0 } ?? false
+            let earlierThanPreceding = maxSeen.map { ts < $0 } ?? false
+            maxSeen = max(maxSeen ?? ts, ts)
+            switch (beforeLineStart, earlierThanPreceding) {
+            case (true, true):
+                warnings[index] = "Earlier than line start and a preceding word"
+            case (true, false):
+                warnings[index] = "Earlier than line start"
+            case (false, true):
+                warnings[index] = "Earlier than a preceding word"
+            case (false, false):
+                break
             }
         }
         return warnings
     }
 
     func outOfOrderWordIndices(inLine lineIndex: Int) -> Set<Int> {
-        guard lines.indices.contains(lineIndex) else { return [] }
-        let line = lines[lineIndex]
-        var warnings: Set<Int> = []
-        var maxSeen: Double?
-        for (index, word) in line.words.enumerated() {
-            guard let ts = word.timestamp else { continue }
-            if let lineTs = line.timestamp, ts < lineTs {
-                warnings.insert(index)
-            }
-            if let maxSeen, ts < maxSeen {
-                warnings.insert(index)
-            }
-            maxSeen = max(maxSeen ?? ts, ts)
-        }
-        return warnings
+        Set(outOfOrderWordMessages(inLine: lineIndex).keys)
     }
 
     var hasOutOfOrderWarnings: Bool {

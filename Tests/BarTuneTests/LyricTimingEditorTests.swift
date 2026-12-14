@@ -128,6 +128,39 @@ final class LyricTimingSessionTests: XCTestCase {
         XCTAssertTrue(session.hasOutOfOrderWarnings)
     }
 
+    func testOutOfOrderMessagesDistinguishLineAndWordWarningCauses() {
+        var session = LyricTimingSession(lines: [
+            LyricLine(id: 0, timestamp: 10.0, text: "First line"),
+            LyricLine(id: 1, timestamp: 12.0, text: "Second line"),
+            LyricLine(id: 2, timestamp: 14.0, text: "Third line"),
+        ])
+        session.lines.append(EditableLine(text: "Unstamped"))
+        session.setLineEndTimestamp(at: 0, to: 9.0) // end before start
+        session.setLineTimestamp(at: 1, to: 8.0) // earlier than preceding line
+        session.setLineTimestamp(at: 2, to: 8.5) // earlier than line 0
+        session.setLineEndTimestamp(at: 2, to: 7.0) // and end before start
+
+        XCTAssertEqual(session.outOfOrderLineMessages(), [
+            0: "End time is earlier than start time",
+            1: "Earlier than a preceding line",
+            2: "Earlier than a preceding line; end time is earlier than start time",
+        ])
+
+        session.lines[0].words = [
+            EditableWord(text: "before ", timestamp: 9.5), // before line start (10.0)
+            EditableWord(text: "unstamped "),
+            EditableWord(text: "ok ", timestamp: 11.0),
+            EditableWord(text: "earlier ", timestamp: 10.5), // earlier than preceding word (11.0)
+            EditableWord(text: "both", timestamp: 9.0), // before line start AND earlier than preceding word
+        ]
+        XCTAssertEqual(session.outOfOrderWordMessages(inLine: 0), [
+            0: "Earlier than line start",
+            3: "Earlier than a preceding word",
+            4: "Earlier than line start and a preceding word",
+        ])
+        XCTAssertEqual(session.outOfOrderWordMessages(inLine: 99), [:])
+    }
+
     func testTimeParsingSupportsMinutesSecondsAndCommaDecimals() {
         XCTAssertEqual(LyricTimingSession.parseTime("1:23.45"), 83.45)
         XCTAssertEqual(LyricTimingSession.parseTime("1:23,45"), 83.45)
@@ -1784,7 +1817,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let pendingFailed = try XCTUnwrap(model.prepareCustomSave())
         XCTAssertFalse(model.commitCustomSave(pendingFailed))
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 14.5, accuracy: 0.001)
-        XCTAssertTrue(try XCTUnwrap(model.statusMessage).contains("Could not save Custom timing"))
+        XCTAssertTrue(try XCTUnwrap(model.statusMessage).contains("Couldn't save Custom lyrics"))
 
         // Failing save on a dirty draft preserves the user's unsaved draft even with a pending refresh.
         model.session.setLineTimestamp(at: 0, to: 11.25)

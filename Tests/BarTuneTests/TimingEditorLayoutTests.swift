@@ -206,4 +206,21 @@ final class TimingEditorLayoutTests: XCTestCase {
             "show() must size the editor window to the default content size (#395)"
         )
     }
+
+    @MainActor
+    func testIdleStampingHintHidesWhenNoLinesAreLoaded() {
+        XCTAssertNil(LyricTimingEditorView.idleStampingHint(hasLines: false))
+        XCTAssertEqual(LyricTimingEditorView.idleStampingHint(hasLines: true), "Click Stamp Lines, then press Space")
+
+        let (emptyEditor, _) = makeEditor()
+        let emptyHosting = NSHostingView(rootView: emptyEditor.stampingBar.fixedSize())
+        emptyHosting.layoutSubtreeIfNeeded()
+
+        let (loadedEditor, loadedModel) = makeEditor()
+        loadedModel.session = LyricTimingSession(lines: [LyricLine(id: 0, timestamp: 1, text: "Hello")])
+        let loadedHosting = NSHostingView(rootView: loadedEditor.stampingBar.fixedSize())
+        loadedHosting.layoutSubtreeIfNeeded()
+
+        XCTAssertGreaterThan(loadedHosting.fittingSize.width, emptyHosting.fittingSize.width)
+    }
 }
