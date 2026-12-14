@@ -493,6 +493,7 @@ final class LyricTimingEditorModel: ObservableObject {
         } else {
             selectedLineId = session.lines.first?.id
         }
+        statusMessage = nil
         refreshPreviewLanguage()
         registerUndo(from: current, actionName: actionName)
     }

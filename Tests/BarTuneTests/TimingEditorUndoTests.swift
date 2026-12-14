@@ -37,6 +37,40 @@ final class TimingEditorUndoTests: XCTestCase {
         XCTAssertGreaterThan(model.draftRevision, undoneRevision)
     }
 
+    func testUndoAndRedoClearTheLoadedLinesStatusMessage() async throws {
+        let (_, model, _) = await makeEditor(lines: [
+            LyricLine(id: 0, timestamp: 1.0, text: "First line"),
+            LyricLine(id: 1, timestamp: 2.0, text: "Second line"),
+            LyricLine(id: 2, timestamp: 3.0, text: "Third line"),
+            LyricLine(id: 3, timestamp: 4.0, text: "Fourth line"),
+            LyricLine(id: 4, timestamp: 5.0, text: "Fifth line"),
+            LyricLine(id: 5, timestamp: 6.0, text: "Sixth line"),
+        ])
+
+        model.pastePlainLyrics("Alpha\nBeta\nGamma")
+        XCTAssertEqual(model.statusMessage, "Loaded 3 lines. Click Stamp Lines to time them.")
+
+        XCTAssertFalse(model.canRedo)
+        model.redo()
+        XCTAssertEqual(model.statusMessage, "Loaded 3 lines. Click Stamp Lines to time them.")
+
+        model.undo()
+        XCTAssertEqual(model.session.lines.map(\.text), ["First line", "Second line", "Third line", "Fourth line", "Fifth line", "Sixth line"])
+        XCTAssertNil(model.statusMessage, "Undo must clear the paste's Loaded N lines message (#418)")
+
+        let pendingSave = try XCTUnwrap(model.prepareCustomSave())
+        XCTAssertTrue(model.commitCustomSave(pendingSave))
+        XCTAssertEqual(model.statusMessage, "Saved Custom lyrics (6 lines).")
+
+        XCTAssertFalse(model.canUndo)
+        model.undo()
+        XCTAssertEqual(model.statusMessage, "Saved Custom lyrics (6 lines).")
+
+        model.redo()
+        XCTAssertEqual(model.session.lines.map(\.text), ["Alpha", "Beta", "Gamma"])
+        XCTAssertNil(model.statusMessage, "Redo must clear a stale status message when restoring lines (#418)")
+    }
+
     func testUndoAndRedoInsertAndDeleteLine() async throws {
         let (_, model, _) = await makeEditor(lines: [
             LyricLine(id: 0, timestamp: 2.0, text: "Alpha"),
