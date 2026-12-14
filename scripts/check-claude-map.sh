@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Fails when CLAUDE.md's Project Structure map and the files disagree: every file under
-# Sources/BarTune, scripts, .github/workflows and .github/scripts needs a map line, and every
-# Sources/BarTune file the map names must exist.
-# Usage: check-claude-map.sh [--staged]
-# Default: the working tree, untracked files included. --staged: what the next commit holds.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -27,7 +22,6 @@ STATUS=0
 
 while IFS= read -r path; do
     [[ -n "$path" ]] || continue
-    # Test files are covered by the line of the script they test.
     [[ "$path" == *.test.mjs || "$path" == scripts/test_* ]] && continue
     base="$(sed 's/[][\.*^$+?(){}|]/\\&/g' <<< "${path##*/}")"
     if ! grep -qE "(^|[[:space:]/])${base}([[:space:]]|$)" <<< "$MAP"; then

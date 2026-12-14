@@ -46,7 +46,6 @@ extension EditableLine {
     }
 }
 
-/// A timeline block VoiceOver can reach and move, placed where the canvas draws it.
 struct TimelineAccessibilityBlock: Identifiable, Equatable {
     enum Target: Equatable {
         case line(id: UUID)
@@ -66,20 +65,15 @@ struct TimelineAccessibilityBlock: Identifiable, Equatable {
     }
 }
 
-/// Window and control metrics for the Lyric Timing Editor, re-measured by `TimingEditorLayoutTests` (#395).
 enum LyricTimingEditorLayout {
-    /// Default editor window content size.
     static let defaultContentSize = NSSize(width: 960, height: 560)
 
-    /// `stampingBar`'s HStack spacing and per-side horizontal padding.
     static let stampingBarSpacing: CGFloat = 10
     static let stampingBarHorizontalPadding: CGFloat = 16
 
-    /// Shared width of the line, word, and line-end timestamp fields; fits the widest `formatTime` output ("99:59.99").
     static let timestampFieldWidth: CGFloat = 76
 }
 
-/// VoiceOver text and actions for the editor's small buttons and timeline blocks.
 enum TimingEditorAccessibility {
     static let nudgeStep = 0.1
 
@@ -120,7 +114,6 @@ enum TimingEditorAccessibility {
         }
     }
 
-    /// Visible line blocks, then the selected line's visible word blocks, matching what the canvas draws.
     static func timelineBlocks(
         lines: [EditableLine],
         selectedLineIndex: Int?,
@@ -186,7 +179,6 @@ enum TimingEditorAccessibility {
 }
 
 extension LyricTimingSession {
-    /// Moves a timeline block the way dragging it does: a line with its words, a word keeping its length.
     mutating func nudgeTimelineBlock(_ target: TimelineAccessibilityBlock.Target, by delta: Double) {
         switch target {
         case let .line(id):
@@ -226,13 +218,11 @@ private struct LoopModeButtonStyle: ButtonStyle {
 }
 
 private extension View {
-    /// Pads a borderless button's label to the 20 pt minimum hit area macOS recommends.
     func minimumHitArea() -> some View {
         frame(minWidth: 20, minHeight: 20).contentShape(Rectangle())
     }
 }
 
-/// Isolated observables so high-frequency active-word updates never re-render `LyricTimingEditorView.body` or unrelated line badges.
 @MainActor
 final class EditorPlayingLineState: ObservableObject {
     @Published var playingLineId: UUID?
@@ -408,7 +398,6 @@ final class LyricTimingEditorModel: ObservableObject {
         loopTimer = MainModeScheduling.scheduledTimer(timeInterval: desiredInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                // Unclamped, so checkLoop can add the lag back and get the player position exactly.
                 self.checkLoop(at: self.currentPlayerPosition() - self.heardAudioLag)
             }
         }
@@ -456,9 +445,6 @@ final class LyricTimingEditorModel: ObservableObject {
         applyUndoRedo { $0.redo() }
     }
 
-    /// Runs an undo or redo step without reloading or clearing history from inside the manager:
-    /// a refresh that lands on the baseline reloads lines and clears the stack only after the
-    /// step returns, because `removeAllActions()` mid-undo makes `undoNestedGroup` loop forever.
     private func applyUndoRedo(_ step: (UndoManager) -> Void) {
         isApplyingUndo = true
         step(undoManager)
@@ -585,8 +571,6 @@ final class LyricTimingEditorModel: ObservableObject {
     }
 
     private func applyAutomaticRefreshIfEligible() {
-        // The pending load resolves against the latest lyrics and engine setting. Starting another
-        // refresh here could cancel a source switch before its choice is persisted.
         guard !isCommittingSave, customRecordLoad == nil else { return }
         guard let currentTrack = state.currentTrack,
               currentTrack.id == activeTrack?.id
@@ -594,8 +578,6 @@ final class LyricTimingEditorModel: ObservableObject {
             pendingAutomaticRefresh = false
             return
         }
-        // Keep the refresh pending while the user has unsaved edits or an active edit/pass so
-        // undoing back to the baseline still picks up an audio-sync update that arrived in between.
         if isApplyingUndo || isEditingField || isTimelineDragging || session.stampingMode != .off || hasUnsavedEdits {
             pendingAutomaticRefresh = true
             return
@@ -659,7 +641,6 @@ final class LyricTimingEditorModel: ObservableObject {
             .sink { [weak self] newTrack in
                 guard let self else { return }
                 guard let newTrack else {
-                    // Clear any pending switch banner when playback goes idle while preserving the active draft.
                     self.pendingNewTrack = nil
                     return
                 }
@@ -670,8 +651,6 @@ final class LyricTimingEditorModel: ObservableObject {
                     return
                 }
                 if self.hasPendingChanges {
-                    // Always preserve unsaved drafts when playback changes; freeze the draft at its own
-                    // last playing position and stop any active live stamping pass until the user switches tracks.
                     if self.pendingNewTrack == nil {
                         self.pausedPlaybackPosition = self.lastPlayingPosition
                         self.isPlaying = false
@@ -802,7 +781,6 @@ final class LyricTimingEditorModel: ObservableObject {
         }
     }
 
-    /// Track time of the audio heard now, so taps stamp what the listener hears.
     func currentEditorPlaybackPosition(at now: PlaybackClock.Instant? = nil) -> Double {
         max(0.0, currentPlayerPosition(at: now) - heardAudioLag)
     }
@@ -817,15 +795,11 @@ final class LyricTimingEditorModel: ObservableObject {
         return pausedPlaybackPosition
     }
 
-    /// Track seconds the heard audio trails the live player by; seeks stay in player time.
     private var heardAudioLag: Double {
         guard scrubPreviewPosition == nil, isPlaying, state.currentTrack?.id == activeTrack?.id else { return 0.0 }
         return state.activeOutputLatencyCompensation * state.playbackRate
     }
 
-    /// Clamps seeks that would cross past the end of the active track/chapter so dragging past the
-    /// padded timeline edge cannot advance to the next track/chapter and discard unsaved edits,
-    /// while keeping all valid in-range targets (`0 ..< duration`) reachable verbatim.
     func clampedSeekPosition(_ seconds: Double) -> Double {
         let nonNegative = max(0.0, seconds)
         if let duration = activeTrack?.duration, duration.isFinite, duration > 0, nonNegative >= duration {
@@ -898,8 +872,6 @@ final class LyricTimingEditorModel: ObservableObject {
 
     static let previewFontSize: CGFloat = 11.0
 
-    /// Measured cumulative width fractions (`0...1`) for `pieces` rendered in the karaoke preview font,
-    /// cached per line so proportional fonts (e.g. `WWW iii`) sweep accurately without per-frame CoreText calls.
     func previewWordBoundaries(for lineId: UUID, pieces: [String]) -> [Double] {
         if let cached = previewBoundaryCache[lineId], cached.pieces == pieces {
             return cached.fractions
@@ -956,7 +928,6 @@ final class LyricTimingEditorModel: ObservableObject {
                 continue
             }
             let x = Double(CTLineGetOffsetForStringIndex(ctLine, clamped, nil))
-            // Advance from the line's leading edge so RTL lines progress 0 -> 1 from right to left.
             let rawFrac = abs(x - originX) / denom
             let frac = min(1.0, max(fractions[fractions.count - 1], rawFrac))
             fractions.append(frac)
@@ -996,7 +967,6 @@ final class LyricTimingEditorModel: ObservableObject {
 
     func loadCurrentTrack() {
         guard let track = state.currentTrack else {
-            // Keep any already-loaded track and session open when playback pauses or stops.
             return
         }
         let sameTrack = activeTrack?.id == track.id
@@ -1080,8 +1050,6 @@ final class LyricTimingEditorModel: ObservableObject {
             return
         }
 
-        // Only clear the previous track's session on track switch; keep existing rows intact during a
-        // same-track source switch so cancelling on an intervening edit never destroys the user's draft.
         if clearSessionBeforeLoad {
             installLines([], explicitEnds: nil)
             loadedRawLines = []
@@ -1093,7 +1061,6 @@ final class LyricTimingEditorModel: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             customRecordLoad = nil
             guard activeTrack?.id == track.id, selectedSource == source else { return }
-            // Keep overwrite detection accurate even when a new edit prevents replacing the draft.
             cachedCustomRecord = (track.id, record)
             hasCustomLyrics = record != nil
             let editedDuringLoad = draftRevision != requestRevision
@@ -1113,8 +1080,6 @@ final class LyricTimingEditorModel: ObservableObject {
         }
     }
 
-    /// Replaces the current draft only if both the draft and destination tracks still match what the
-    /// user confirmed in the destructive dialog.
     @discardableResult
     func loadConfirmedTrack(expectedDraftId: String, expectedDestinationId: String) -> Bool {
         guard activeTrack?.id == expectedDraftId,
@@ -1135,8 +1100,6 @@ final class LyricTimingEditorModel: ObservableObject {
             model.statusMessage = "Kept your edits without switching to \(source.title)."
         }
 
-        // Retained drafts load Automatic/Default caches from disk; keep those reads off the main actor,
-        // and keep current rows intact until the replacement is ready so intervening edits survive cancellation.
         let isRetainedTrack = state.currentTrack?.id != track.id
         if isRetainedTrack, source != .custom {
             customRecordLoad?.cancel()
@@ -1243,13 +1206,10 @@ final class LyricTimingEditorModel: ObservableObject {
         }
     }
 
-    /// Track-time margin before track/chapter end so the wall-clock loop timer can seek back before
-    /// the player advances even at elevated browser playback rates (up to 4x).
     private func trackEndSafetyMargin() -> Double {
         0.6 * max(1, loopPlaybackRate)
     }
 
-    /// Player time the loop must seek back before; the heard position trails it by the output latency.
     private func playerLoopCeiling() -> Double? {
         guard let duration = activeTrack?.duration, duration.isFinite, duration > 1.0 else { return nil }
         return duration - trackEndSafetyMargin()
@@ -1294,7 +1254,6 @@ final class LyricTimingEditorModel: ObservableObject {
               scrubPreviewPosition == nil,
               let range = activeLoopRange()
         else { return }
-        // Right after a loop seek the line start is still in the output path, so compare the start in player time.
         let playerPosition = position + heardAudioLag
         let pastTrackEnd = playerLoopCeiling().map { playerPosition >= $0 } ?? false
         let outOfRange = (loopMode == .line && playerPosition < range.lowerBound - 0.5) || position >= range.upperBound || pastTrackEnd
@@ -1459,7 +1418,6 @@ final class LyricTimingEditorModel: ObservableObject {
         let explicitEndIndices: Set<Int>
     }
 
-    /// Validates the draft for saving; returns the payload if valid, otherwise sets `statusMessage`.
     func prepareCustomSave() -> PendingCustomSave? {
         guard let track = activeTrack else { return nil }
         guard cachedCustomRecord?.trackId == track.id else {
@@ -1859,8 +1817,6 @@ struct LyricTimingEditorView: View {
         }
     }
 
-    // MARK: - Header
-
     private var headerBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
@@ -1920,8 +1876,6 @@ struct LyricTimingEditorView: View {
                     .accessibilityLabel("Next Track")
                     .help("Next Track")
 
-                    // Keep one Button identity across all three states so VoiceOver and keyboard focus
-                    // stay put when cycling, while a filled bezel shows Loop on without color alone.
                     Button {
                         model.cycleLoopMode()
                     } label: {
@@ -1973,9 +1927,6 @@ struct LyricTimingEditorView: View {
         .padding(.vertical, 12)
     }
 
-    // MARK: - Stamping Bar
-
-    /// Internal so `TimingEditorLayoutTests` can host the real bar (#395).
     var stampingBar: some View {
         HStack(spacing: LyricTimingEditorLayout.stampingBarSpacing) {
             HStack(spacing: LyricTimingEditorLayout.stampingBarSpacing) {
@@ -2058,12 +2009,10 @@ struct LyricTimingEditorView: View {
             }
         case .lines:
             if model.session.nextLineIndex < model.session.lines.count {
-                // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
                 Text("Press Space: Line \(model.session.nextLineIndex + 1)/\(model.session.lines.count)")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.orange)
             } else {
-                // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
                 Text("All lines stamped — click Stop Stamping or Save Custom")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.green)
@@ -2081,7 +2030,6 @@ struct LyricTimingEditorView: View {
                             : ""
                         return hint.isEmpty ? "" : " (\(hint))"
                     }()
-                    // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
                     Text("Press Space: Word \(model.session.nextWordIndex + 1)/\(words.count): \"\(nextText)\"\(romajiHint)")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.orange)
@@ -2121,7 +2069,6 @@ struct LyricTimingEditorView: View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.yellow)
-            // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
             Text("Some timestamps are out of order. Lines are kept in your order. Check the highlighted times.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -2132,8 +2079,6 @@ struct LyricTimingEditorView: View {
         .background(Color.yellow.opacity(0.08))
     }
 
-    // MARK: - Lines List
-
     private var linesListPane: some View {
         let outOfOrderMessages = model.session.outOfOrderLineMessages()
         return VStack(spacing: 0) {
@@ -2142,7 +2087,6 @@ struct LyricTimingEditorView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
                 Button("Paste Lyrics…") {
                     pasteBuffer = model.session.lines.map(\.text).joined(separator: "\n")
                     showPasteSheet = true
@@ -2165,7 +2109,6 @@ struct LyricTimingEditorView: View {
                 VStack(spacing: 10) {
                     Text("No lyrics loaded for this track.")
                         .foregroundStyle(.secondary)
-                    // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
                     Button("Paste Lyrics…") {
                         pasteBuffer = ""
                         showPasteSheet = true
@@ -2251,8 +2194,6 @@ struct LyricTimingEditorView: View {
         }
     }
 
-    // MARK: - Word Inspector
-
     private var wordInspectorPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -2298,7 +2239,6 @@ struct LyricTimingEditorView: View {
                     }
 
                     HStack(spacing: 8) {
-                        // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
                         Button(isWordStampingThisLine ? "Stop Stamping" : "Stamp Words") {
                             if isWordStampingThisLine {
                                 model.session.stopStamping()
@@ -2351,7 +2291,6 @@ struct LyricTimingEditorView: View {
                     Divider()
 
                     if line.words.isEmpty {
-                        // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
                         Text("No word timings yet.\nClick Stamp Words, then press Space on each word.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -2414,8 +2353,6 @@ struct LyricTimingEditorView: View {
         }
     }
 
-    // MARK: - Footer
-
     private var footerBar: some View {
         HStack(spacing: 10) {
             if model.hasCustomLyrics, let track = model.activeTrack {
@@ -2449,17 +2386,13 @@ struct LyricTimingEditorView: View {
         .padding(.vertical, 10)
     }
 
-    // MARK: - Empty & Paste Sheet
-
     private var emptyStateView: some View {
         VStack(spacing: 8) {
             Image(systemName: "music.note")
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
-            // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
             Text("No track playing")
                 .font(.headline)
-            // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
             Text("Play a song in Spotify, Apple Music, or a supported browser to time its lyrics.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -2470,10 +2403,8 @@ struct LyricTimingEditorView: View {
 
     private var pasteLyricsSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
             Text("Paste Lyrics")
                 .font(.headline)
-            // mutation-exempt: SwiftUI label literal; unit tests do not render LyricTimingEditorView, expires 2027-06-13, approved by @TrigrD3
             Text("Each line becomes a lyric line. Clears current timings.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -2586,7 +2517,6 @@ private struct LineEditorRow: View {
                 placeholder: "—",
                 onCommit: onSetTime,
                 onEditingChanged: { editing in
-                    // Tabbing into the field selects its line, so selection works from the keyboard.
                     if editing { onSelect() }
                     onFieldEditingChanged(editing)
                 }
@@ -2688,7 +2618,6 @@ private struct LineEditorRow: View {
     }
 }
 
-/// One word row of the word inspector; `TimingEditorLayoutTests` hosts it to pin its timestamp field width (#395).
 struct WordEditorRow: View {
     let word: EditableWord
     let wordNumber: Int
@@ -2854,13 +2783,9 @@ private struct TimestampField: View {
     }
 }
 
-/// Routes `⌘Z` / `⇧⌘Z` to `LyricTimingEditorModel` when no `NSText` field editor is first responder,
-/// without replacing the window's shared `UndoManager` that AppKit's field editor expects (`groupsByEvent == true`).
 final class LyricTimingEditorWindow: NSWindow {
     weak var undoTarget: LyricTimingEditorModel?
 
-    /// The field editor's own undo manager (typing undo) when a text view is first responder;
-    /// `nil` otherwise, in which case the action routes to the model's undo manager.
     private var textUndoManager: UndoManager? {
         (firstResponder as? NSText)?.undoManager
     }
@@ -2917,7 +2842,6 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
     private(set) var model: LyricTimingEditorModel?
     private var keyMonitor: Any?
 
-    /// Test seam for sheet presentation; defaults to `alert.beginSheetModal(for:completionHandler:)`.
     var presentCloseSheet: ((NSAlert, NSWindow, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
 
     init(
@@ -3051,7 +2975,6 @@ final class LyricTimingEditorWindowController: NSObject, NSWindowDelegate {
             guard let self, let sender else { return }
             let choice = EditorCloseChoice(modalResponse: response)
             if EditorUnsavedChangesAlert.shouldClose(for: choice, save: self.savePendingChangesForClose) {
-                // NSWindow.close() bypasses windowShouldClose(_:), closing the window directly.
                 sender.close()
             }
         }
@@ -3108,7 +3031,6 @@ enum EditorUnsavedChangesAlert {
         return alert
     }
 
-    /// Resolves whether the editor may close after the user picks an option on the unsaved-changes prompt.
     static func shouldClose(for choice: EditorCloseChoice, save: () -> Bool) -> Bool {
         switch choice {
         case .save:
@@ -3124,7 +3046,6 @@ enum EditorUnsavedChangesAlert {
 enum TimelineLayoutMath {
     static let minZoom: Double = 28.0
     static let maxZoom: Double = 160.0
-    /// Matches `LyricsState.syncActiveLine`'s `line.timestamp + 4.5` fallback for an unbounded final line.
     static let finalLineFallbackDuration: Double = 4.5
 
     static func viewportX(forTime seconds: Double, viewportStart: Double, pixelsPerSecond: Double) -> CGFloat {
@@ -3151,8 +3072,6 @@ enum TimelineLayoutMath {
         return CGRect(x: x, y: 26, width: width, height: 38)
     }
 
-    /// Computes live playback highlight and karaoke sweep fraction from the line's derived end time
-    /// rather than its inflated minimum visual block width.
     static func linePlaybackState(
         start: Double,
         end: Double,
@@ -3193,8 +3112,6 @@ enum TimelineLayoutMath {
         return shaped > 0.03 ? shaped * halfHeight * 0.92 : 0.0
     }
 
-    /// Shared horizontal visibility check used by both canvas drawing and hit testing so minimum-width
-    /// blocks extending into the viewport are drawn whenever they are draggable (and never hit when invisible).
     static func isBlockVisible(_ rect: CGRect, viewportWidth: CGFloat? = nil) -> Bool {
         guard rect.maxX >= 0 else { return false }
         if let viewportWidth {
@@ -3212,7 +3129,6 @@ enum TimelineLayoutMath {
     ) -> (index: Int, start: Double, actualEnd: Double, isResizeEdge: Bool)? {
         guard point.x >= 0, point.y >= 26, point.y <= 64 else { return nil }
         let lookup = nextLaterByStart ?? LyricTimingSession.nextLaterStartLookup(for: lines)
-        // Iterate front-to-back (reverse drawing order) so overlapping later blocks win.
         for index in lines.indices.reversed() {
             let line = lines[index]
             guard let start = line.timestamp else { continue }
@@ -3245,7 +3161,6 @@ enum TimelineLayoutMath {
         guard point.x >= 0, point.y >= 70, point.y <= 96 else { return nil }
         let words = line.words
         let nextWordStarts = LyricTimingSession.nextWordStarts(for: words)
-        // Iterate front-to-back (reverse drawing order) so overlapping later words win.
         for wordIdx in words.indices.reversed() {
             let word = words[wordIdx]
             guard let wordStart = word.timestamp else { continue }
@@ -3283,14 +3198,10 @@ enum TimelineLayoutMath {
         max(0.0, original + deltaSeconds)
     }
 
-    /// Clamps a resized line end strictly past `lineStart` without enforcing a 200 ms minimum that
-    /// would inflate imported sub-200 ms lines; visual minimums belong in `lineBlockRect`.
     static func clampedResizedEnd(lineStart: Double, originEnd: Double, deltaSeconds: Double) -> Double {
         max(lineStart + 0.01, originEnd + deltaSeconds)
     }
 
-    /// Exact playback duration for a word: preserves imported `preservedDuration` (including 0 or short
-    /// < 80 ms words) verbatim; visual minimum widths belong exclusively in `wordBlockRect`.
     static func wordDuration(
         word: EditableWord,
         wordStart: Double,
@@ -3404,7 +3315,6 @@ private struct LyricTimelinePane: View {
                 let maxStart = max(0.0, totalSeconds - visibleDuration)
 
                 VStack(spacing: 0) {
-                    // Stable gesture container stays mounted across Follow/Play mode changes so panning never drops.
                     ZStack(alignment: .topLeading) {
                         if model.followPlayback, model.isPlaying {
                             TimelineView(.animation(minimumInterval: frameInterval, paused: false)) { _ in
@@ -3617,7 +3527,6 @@ private struct LyricTimelinePane: View {
         .allowsHitTesting(false)
     }
 
-    /// Invisible stand-ins at each block's frame: VoiceOver reads them, and adjusting one nudges it by 0.1 s.
     private func timelineAccessibilityBlocks(
         viewportWidth: CGFloat,
         canvasHeight: CGFloat,
@@ -3917,7 +3826,6 @@ private struct ViewportTimelineCanvas: View {
         let midY = laneTop + laneHeight / 2
         let halfH = laneHeight / 2
 
-        // Dual-band rendering: muted outer full-mix min/max peaks + bright centre-isolated vocal band.
         let targetBinSeconds = max(VocalEnvelope.frameSeconds, 1.5 / pixelsPerSecond)
         let framesPerBin = max(1, Int((targetBinSeconds / VocalEnvelope.frameSeconds).rounded()))
         let barWidth = max(1.0, min(2.0, CGFloat(Double(framesPerBin) * VocalEnvelope.frameSeconds * pixelsPerSecond)))
@@ -3936,7 +3844,6 @@ private struct ViewportTimelineCanvas: View {
             let hasPeakData = segment.minPeaks.count == segment.levels.count
                 && segment.maxPeaks.count == segment.levels.count
 
-            // Auto-gain to the visible peak and compute visible vocal dB floor/ceiling in one pass.
             var visiblePeak: Float = 0.05
             var lo: Float = 0
             var hi: Float = -100
@@ -4031,7 +3938,6 @@ private struct ViewportTimelineCanvas: View {
                 with: .color(isSelected ? .accentColor.opacity(0.24) : (isActive ? .accentColor.opacity(0.14) : .secondary.opacity(0.16)))
             )
 
-            // Smooth live karaoke sweep fill across the active line block.
             if playbackState.sweepFraction > 0 {
                 let sweepRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width * CGFloat(playbackState.sweepFraction), height: rect.height)
                 var sweepCtx = context
@@ -4045,7 +3951,6 @@ private struct ViewportTimelineCanvas: View {
                 lineWidth: isSelected || isActive ? 1.5 : 1
             )
 
-            // Right-edge resize grip indicator
             let gripRect = CGRect(x: rect.maxX - 4, y: rect.minY + 10, width: 2, height: 18)
             context.fill(Path(roundedRect: gripRect, cornerRadius: 1), with: .color(.primary.opacity(0.25)))
 
@@ -4258,7 +4163,6 @@ struct KaraokePreviewText: View {
             .font(.system(size: LyricTimingEditorModel.previewFontSize, weight: .medium))
             .lineLimit(1)
 
-        // The proposed size sets the viewport. Both text layers and the mask use the full line width.
         label.hidden()
             .overlay(alignment: readingEdge) {
                 label.fixedSize()
@@ -4332,7 +4236,6 @@ extension LyricTimingEditorModel {
             }
 
             display = pieces.joined()
-            // A single leading-edge mask can only follow non-overlapping stamps that advance in text order.
             if zip(timedSpans, timedSpans.dropFirst()).allSatisfy({ $0.start <= $1.start && $0.end <= $1.start + 0.001 }) {
                 progress = Self.wordLevelProgress(
                     at: pos,

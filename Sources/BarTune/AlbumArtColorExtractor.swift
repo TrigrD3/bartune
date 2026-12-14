@@ -14,7 +14,6 @@ struct ExtractedAlbumColors: Sendable {
         accentNSColor(increaseContrast: false)
     }
 
-    /// With Increase Contrast, the accent also moves away from the window background until it reaches 4.5:1.
     func accentNSColor(increaseContrast: Bool) -> NSColor {
         let r = accentR, g = accentG, b = accentB
         return NSColor(name: nil) { appearance in
@@ -41,11 +40,9 @@ struct ExtractedAlbumColors: Sendable {
     }
 }
 
-/// WCAG 2 contrast math for text colors.
 enum ContrastRatio {
     static let minimumForText = 4.5
 
-    /// Relative luminance of an sRGB color, from 0 (black) to 1 (white).
     static func luminance(_ color: NSColor) -> Double {
         guard let srgb = color.usingColorSpace(.sRGB) else { return 0 }
         func linear(_ c: CGFloat) -> Double {
@@ -55,13 +52,11 @@ enum ContrastRatio {
         return 0.2126 * linear(srgb.redComponent) + 0.7152 * linear(srgb.greenComponent) + 0.0722 * linear(srgb.blueComponent)
     }
 
-    /// From 1 (same luminance) to 21 (black on white).
     static func ratio(_ first: NSColor, _ second: NSColor) -> Double {
         let a = luminance(first), b = luminance(second)
         return (max(a, b) + 0.05) / (min(a, b) + 0.05)
     }
 
-    /// `color` blended toward black on a light backdrop, or toward white on a dark one, until it reaches `minimum`.
     static func readable(_ color: NSColor, on backdrop: NSColor, minimum: Double = minimumForText) -> NSColor {
         guard ratio(color, backdrop) < minimum,
               let start = color.usingColorSpace(.sRGB)
@@ -172,7 +167,6 @@ actor AlbumArtColorExtractor {
             let sat = maxC > 0 ? delta / maxC : 0
             let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
 
-            // Favor saturated, mid-to-bright colors that read well in the menu bar
             if lum > 0.12 && lum < 0.92 {
                 let lumWeight = 1.0 - abs(lum - 0.55)
                 let score = sat * 2.2 + lumWeight * 0.8
@@ -187,7 +181,6 @@ actor AlbumArtColorExtractor {
 
         guard count > 0 else { return nil }
 
-        // Boost vibrant accent slightly so it pops nicely against dark/light menu bars
         var hue: CGFloat = 0
         var sat: CGFloat = 0
         var bri: CGFloat = 0
@@ -202,7 +195,6 @@ actor AlbumArtColorExtractor {
             alpha: 1.0
         ).usingColorSpace(.sRGB) ?? rawAccent
 
-        // Deeper muted backdrop tint derived from average + vibrant hue
         let avgR = sumR / count
         let avgG = sumG / count
         let avgB = sumB / count

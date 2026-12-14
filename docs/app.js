@@ -47,7 +47,6 @@
     applyScheme(value);
   });
 
-  // Mobile menu disclosure
   const menuToggle = document.getElementById('menu-toggle');
   const mobileNav = document.getElementById('mobile-nav');
   if (menuToggle && mobileNav) {
@@ -73,7 +72,6 @@
     });
   }
 
-  // Copy buttons using Invoker Commands with click fallback
   const timers = new WeakMap();
   let lastMessage = '';
 

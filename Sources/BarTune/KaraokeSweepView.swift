@@ -4,9 +4,6 @@ import CoreText
 import QuartzCore
 import SwiftUI
 
-/// Core Animation–backed karaoke line renderer that schedules sweep mask, overflow scroll,
-/// typing caret, and word-pop keyframes on the render server rather than rebuilding SwiftUI
-/// views on a per-frame timer.
 struct KaraokeSweepView: NSViewRepresentable {
     let text: String
     let state: LyricsState
@@ -39,7 +36,6 @@ struct KaraokeSweepView: NSViewRepresentable {
         lowCPUMode ? 15 : frameRate.effectiveFPS(displayMaxFPS: displayMaxFPS)
     }
 
-    /// One frame of the effective sweep rate so Core Animation's next composite lands on the beat rather than one frame behind.
     static func displayLeadSeconds(
         lowCPUMode: Bool,
         frameRate: SweepFrameRate,
@@ -78,7 +74,6 @@ struct KaraokeSweepView: NSViewRepresentable {
         nsView.tearDown()
     }
 
-    /// Returns a copy whose playback clock and playing state reflect `state`'s latest settled values.
     @MainActor
     func refreshingClock(from state: LyricsState) -> KaraokeSweepView {
         KaraokeSweepView(
@@ -167,10 +162,8 @@ final class KaraokeSweepNSView: NSView {
     private var currentRenderKey: RenderKey?
     private var currentScheduleKey: KaraokeSweepSchedule.ScheduleKey?
 
-    /// Test seam; nil uses `OverlayWindowController.overlayDisplayMaxFPS(screen: window?.screen)`.
     var displayMaxFPSOverride: Int?
 
-    /// Test seam; defaults to the system Reduce Motion setting.
     var reduceMotionProvider: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     private var displayMaxFPS: Int {
@@ -831,8 +824,6 @@ final class KaraokeSweepNSView: NSView {
         CATransaction.setDisableActions(true)
         removeAllLayerAnimations()
 
-        // Glow is baked into `sungImg` when `props.glowEnabled` is true; keep CALayer shadow disabled
-        // to avoid per-frame WindowServer Gaussian blur.
         sungGlowLayer.shadowOpacity = 0
         sungGlowLayer.shadowRadius = 0
         if let pop = wordPopLayers {
@@ -840,7 +831,6 @@ final class KaraokeSweepNSView: NSView {
             pop.sungGlowLayer.shadowRadius = 0
         }
 
-        // Karaoke disabled shows full sung text while still scrolling overflowing lines.
         if props.karaokeEnabled {
             unsungLayer.isHidden = false
             sungLayer.mask = sweepMaskGroup
@@ -855,7 +845,6 @@ final class KaraokeSweepNSView: NSView {
             sungLayer.mask = nil
         }
 
-        // Overflow horizontal scroll.
         let trailingInset = (props.typingCaretEnabled && props.karaokeEnabled) ? KaraokeLineView.caretWidth : 0
         let scrollKeys = schedule.scrollOffsets(
             textWidth: exactWidth,
@@ -868,7 +857,6 @@ final class KaraokeSweepNSView: NSView {
             frameRange: frameRange
         )
 
-        // Typing caret.
         if props.typingCaretEnabled, props.karaokeEnabled, exactWidth > 0 {
             caretLayer.isHidden = false
             caretLayer.backgroundColor = resolvedSungCGColor
@@ -883,7 +871,6 @@ final class KaraokeSweepNSView: NSView {
             caretLayer.isHidden = true
         }
 
-        // Word Pop.
         if props.wordPopEnabled, props.karaokeEnabled, props.isPlaying, hasActiveLine, !schedule.wordPopEvents.isEmpty {
             let pop = ensureWordPopLayers()
             pop.transformLayer.isHidden = false
@@ -957,7 +944,6 @@ final class KaraokeSweepNSView: NSView {
         keyTimes.reserveCapacity(keys.count + 1)
 
         for key in keys {
-            // Keep edge strictly <= progress * exactWidth until the final instant, then extend to light the end solid.
             let x: Double = if key.progress <= 1e-9, currentMetrics.glowPadding > 0 {
                 rtl ? Double(currentMetrics.imageWidth + currentMetrics.glowPadding * 2) : 0
             } else if rtl {
@@ -1058,7 +1044,6 @@ final class KaraokeSweepNSView: NSView {
             for interval in schedule.waitingIntervals {
                 let waitStart = min(finiteEnd, max(0, interval.start))
                 if waitStart > cursor + 1e-6 {
-                    // Solid while a word is sung.
                     opValues.append(NSNumber(value: 1.0))
                     opTimes.append(NSNumber(value: cursor / finiteEnd))
                     opValues.append(NSNumber(value: 1.0))
@@ -1091,7 +1076,6 @@ final class KaraokeSweepNSView: NSView {
             }
         }
 
-        // Open-ended 1 Hz cosine blink once all words finish.
         let tailSteps = 16
         var tailValues: [NSNumber] = []
         var tailTimes: [NSNumber] = []
@@ -1190,7 +1174,6 @@ final class KaraokeSweepNSView: NSView {
             }
 
             if event.finalStrength > 1e-4, nextStartsImmediately {
-                // Keep final strength up to the instant before the next word resets pivot/span.
                 let preEnd = max(event.startTime, event.endTime - 1e-5)
                 appendLinear(time: preEnd, strength: event.finalStrength, centerX: centerX)
             } else {
@@ -1206,7 +1189,6 @@ final class KaraokeSweepNSView: NSView {
             }
         }
 
-        // Terminal cleared interval so forwards fill restores the resting mask after the final pop.
         maskIntervals.append(MaskInterval(startTime: totalDuration, endTime: totalDuration, startX: 0, width: 0))
 
         func normalizedTime(_ time: Double) -> NSNumber {
@@ -1278,7 +1260,6 @@ final class KaraokeSweepNSView: NSView {
         pop.transformLayer.shadowRadius = 0
         pop.brightnessLayer.opacity = 0
 
-        // Reduce Motion keeps the brighten and glow but not the lift and scale.
         if currentScheduleKey?.reduceMotion != true {
             addLinearAnim(to: pop.transformLayer, keyPath: "transform", values: transforms, key: "popTransform")
         }

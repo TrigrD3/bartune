@@ -1,7 +1,3 @@
-// Accessibility driver for bartune-verify, which compiles it on first use:
-//   bartune-ax describe <pid> [<window title>]
-//   bartune-ax press <pid> <window title> <name>
-// System Events cannot read SwiftUI button labels, which macOS exposes only as AXAttributedDescription.
 import ApplicationServices
 import Foundation
 
@@ -47,11 +43,9 @@ struct Node {
         var description = text(element, kAXDescriptionAttribute)
         if description.isEmpty { description = text(element, "AXAttributedDescription") }
         var combined = [title, description == title ? "" : description].filter { !$0.isEmpty }.joined(separator: " / ")
-        // SwiftUI grouped-form toggles and pickers keep their label on a sibling linked via AXTitleUIElement.
         if combined.isEmpty,
            let titleRef = attribute(element, kAXTitleUIElementAttribute),
-           CFGetTypeID(titleRef) == AXUIElementGetTypeID()
-        {
+           CFGetTypeID(titleRef) == AXUIElementGetTypeID() {
             let titleElement = unsafeBitCast(titleRef, to: AXUIElement.self)
             combined = [
                 text(titleElement, kAXTitleAttribute),
@@ -103,7 +97,6 @@ func describe(_ root: AXUIElement) {
     print(lines.joined(separator: "\n"))
 }
 
-/// Presses the first element named `name` that takes AXPress, or selects the row holding it (sidebar tabs).
 func press(_ root: AXUIElement, name: String) {
     func matches(_ node: Node) -> Bool {
         if node.label == name || node.value == name { return true }
@@ -114,8 +107,6 @@ func press(_ root: AXUIElement, name: String) {
     func performPress(_ element: AXUIElement, inSheet: AXUIElement?) -> Bool {
         let error = AXUIElementPerformAction(element, kAXPressAction as CFString)
         if error == .success { return true }
-        // Dismissing an AppKit alert sheet can tear down the AX element mid-action and return
-        // attributeUnsupported (-25205) or cannotComplete (-25204) even though the button acted.
         if let inSheet, error == .attributeUnsupported || error == .cannotComplete {
             Thread.sleep(forTimeInterval: 0.15)
             let remainingSheets = children(root).filter { Node($0).role == kAXSheetRole }

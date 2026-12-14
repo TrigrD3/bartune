@@ -47,8 +47,6 @@ final class VisualizerAudioFeedTests: XCTestCase {
         )
     }
 
-    // MARK: - When to listen
-
     func testListensOnlyWhenReactsToMusicIsShownAnimatedAndPlaying() {
         let base = VisualizerCaptureConditions(
             motion: .reactsToMusic,
@@ -76,7 +74,6 @@ final class VisualizerAudioFeedTests: XCTestCase {
         }
     }
 
-    /// Applies the latest state at once instead of waiting for the change to arrive through Combine.
     private func apply(_ feed: VisualizerAudioFeed) async {
         feed.evaluate()
         await feed.settled()
@@ -86,7 +83,6 @@ final class VisualizerAudioFeedTests: XCTestCase {
         let state = makeState()
         let capture = FakeVisualizerCapture()
         let feed = makeFeed(state, capture)
-        // A second evaluation while the first start runs never starts a second capture.
         feed.start()
         await apply(feed)
 
@@ -151,7 +147,6 @@ final class VisualizerAudioFeedTests: XCTestCase {
         feed.start()
         await feed.settled()
 
-        // The system notification reaches the feed on its own.
         reduceMotion = true
         center.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         await waitUntil { capture.stopCount == 1 }
@@ -217,7 +212,6 @@ final class VisualizerAudioFeedTests: XCTestCase {
             makeVisualizerFeed: { VisualizerAudioFeed(state: $0, capture: capture, reduceMotion: { false }) }
         )
 
-        // The fixture monitor's first poll runs on its own schedule.
         delegate.startPlaybackMonitoring()
         await waitUntil(timeout: .seconds(3)) { !capture.starts.isEmpty }
         XCTAssertEqual(capture.starts.first, spotify)
@@ -225,8 +219,6 @@ final class VisualizerAudioFeedTests: XCTestCase {
         await waitUntil { capture.stopCount > 0 }
         await delegate.waitForPendingFetch()
     }
-
-    // MARK: - Failures and fallback
 
     func testRefusedPermissionShowsDeniedAndWaitsForAnotherPlayerBeforeRetrying() async {
         let state = makeState()
@@ -242,7 +234,6 @@ final class VisualizerAudioFeedTests: XCTestCase {
         await apply(feed)
         XCTAssertEqual(capture.starts.count, 1)
 
-        // The problem stays on screen while paused, until the user changes something.
         state.updatePlayback(isPlaying: false, position: 2)
         await apply(feed)
         XCTAssertEqual(state.visualizerAudioStatus, .denied)
@@ -310,8 +301,6 @@ final class VisualizerAudioFeedTests: XCTestCase {
         await assertStaysTrue(for: .milliseconds(100)) { state.visualizerAudioStatus == .waiting }
     }
 
-    // MARK: - Meter sink and shared tap
-
     private func makeHandlers(_ record: SinkRecord) -> VisualizerCaptureHandlers {
         VisualizerCaptureHandlers(
             onFrames: { record.add(frames: $0) },
@@ -371,8 +360,6 @@ final class VisualizerAudioFeedTests: XCTestCase {
         capture.stop()
         await fulfillment(of: [teardown], timeout: 2)
     }
-
-    // MARK: - Setting
 
     func testMotionDefaultsToAnimatedAndPersistsTheChoice() {
         let defaults = InMemoryUserDefaults()
@@ -443,7 +430,6 @@ final class VisualizerAudioFeedTests: XCTestCase {
         XCTAssertEqual(NSHostingView(rootView: VisualizerStatusRow(status: nil)).fittingSize, .zero)
         XCTAssertGreaterThan(NSHostingView(rootView: VisualizerStatusRow(status: .live)).fittingSize.height, 0)
 
-        // The row minus its label is wider by the button's width when the status points to Privacy & Security.
         let rowWithButton = width(VisualizerStatusRow(status: .noAudio)) - width(Text(VisualizerAudioStatus.noAudio.label))
         let plainRow = width(VisualizerStatusRow(status: .live)) - width(Text(VisualizerAudioStatus.live.label))
         XCTAssertGreaterThan(rowWithButton - plainRow, 60)
@@ -474,8 +460,6 @@ final class VisualizerAudioFeedTests: XCTestCase {
         await assertStaysTrue(for: .milliseconds(150)) { record.frameCount == stopped }
     }
 }
-
-// MARK: - Renderer
 
 @MainActor
 final class EqualizerLayerHostViewTests: XCTestCase {
@@ -520,7 +504,6 @@ final class EqualizerLayerHostViewTests: XCTestCase {
         view.update(props(.bars, live: store))
         XCTAssertTrue(view.isDrawingLiveLevels)
         XCTAssertTrue(view.itemLayers.allSatisfy { $0.animation(forKey: "barBounce") == nil })
-        // The first frame draws at once: bass on the left full, treble on the right resting.
         let first = try XCTUnwrap(view.itemLayers.first)
         let last = try XCTUnwrap(view.itemLayers.last)
         XCTAssertEqual(scaleY(first), 1, accuracy: 1e-6)

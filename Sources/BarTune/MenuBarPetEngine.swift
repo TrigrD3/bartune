@@ -1,30 +1,24 @@
 import CoreGraphics
 import Foundation
 
-/// One contiguous walkable span across the menu bar, in pet-window-local X coordinates.
 struct MenuBarWalkSegment: Equatable, Sendable {
     let minX: CGFloat
     let maxX: CGFloat
 }
 
-/// Geometry of the full-width menu bar strip a pet can walk across, split around any camera notch.
 struct MenuBarWalkTrack: Equatable, Sendable {
     static let spriteSize = CGSize(
         width: CGFloat(MenuBarPetSprites.pixelWidth),
         height: CGFloat(MenuBarPetSprites.pixelHeight)
     )
-    /// Keeps the pet clear of the Apple logo on the far left of the menu bar.
     static let appleLogoInset: CGFloat = 38
     static let trailingEdgeInset: CGFloat = 12
     static let notchEdgePadding: CGFloat = 4
-    /// Visual breathing room kept between the pet and any blocked menu bar region (such as the lyrics pill).
     static let blockedFrameMargin: CGFloat = 8
 
     let windowFrame: CGRect
     let segments: [MenuBarWalkSegment]
 
-    /// Computes walkable menu bar segments for notched (left + right of notch) and non-notched displays,
-    /// subtracting any blocked screen-coordinate frames (such as the visible lyrics overlay).
     static func make(
         screenFrame: CGRect,
         visibleFrame: CGRect,
@@ -117,7 +111,6 @@ struct MenuBarWalkTrack: Equatable, Sendable {
         return comfortable.isEmpty ? fitting : comfortable
     }
 
-    /// Compact single-segment track for the live preview strip in Settings.
     static func previewTrack(
         width: CGFloat,
         height: CGFloat,
@@ -132,7 +125,6 @@ struct MenuBarWalkTrack: Equatable, Sendable {
     }
 }
 
-/// High-level state of the menu bar pet.
 enum MenuBarPetBehavior: Equatable, Sendable {
     case sleeping
     case wakingUp
@@ -144,30 +136,20 @@ enum MenuBarPetBehavior: Equatable, Sendable {
     case crossingNotch
 }
 
-/// Aerial move a pet performs on a drop.
 enum MenuBarPetTrickStyle: Equatable, Sendable {
-    /// Tucked 360° backflip.
     case flip
-    /// Tucked 360° forward roll.
     case roll
-    /// Long, floaty leap with flapping wings.
     case hover
-    /// High jump that throws the limbs wide at the top.
     case starJump
-    /// Forward leap leaning into the landing.
     case pounce
 }
 
-/// Per-character motion personality: speed, jump height, squash elasticity, and tricks.
 struct MenuBarPetMotionProfile: Equatable, Sendable {
     let walkSpeed: CGFloat
     let sprintSpeed: CGFloat
     let jump: CGFloat
-    /// Squash-and-stretch elasticity; 1 is the cat's.
     let squash: CGFloat
-    /// Height of the hop on every walking stride, in sprite pixels.
     let strideHop: CGFloat
-    /// Side-to-side waddle while sprinting, in degrees.
     let sprintSway: CGFloat
     let primaryTrick: MenuBarPetTrickStyle
     let secondaryTrick: MenuBarPetTrickStyle
@@ -188,7 +170,6 @@ struct MenuBarPetMotionProfile: Equatable, Sendable {
     }
 }
 
-/// Tiny pixel effects that float off the pet.
 enum MenuBarPetParticleKind: CaseIterable, Sendable {
     case note
     case doubleNote
@@ -206,7 +187,6 @@ enum MenuBarPetParticleKind: CaseIterable, Sendable {
     }
 }
 
-/// One live particle in window-local points (`x`, `y` are its bottom-left corner).
 struct MenuBarPetParticle: Equatable, Sendable {
     var kind: MenuBarPetParticleKind
     var x: CGFloat
@@ -221,7 +201,6 @@ struct MenuBarPetParticle: Equatable, Sendable {
     }
 }
 
-/// Fixed pool of three particle slots, so a tick never allocates; a new particle replaces the oldest.
 struct MenuBarPetParticles: Equatable, Sendable {
     static let capacity = 3
 
@@ -261,7 +240,6 @@ struct MenuBarPetParticles: Equatable, Sendable {
     }
 }
 
-/// Pure visual pose produced by `MenuBarPetEngine` for one animation tick.
 struct MenuBarPetRenderState: Equatable, Sendable {
     let x: CGFloat
     let hopOffsetY: CGFloat
@@ -273,12 +251,10 @@ struct MenuBarPetRenderState: Equatable, Sendable {
     let pose: MenuBarPetPose
     let facingLeft: Bool
     let behavior: MenuBarPetBehavior
-    /// Window-local bounding box of the scaled, rotated sprite: everything the sprite draws lies inside it.
     var spriteFrame: CGRect = .zero
     var particles = MenuBarPetParticles()
 }
 
-/// Per-tick playback and environment inputs for `MenuBarPetEngine`.
 struct MenuBarPetInput: Equatable, Sendable {
     var isPlaying: Bool
     var levels: VisualizerLevels = .silent
@@ -286,14 +262,10 @@ struct MenuBarPetInput: Equatable, Sendable {
     var reduceMotion: Bool = false
     var track: MenuBarWalkTrack
     var character: MenuBarPetCharacter = .cat
-    /// Window-local Y of the sprite's feet at rest.
     var baselineY: CGFloat = 2
-    /// Points per sprite pixel (2 in the Settings preview).
     var spriteScale: CGFloat = 1
 }
 
-/// Pure, deterministic state machine driving walking, sprints, beat jams, drop tricks, quiet idles, notch
-/// crossings, and sleep, sized to the menu bar's free headroom and kept clear of blocked regions.
 struct MenuBarPetEngine: Equatable, Sendable {
     static let silenceSleepDelay = 1.5
     static let silentLoudnessThreshold: Float = 0.03
@@ -324,10 +296,7 @@ struct MenuBarPetEngine: Equatable, Sendable {
     static let lookAroundInterval = 1.4
     static let sleepZInterval = 1.3
     static let particlePixels: CGFloat = 6
-    /// The sprite's squash, tilt, and sway may reach this far past its walkable span, half the blocked-frame margin.
     static let blockedClearance = MenuBarWalkTrack.blockedFrameMargin / 2
-    /// Animated mode's 40-beat phrase, one energy per 4 beats: a quiet verse, a build, the drop into a loud
-    /// chorus, and an outro, so the pet chills, jams, sprints, and flips without live audio.
     static let phraseEnergy: [Float] = [0.2, 0.2, 0.2, 0.45, 0.6, 0.92, 0.92, 0.88, 0.6, 0.4]
     static let walkDurations = [4.0, 3.2, 5.0, 3.6]
     static let jamDurations = [4.5, 3.5, 5.5]
@@ -359,7 +328,6 @@ struct MenuBarPetEngine: Equatable, Sendable {
             windowHeight = input.track.windowFrame.height
         }
 
-        /// Free space above the resting sprite.
         var headroom: CGFloat { max(0, windowHeight - baselineY - spriteHeight) }
         var particleSize: CGFloat { MenuBarPetEngine.particlePixels * scale }
     }
@@ -399,7 +367,6 @@ struct MenuBarPetEngine: Equatable, Sendable {
     private var notchFromSegment = 0
     private var notchToSegment = 0
 
-    /// Advances the pet by `rawDT` seconds and returns the pose to draw on the sprite layer.
     mutating func advance(dt rawDT: Double, input: MenuBarPetInput) -> MenuBarPetRenderState {
         let dt = min(0.2, max(0, rawDT))
         let stage = Stage(input: input)
@@ -412,7 +379,6 @@ struct MenuBarPetEngine: Equatable, Sendable {
         silenceElapsed = (input.usesLiveAudio && input.levels.loudness < Self.silentLoudnessThreshold) ? (silenceElapsed + dt) : 0
         let shouldSleep = !input.isPlaying || input.reduceMotion || (input.usesLiveAudio && silenceElapsed >= Self.silenceSleepDelay)
         if shouldSleep {
-            // Paused or Reduce Motion: a still frame, since the timer stops. Live silence: snore with rising z.
             let snoring = input.isPlaying && !input.reduceMotion
             settleAsleep(clearingParticles: !snoring)
             relocateToNearestValidPosition(in: segments)
@@ -443,7 +409,6 @@ struct MenuBarPetEngine: Equatable, Sendable {
         quietElapsed = fastEnergy < Self.quietThreshold ? quietElapsed + dt : 0
         trickCooldown -= dt
         sprintCooldown -= dt
-        // A drop: a beat landing on a sudden surge into a loud passage.
         let drop = beat && fastEnergy >= Self.energeticThreshold && fastEnergy - slowEnergy >= Self.dropRiseThreshold
             && trickCooldown <= 0
         chooseBehavior(drop: drop, profile: profile, stage: stage)
@@ -479,7 +444,6 @@ struct MenuBarPetEngine: Equatable, Sendable {
             } else {
                 levels.beatPulse >= 0.8
             }
-            // A bass kick the beat gate missed still counts, once it is clear of the last beat.
             let kick = levels.pulse >= Self.bassKickThreshold && lastPulse < Self.bassKickThreshold
             lastLiveBeatCount = levels.beatCount
             lastPulse = levels.pulse
@@ -538,7 +502,6 @@ struct MenuBarPetEngine: Equatable, Sendable {
         sleepZElapsed += dt
         if sleepZElapsed >= Self.sleepZInterval {
             sleepZElapsed -= Self.sleepZInterval
-            // Rises from the curled pose's baked Z, at the top of the sprite's tail end.
             let zX = facingLeft ? x + 2 * stage.scale : x + stage.spriteWidth - 2 * stage.scale - stage.particleSize
             particles.spawn(MenuBarPetParticle(
                 kind: .sleepZ,
@@ -612,7 +575,6 @@ struct MenuBarPetEngine: Equatable, Sendable {
         leapHeight = height
     }
 
-    /// Adds the ballistic leap: stretch on takeoff, then a squash on landing that springs back.
     private mutating func applyLeap(to motion: inout Motion, dt: Double, profile: MenuBarPetMotionProfile) {
         let airborne = leapElapsed < leapDuration
         leapElapsed += dt
@@ -639,7 +601,6 @@ struct MenuBarPetEngine: Equatable, Sendable {
 
     private var forward: CGFloat { facingLeft ? -1 : 1 }
 
-    /// Walks `distance` along the current segment, crossing to the next one or turning around at its ends.
     private mutating func move(distance: CGFloat, segments: [MenuBarWalkSegment], profile: MenuBarPetMotionProfile, stage: Stage) {
         let seg = segments[segmentIndex]
         x += forward * distance
@@ -677,7 +638,6 @@ struct MenuBarPetEngine: Equatable, Sendable {
         let movingRight = notchToSegment > notchFromSegment
         let departureX = movingRight ? fromSeg.maxX : fromSeg.minX
         let landingX = movingRight ? toSeg.minX : toSeg.maxX
-        // The pet is only ever at the departure or the landing point, never over the gap between them.
         let opacity: CGFloat
         if progress < 0.5 {
             x = departureX
@@ -812,7 +772,6 @@ struct MenuBarPetEngine: Equatable, Sendable {
     private mutating func stepChilling(dt: Double, profile: MenuBarPetMotionProfile) -> Motion {
         let previous = behaviorElapsed
         behaviorElapsed += dt
-        // Looks left and right, grooming between glances.
         if Int(behaviorElapsed / Self.lookAroundInterval) != Int(previous / Self.lookAroundInterval) {
             facingLeft.toggle()
         }
@@ -828,7 +787,6 @@ struct MenuBarPetEngine: Equatable, Sendable {
         value * .pi / 180
     }
 
-    /// Floats a particle above the pet when the bar has room, else off its back shoulder.
     private mutating func emit(_ kind: MenuBarPetParticleKind, stage: Stage) {
         let size = stage.particleSize
         let roomAbove = stage.headroom >= size + stage.scale
@@ -872,13 +830,10 @@ struct MenuBarPetEngine: Equatable, Sendable {
         }
     }
 
-    /// Fits a value into `[low, high]`, or centres it when the range is too small to hold it.
     private static func fit(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
         low <= high ? min(high, max(low, value)) : (low + high) / 2
     }
 
-    /// Clamps the drawn sprite and particles inside the menu bar window and the walkable segment, then
-    /// packages the tick's render state.
     private mutating func render(_ motion: Motion, stage: Stage, segment: MenuBarWalkSegment?) -> MenuBarPetRenderState {
         let width = stage.spriteWidth
         let height = stage.spriteHeight

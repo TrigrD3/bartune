@@ -122,8 +122,6 @@ struct PlaybackSnapshot {
     let track: TrackInfo?
     let position: Double
     var playbackRate: Double = 1.0
-    /// When the player reported `position` (the poll's midpoint), and how long the poll took;
-    /// nil for interpolated snapshots.
     var sampledAt: PlaybackClock.Instant?
     var roundTrip: TimeInterval?
 
@@ -279,14 +277,12 @@ final class SpotifyMonitor {
     """
 
     nonisolated static func nativePlayerScriptSource(playerBlocks: [String]) -> String {
-        // Each player gets its own try + timeout so one app's Automation denial or hang doesn't abort the rest.
         let blocks = playerBlocks.map {
             "try\nwith timeout of \(appleScriptTimeoutSeconds) seconds\n\($0)\nend timeout\nend try"
         }
         return (["set sep to character id 31"] + blocks + ["return \"IDLE\""]).joined(separator: "\n")
     }
 
-    /// One script per player: a player that isn't installed fails to compile, and that must not hide the others.
     nonisolated static func nativePlayerPoller(
         playerBlocks: [(bundleId: String, block: String)]
     ) -> @Sendable (Set<String>) -> String {
@@ -451,7 +447,6 @@ final class SpotifyMonitor {
             return nil
         }
 
-        // Browser tabs can't be controlled via native players; never fall back to a native player that isn't displayed.
         guard !activeTrackId.hasPrefix("browser:") else { return nil }
         if activeTrackId.hasPrefix("music:"), runningBundleIds.contains("com.apple.Music") {
             return "tell application \"Music\" to \(verb)"
@@ -484,7 +479,6 @@ final class SpotifyMonitor {
         self.isStarted = true
 
         if dependencies.observeSystemNotifications {
-            // Event-driven playback notifications from Spotify and Apple Music
             let dnc = DistributedNotificationCenter.default()
             spotifyObserver = dnc.addObserver(
                 forName: NSNotification.Name("com.spotify.client.PlaybackStateChanged"),
@@ -637,7 +631,6 @@ final class SpotifyMonitor {
     }
 
     private func updatePollTimer(isPlaying: Bool) {
-        // Event-driven via DistributedNotificationCenter; progressively back off when idle (5s -> 8s -> 15s).
         let desiredInterval: TimeInterval
         if isPlaying {
             consecutiveIdlePolls = 0
@@ -669,7 +662,6 @@ final class SpotifyMonitor {
 
     private func updateInterpolationTimer(isPlaying: Bool) {
         if !isPlaying {
-            // Pause interpolation completely when idle/paused -> ~0% CPU
             interpolationTimer?.invalidate()
             interpolationTimer = nil
             return
@@ -700,8 +692,6 @@ final class SpotifyMonitor {
             return
         }
 
-        // Only drives line-boundary transitions; smooth sweep is scheduled
-        // in Core Animation via KaraokeSweepView without @Published churn.
         let desiredInterval: TimeInterval = lowCPUMode ? 0.25 : 0.08
         if let existing = interpolationTimer, abs(existing.timeInterval - desiredInterval) < 0.005 {
             return
@@ -754,7 +744,6 @@ final class SpotifyMonitor {
             let pollStart = nowProvider()
             let raw: String? = hasNativePlayer ? executeNativeScript() : "IDLE"
             let pollEnd = nowProvider()
-            // Midpoint compensates for AppleScript round-trip execution latency (~40-80ms)
             let now = PlaybackClock.Instant.midpoint(pollStart, pollEnd)
 
             let nativeIsIdle = (raw == nil || raw == "IDLE")
@@ -1028,8 +1017,6 @@ final class SpotifyMonitor {
             && elapsed >= Self.stalledPositionMinDuration
     }
 
-    /// Publishes `snapshot` to observers before refreshing timers so `nextLineBoundaryInterval`
-    /// always schedules against the post-poll playback state and active line.
     private func publishPollSnapshot(_ snapshot: PlaybackSnapshot, sampledAt: PlaybackClock.Instant) {
         lastSnapshot = snapshot
         lastPollInstant = sampledAt

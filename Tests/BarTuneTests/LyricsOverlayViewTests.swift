@@ -47,7 +47,6 @@ final class LyricsOverlayViewTests: XCTestCase {
             textWidth: textWidth,
             availableWidth: availableWidth
         )
-        // At 50% of 400pt width with 160pt container: -(0.5 * 400 - 160 * 0.45) = -128.0
         XCTAssertEqual(midProgress, 0.5, accuracy: 0.001)
         XCTAssertEqual(midOffset, -128.0, accuracy: 0.01)
 
@@ -79,14 +78,12 @@ final class LyricsOverlayViewTests: XCTestCase {
             ))
         }
 
-        // Overflowing line with karaoke off must still schedule scrollOffset (without sweepMask).
         applyView(text: line.text, isPlaying: true, width: availableWidth)
         let scrollLayer = try XCTUnwrap(view.layer?.sublayers?.first)
         XCTAssertNotNil(scrollLayer.animation(forKey: "scrollOffset"))
         let sweepMask = scrollLayer.sublayers?.first?.sublayers?.last?.sublayers?.first?.mask
         XCTAssertNil(sweepMask?.animation(forKey: "sweepMask"))
 
-        // When text fits or playback is paused, scrollOffset must not animate.
         applyView(text: "Short", isPlaying: true, width: availableWidth)
         XCTAssertNil(scrollLayer.animation(forKey: "scrollOffset"))
 
@@ -111,7 +108,6 @@ final class LyricsOverlayViewTests: XCTestCase {
     }
 
     func testSweepFrameRateIsClampedToWhatTheDisplayCanShow() {
-        // 60 Hz: 30 and 60 are offered; 120 is hidden and clamped to 60.
         let onSixtyHertz = KaraokeSweepView.preferredFrameRateRange(lowCPUMode: false, frameRate: .fps120, displayMaxFPS: 60)
         XCTAssertEqual(onSixtyHertz.preferred, 60)
         XCTAssertEqual(onSixtyHertz.maximum, 60)
@@ -121,13 +117,11 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertEqual(SweepFrameRate.fps120.clamped(toDisplayMaxFPS: 60), .fps60)
         XCTAssertEqual(SweepFrameRate.fps60.effectiveFPS(displayMaxFPS: 60), 60)
 
-        // 120 Hz: all three options are offered and run un-clamped.
         XCTAssertTrue(SweepFrameRate.fps120.isSupported(displayMaxFPS: 120))
         XCTAssertEqual(SweepFrameRate.fps120.effectiveFPS(displayMaxFPS: 120), 120)
         XCTAssertEqual(SweepFrameRate.fps60.effectiveFPS(displayMaxFPS: 120), 60)
         XCTAssertEqual(SweepFrameRate.fps30.clamped(toDisplayMaxFPS: 120), .fps30)
 
-        // 50 Hz: 30 and the smallest option above 50 (.fps60) are offered; runtime caps to 50 Hz.
         XCTAssertTrue(SweepFrameRate.fps30.isSupported(displayMaxFPS: 50))
         XCTAssertTrue(SweepFrameRate.fps60.isSupported(displayMaxFPS: 50))
         XCTAssertFalse(SweepFrameRate.fps120.isSupported(displayMaxFPS: 50))
@@ -140,7 +134,6 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertEqual(onFiftyHertz.preferred, 50)
         XCTAssertEqual(onFiftyHertz.maximum, 50)
 
-        // 48 Hz: 30 and .fps60 are offered; runtime caps to 48 Hz.
         XCTAssertTrue(SweepFrameRate.fps60.isSupported(displayMaxFPS: 48))
         XCTAssertFalse(SweepFrameRate.fps120.isSupported(displayMaxFPS: 48))
         XCTAssertEqual(SweepFrameRate.fps60.effectiveFPS(displayMaxFPS: 48), 48)
@@ -149,7 +142,6 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertEqual(onFortyEightHertz.preferred, 48)
         XCTAssertEqual(onFortyEightHertz.maximum, 48)
 
-        // Displays slower than 30 Hz keep the 30 fps option offered (capped to the display's rate).
         XCTAssertTrue(SweepFrameRate.fps30.isSupported(displayMaxFPS: 24))
         XCTAssertFalse(SweepFrameRate.fps60.isSupported(displayMaxFPS: 24))
         XCTAssertEqual(SweepFrameRate.fps60.clamped(toDisplayMaxFPS: 24), .fps30)
@@ -161,7 +153,6 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertEqual(onTwentyFourHertz.preferred, 24)
         XCTAssertEqual(onTwentyFourHertz.maximum, 24)
 
-        // Unknown/zero display limits fall back to 60 fps.
         for unknownLimit in [0, -1] {
             XCTAssertTrue(SweepFrameRate.fps30.isSupported(displayMaxFPS: unknownLimit))
             XCTAssertTrue(SweepFrameRate.fps60.isSupported(displayMaxFPS: unknownLimit))
@@ -493,22 +484,18 @@ final class LyricsOverlayViewTests: XCTestCase {
         let cancellable = state.playbackClockDidChange.sink { _ in clockEvents += 1 }
         defer { cancellable.cancel() }
 
-        // Within clockDeadband (< 0.075s): keepsClock == true -> revision stays unchanged.
         state.updatePlayback(isPlaying: true, position: 10.46, playbackRate: 1.0, sampledAt: t0.addingTimeInterval(0.25))
         XCTAssertEqual(state.playbackClockRevision, initialRev)
         XCTAssertEqual(clockEvents, 0)
 
-        // Seek outside clockDeadband: revision bumps and clock publisher fires.
         state.updatePlayback(isPlaying: true, position: 12.0, playbackRate: 1.0, sampledAt: t0.addingTimeInterval(0.5))
         XCTAssertEqual(state.playbackClockRevision, initialRev &+ 1)
         XCTAssertEqual(clockEvents, 1)
 
-        // Pause: revision bumps and clock publisher fires.
         state.updatePlayback(isPlaying: false, position: 12.0, playbackRate: 1.0, sampledAt: t0.addingTimeInterval(0.6))
         XCTAssertEqual(state.playbackClockRevision, initialRev &+ 2)
         XCTAssertEqual(clockEvents, 2)
 
-        // Repeated idle poll with unchanged position must not bump revision.
         state.updatePlayback(isPlaying: false, position: 12.0, playbackRate: 1.0, sampledAt: t0.addingTimeInterval(0.8))
         XCTAssertEqual(state.playbackClockRevision, initialRev &+ 2)
         XCTAssertEqual(clockEvents, 2)
@@ -581,7 +568,6 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertEqual(sweepAnims.count, 1)
         XCTAssertEqual(sweepAnims.first?.preferredFrameRateRange.preferred, 60)
 
-        // Pausing must strip active animations and freeze cleanly.
         state.updatePlayback(isPlaying: false, position: 11.0)
         view.apply(makeProps(isPlaying: false))
         let remainingSweepAnims = scrollLayer.sublayers?
@@ -651,8 +637,6 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertEqual(sweepAnimsBefore.count, 1)
         XCTAssertNotNil(scrollLayer.animation(forKey: "scrollOffset"))
 
-        // Trigger pause via state.updatePlayback without re-applying SwiftUI props first:
-        // playbackClockDidChange must fire after state settles and freeze rather than restarting.
         state.updatePlayback(isPlaying: false, position: 11.0)
         XCTAssertEqual(observedAtNotifications.count, 1)
         XCTAssertFalse(try XCTUnwrap(observedAtNotifications.first?.isPlaying))
@@ -741,7 +725,6 @@ final class LyricsOverlayViewTests: XCTestCase {
         let word0MidX = CGFloat((boundaries[0] + boundaries[1]) * 0.5) * exactWidth
         let word1MidX = CGFloat((boundaries[1] + boundaries[2]) * 0.5) * exactWidth
 
-        // First frame pops word 0: word 0 is cut out, word 1 and outer margin remain covered.
         let firstPath = paths[0]
         XCTAssertFalse(firstPath.contains(CGPoint(x: word0MidX, y: midY), using: .evenOdd))
         XCTAssertTrue(firstPath.contains(CGPoint(x: word1MidX, y: midY), using: .evenOdd))
@@ -822,7 +805,6 @@ final class LyricsOverlayViewTests: XCTestCase {
             XCTAssertEqual(anim.duration, transformAnim.duration, accuracy: 1e-9)
         }
 
-        // Intervals: [word0 pop (0..end0), gap (end0..start1), word1 pop (start1..totalDuration), cleared (totalDuration..totalDuration)]
         XCTAssertEqual(xValues.count, 4)
         XCTAssertEqual(wValues.count, 4)
         XCTAssertEqual(cutoutPaths.count, 4)
@@ -863,7 +845,6 @@ final class LyricsOverlayViewTests: XCTestCase {
             }
         }
 
-        // Cutout clears after the last pop (both word 0 and word 1 covered).
         let midY = cutoutMask.bounds.midY
         let word0MidX = CGFloat((boundaries[0] + boundaries[1]) * 0.5) * CGFloat(exactWidth)
         let word1MidX = CGFloat((boundaries[1] + boundaries[2]) * 0.5) * CGFloat(exactWidth)
@@ -929,14 +910,11 @@ final class LyricsOverlayViewTests: XCTestCase {
             )
         }
 
-        // Empty before any line is applied.
         XCTAssertFalse(view.isAccessibilityElement())
         XCTAssertNil(view.accessibilityLabel())
         XCTAssertNil(view.accessibilityValue())
         XCTAssertNil(view.accessibilityChildren())
 
-        // Active lyric exposes one static-text element (value only, nil label so VoiceOver reads it once
-        // and follows AppKit's AXStaticText contract) and keeps sweep/Word Pop layers out of the tree.
         view.apply(makeProps(text: line.text, activeLine: line))
         XCTAssertTrue(view.isAccessibilityElement())
         XCTAssertEqual(view.accessibilityRole(), .staticText)
@@ -944,7 +922,6 @@ final class LyricsOverlayViewTests: XCTestCase {
         XCTAssertEqual(view.accessibilityValue() as? String, "Hello world")
         XCTAssertNil(view.accessibilityChildren())
 
-        // Empty line reports nothing to accessibility.
         view.apply(makeProps(text: "", activeLine: nil))
         XCTAssertFalse(view.isAccessibilityElement())
         XCTAssertNil(view.accessibilityRole())

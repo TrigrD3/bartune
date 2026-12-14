@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Builds, launches, drives and cleans up BarTune Dev, an isolated debug copy of BarTune, for verification.
-# Run with no arguments for usage. It only ever touches the process it launched, found by PID file and path.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,9 +48,6 @@ State: $RUN   Evidence: $VERIFY_DIR/evidence/<run id>/
 EOF
 }
 
-# --- identity and lookups ---------------------------------------------------------------------
-
-# PID of the BarTune Dev this tool launched, or nothing. Never matches the installed app.
 dev_pid() {
     [[ -f "$RUN/pid" ]] || return 0
     local pid
@@ -63,7 +58,6 @@ dev_pid() {
     fi
 }
 
-# Every process running BarTune Dev's executable, matched on the executable path rather than arguments.
 dev_exe_pids() {
     ps -axo pid=,comm= | awk -v exe="$EXE" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if ($0 == exe) print pid }'
 }
@@ -86,7 +80,6 @@ evidence_dir() {
     echo "$dir"
 }
 
-# System Events addressed by unix id: the installed app has the same process name. Extra args are argv 2...
 ax() {
     local script="$1"
     shift
@@ -104,8 +97,6 @@ status_menu_reachable() {
     [[ "$(ax 'count of menu bar items of menu bar 2' 2> /dev/null || echo 0)" -ge 1 ]]
 }
 
-# While an app is full screen, macOS hides every status item from System Events. Any other route to
-# BarTune Dev's windows switches Spaces and pulls the owner out of that app, so drives stop instead.
 fullscreen_note() {
     if osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0))).some(w => w.kCGWindowName === "Fullscreen Backdrop")' 2> /dev/null | grep -q true; then
         local front
@@ -134,12 +125,9 @@ function run(argv) {
 EOF
 }
 
-# The overlay panel sits one level above status items; visible means alpha above 0.
 overlay_row() {
     windows_tsv | awk -F'\t' -v layer="$OVERLAY_LAYER" '$2 == layer && $3 > 0' | head -n 1
 }
-
-# --- commands ---------------------------------------------------------------------------------
 
 cmd_build() {
     [[ -z "$(dev_pid)" ]] || die "BarTune Dev is running; run: bartune-verify quit"
@@ -163,7 +151,6 @@ cmd_launch() {
     local run_id
     run_id="$(date +%Y%m%d-%H%M%S)"
     rm -rf "$RUN"
-    # Preferences stay in the real home under BarTune Dev's own domain; start each run from defaults.
     defaults delete "$DEV_BUNDLE_ID" > /dev/null 2>&1 || true
     mkdir -p "$RUN/home" "$VERIFY_DIR/evidence/$run_id"
     echo "$VERIFY_DIR/evidence/$run_id" > "$RUN/evidence-dir"
@@ -184,12 +171,9 @@ cmd_launch() {
     done
     [[ -n "$pid" ]] || die "BarTune Dev did not start; see $RUN/stderr.log"
     echo "$pid" > "$RUN/pid"
-    # The fixture's clock starts as the process does; wait-fixture counts from here.
     date +%s > "$RUN/launched-epoch"
     PID="$pid"
 
-    # Ready: with the fixture, the overlay shows its lyrics (loaded through the playback and lyrics path);
-    # live, the status item is in the menu bar.
     for _ in $(seq 1 75); do
         kill -0 "$PID" 2> /dev/null || die "BarTune Dev exited during launch; see $RUN/stderr.log"
         if [[ "$live" == 0 ]]; then
@@ -324,7 +308,6 @@ cmd_open_menu() {
     require_pid
     stop_if_fullscreen
     status_menu_reachable || die "no status item in the menu bar"
-    # Clicking a status item blocks System Events until its menu closes, so open it without waiting.
     ax 'ignoring application responses
     click menu bar item 1 of menu bar 2
 end ignoring' > /dev/null
@@ -333,7 +316,6 @@ end ignoring' > /dev/null
 
 cmd_close_menu() {
     require_pid
-    # Escape reaches whichever app has focus, so send it only while BarTune Dev's menu is open.
     if windows_tsv | awk -F'\t' -v layer="$MENU_LAYER" '$2 == layer' | grep -q .; then
         osascript -e 'tell application "System Events" to key code 53'
         sleep 0.5
@@ -344,7 +326,6 @@ cmd_click() {
     [[ $# -ge 1 ]] || die "usage: bartune-verify click <item> [<submenu item>]"
     cmd_open_menu
     if [[ $# -ge 2 ]]; then
-        # The submenu item is clickable only after the parent's submenu has opened, in a separate call.
         ax 'click menu item (item 2 of argv) of menu 1 of menu bar item 1 of menu bar 2' "$1" > /dev/null
         sleep 0.5
         ax 'click menu item (item 3 of argv) of menu 1 of menu item (item 2 of argv) of menu 1 of menu bar item 1 of menu bar 2' "$1" "$2" > /dev/null
@@ -461,8 +442,6 @@ cmd_quit() {
         note "BarTune Dev is not running"
         return 0
     fi
-    # Quit from its menu when reachable; a short Apple event timeout keeps an unsaved-edits prompt
-    # from stalling the signal fallback for the 2-minute default.
     (
         cmd_open_menu
         ax 'with timeout of 3 seconds
@@ -487,7 +466,6 @@ cmd_cleanup() {
     local evidence=""
     [[ -f "$RUN/evidence-dir" ]] && evidence="$(cat "$RUN/evidence-dir")"
     rm -rf "$RUN"
-    # cfprefsd keeps preferences in the real home whatever CFFIXED_USER_HOME says, under BarTune Dev's domain.
     defaults delete "$DEV_BUNDLE_ID" > /dev/null 2>&1 || true
     note "Removed $RUN and the $DEV_BUNDLE_ID defaults"
     [[ -z "$(dev_exe_pids)" ]] || die "a BarTune Dev process is still running: $(dev_exe_pids | tr '\n' ' ')"

@@ -88,7 +88,6 @@ final class LyricTimingSessionTests: XCTestCase {
         let built = session.buildLyricLines()
         XCTAssertEqual(built.count, 3)
 
-        // Line 0 runs to Line 1's start (15.0), and its last word runs to Line 0's end (15.0).
         XCTAssertEqual(built[0].timestamp, 10.0, accuracy: 0.001)
         XCTAssertEqual(built[0].duration ?? 0, 5.0, accuracy: 0.001)
         XCTAssertEqual(built[0].words.count, 3)
@@ -96,11 +95,9 @@ final class LyricTimingSessionTests: XCTestCase {
         XCTAssertEqual(built[0].words[1].duration ?? 0, 1.3, accuracy: 0.001)
         XCTAssertEqual(built[0].words[2].duration ?? 0, 2.5, accuracy: 0.001)
 
-        // Line 1 has no word stamps, so words must remain empty.
         XCTAssertEqual(built[1].duration ?? 0, 5.0, accuracy: 0.001)
         XCTAssertTrue(built[1].words.isEmpty)
 
-        // Line 2 uses its explicit end stamp (24.5 - 20.0 = 4.5).
         XCTAssertEqual(built[2].duration ?? 0, 4.5, accuracy: 0.001)
     }
 
@@ -121,7 +118,6 @@ final class LyricTimingSessionTests: XCTestCase {
         session.nudgeWord(lineIndex: 0, wordIndex: 0, by: -0.1)
         XCTAssertEqual(session.lines[0].words[0].timestamp, 0.0)
 
-        // Pushing line 0 past line 1 warns without reordering lines.
         session.setLineTimestamp(at: 0, to: 8.0)
         XCTAssertEqual(session.lines.map(\.text), ["Opening line", "Second line"])
         XCTAssertEqual(session.outOfOrderLineIndices(), [1])
@@ -135,10 +131,10 @@ final class LyricTimingSessionTests: XCTestCase {
             LyricLine(id: 2, timestamp: 14.0, text: "Third line"),
         ])
         session.lines.append(EditableLine(text: "Unstamped"))
-        session.setLineEndTimestamp(at: 0, to: 9.0) // end before start
-        session.setLineTimestamp(at: 1, to: 8.0) // earlier than preceding line
-        session.setLineTimestamp(at: 2, to: 8.5) // earlier than line 0
-        session.setLineEndTimestamp(at: 2, to: 7.0) // and end before start
+        session.setLineEndTimestamp(at: 0, to: 9.0)
+        session.setLineTimestamp(at: 1, to: 8.0)
+        session.setLineTimestamp(at: 2, to: 8.5)
+        session.setLineEndTimestamp(at: 2, to: 7.0)
 
         XCTAssertEqual(session.outOfOrderLineMessages(), [
             0: "End time is earlier than start time",
@@ -147,11 +143,11 @@ final class LyricTimingSessionTests: XCTestCase {
         ])
 
         session.lines[0].words = [
-            EditableWord(text: "before ", timestamp: 9.5), // before line start (10.0)
+            EditableWord(text: "before ", timestamp: 9.5),
             EditableWord(text: "unstamped "),
             EditableWord(text: "ok ", timestamp: 11.0),
-            EditableWord(text: "earlier ", timestamp: 10.5), // earlier than preceding word (11.0)
-            EditableWord(text: "both", timestamp: 9.0), // before line start AND earlier than preceding word
+            EditableWord(text: "earlier ", timestamp: 10.5),
+            EditableWord(text: "both", timestamp: 9.0),
         ]
         XCTAssertEqual(session.outOfOrderWordMessages(inLine: 0), [
             0: "Earlier than line start",
@@ -193,12 +189,10 @@ final class LyricTimingSessionTests: XCTestCase {
             ]),
         ])
 
-        // Unrelated edit (or no word edit) preserves exact imported durations.
         let preserved = session.buildLyricLines()
         XCTAssertEqual(preserved[0].words[0].duration ?? 0, 0.3, accuracy: 0.001)
         XCTAssertEqual(preserved[0].words[1].duration ?? 0, 0.4, accuracy: 0.001)
 
-        // Retiming word 0 clears its preserved duration so it derives to word 1's start.
         session.nudgeWord(lineIndex: 0, wordIndex: 0, by: 0.1)
         let retimed = session.buildLyricLines()
         XCTAssertEqual(retimed[0].words[0].timestamp, 10.1, accuracy: 0.001)
@@ -212,7 +206,6 @@ final class LyricTimingSessionTests: XCTestCase {
         session.beginLinePass()
         XCTAssertTrue(session.stamp(at: 10.0))
 
-        // Edit line 1's text and add line 2 after stamping line 0.
         session.updateLineText(at: 1, to: "Second edited")
         session.addLine(after: 1, text: "Third added")
 
@@ -291,7 +284,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let fetched = [LyricLine(id: 0, timestamp: 5.0, text: "Fetched line")]
         let custom = [LyricLine(id: 0, timestamp: 5.4, text: "Custom line")]
 
-        // No choice keeps today's behaviour: Automatic when engine != .off, Default when .off.
         XCTAssertEqual(
             LyricSourceResolver.resolve(choice: nil, customLines: custom, fetchedLines: fetched, audioSyncEngine: .lyricsAlignment),
             .useAutomatic(fetched)
@@ -301,7 +293,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
             .useDefault(fetched)
         )
 
-        // Explicit choices are respected.
         XCTAssertEqual(
             LyricSourceResolver.resolve(choice: .defaultSource, customLines: custom, fetchedLines: fetched, audioSyncEngine: .lyricsAlignment),
             .useDefault(fetched)
@@ -315,7 +306,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
             .useAutomatic(fetched)
         )
 
-        // Missing custom lyrics falls back cleanly when .custom was previously selected.
         XCTAssertEqual(
             LyricSourceResolver.resolve(choice: .custom, customLines: nil, fetchedLines: fetched, audioSyncEngine: .lyricsAlignment),
             .useAutomatic(fetched)
@@ -338,7 +328,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
             .offForTrack(.custom)
         )
         XCTAssertNil(ResolvedLyricAction.useAutomatic(lines).skippedSyncStatus(audioSyncEngine: .lyricsAlignment))
-        // With the engine off globally, nothing is overridden.
         XCTAssertEqual(ResolvedLyricAction.useDefault(lines).skippedSyncStatus(audioSyncEngine: .off), .idle)
 
         let status = AudioSyncStatus.offForTrack(.defaultSource)
@@ -390,13 +379,11 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let loaded = customStore.load(trackId: track.id)
         XCTAssertEqual(loaded, customRecord)
 
-        // Pruning and clearing the lyrics cache must never delete custom lyrics.
         lyricsCache.prune(to: 0)
         XCTAssertEqual(customStore.load(trackId: track.id), customRecord)
         lyricsCache.clear()
         XCTAssertEqual(customStore.load(trackId: track.id), customRecord)
 
-        // OfflineCacheRemover must leave custom lyrics alone too.
         lyricsCache.save(trackId: track.id, lines: fetchedLines)
         let fetcher = LyricsFetcher(diskCache: lyricsCache)
         let translator = LyricsTranslator(diskCache: lyricsCache)
@@ -414,7 +401,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         await remover.removeAll()
         XCTAssertEqual(customStore.load(trackId: track.id), customRecord)
 
-        // Explicit deletion removes only the custom record.
         try customStore.remove(trackId: track.id)
         XCTAssertNil(customStore.load(trackId: track.id))
     }
@@ -461,7 +447,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertTrue(safariPlayPause.contains("m.paused ? m.play() : m.pause()"))
         XCTAssertTrue(safariPlayPause.contains("do JavaScript"))
 
-        // Targeted editor seeks strip the monitor's outer "spotify:" prefix and never fall back to another player.
         let guardedSpotify = try XCTUnwrap(SpotifyMonitor.transportScriptSource(
             for: .seek(12.5),
             activeTrackId: "spotify:spotify:track:abc",
@@ -506,25 +491,21 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.session.lines.count, 1)
         XCTAssertFalse(model.hasUnsavedEdits)
 
-        // Pausing a browser track clears state.currentTrack, but the editor must stay open with its session.
         state.setTrack(nil, lyrics: [])
         model.loadCurrentTrack()
         XCTAssertEqual(model.activeTrack?.id, track.id)
         XCTAssertEqual(model.session.lines.count, 1)
 
-        // Save error must keep draft and not switch source to .custom.
         let pending = try XCTUnwrap(model.prepareCustomSave())
         XCTAssertFalse(model.commitCustomSave(pending))
         XCTAssertFalse(model.hasCustomLyrics)
         XCTAssertNotEqual(model.selectedSource, .custom)
 
-        // Unstamped lines mark draft dirty, block prepareCustomSave, and report line numbers.
         model.session.addLine(after: 0, text: "Unstamped second line")
         XCTAssertTrue(model.hasUnsavedEdits)
         XCTAssertNil(model.prepareCustomSave())
         XCTAssertTrue(try XCTUnwrap(model.statusMessage).contains("2"))
 
-        // Deleting with a stale captured track must not delete the active track.
         let otherTrack = TrackInfo(id: "spotify:track:other", title: "Other", artist: "Other", album: "", duration: 120, artworkURL: nil)
         model.deleteCustomLyrics(for: otherTrack)
         XCTAssertTrue(deletedTrackIds.isEmpty)
@@ -596,7 +577,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         await appDelegate.waitForPendingFetch()
         XCTAssertEqual(state.rawLyricLines, fetchedLines)
 
-        // Saving Custom switches per-song choice to .custom, applies Custom lines, and stops audio sync.
         let customLines = [LyricLine(id: 0, timestamp: 10.4, duration: 4.0, text: "Hand-timed line")]
         try appDelegate.saveCustomLyrics(customLines, for: track)
         XCTAssertEqual(customStore.load(trackId: track.id)?.explicitEndLineIndices, [])
@@ -604,7 +584,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(state.rawLyricLines, customLines)
         XCTAssertEqual(state.audioSyncStatus, .offForTrack(.custom))
 
-        // Switching to Default restores fetched lines and keeps audio sync off for this song, even on re-sync.
         appDelegate.selectLyricSource(.defaultSource, for: track, customLines: customLines)
         XCTAssertEqual(state.lyricSourceChoice(for: track.id), .defaultSource)
         XCTAssertEqual(state.rawLyricLines, fetchedLines)
@@ -612,7 +591,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         state.onResyncCurrentTrack?()
         XCTAssertEqual(state.audioSyncStatus, .offForTrack(.defaultSource))
 
-        // Switching back to Custom and deleting Custom falls back to fetched lyrics.
         appDelegate.selectLyricSource(.custom, for: track, customLines: customLines)
         XCTAssertEqual(state.rawLyricLines, customLines)
         try appDelegate.deleteCustomLyrics(for: track)
@@ -620,8 +598,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertNil(state.lyricSourceChoice(for: track.id))
         XCTAssertEqual(state.rawLyricLines, fetchedLines)
 
-        // When playback moves to a different browser for the same track ID, selecting Automatic
-        // with the editor's stale TrackInfo must apply the latest loaded track's sourceBundleId.
         let movedBrowserTrack = TrackInfo(
             id: track.id,
             title: track.title,
@@ -668,7 +644,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(model.pausedPlaybackPosition, 12.5, accuracy: 0.01)
 
-        // Browser pause clears currentTrack and sends position 0; editor must keep the paused playhead position.
         state.setTrack(nil, lyrics: [])
         state.updatePlayback(isPlaying: false, position: 0.0)
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -687,7 +662,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let words = [EditableWord(text: "夢"), EditableWord(text: "を")]
         XCTAssertEqual(model.romanizedWordPreviews(for: words).count, 2)
 
-        // Korean Romaja & Chinese Pinyin previews
         let koPreview = LyricTimingSession.romanizedPreview(forLine: "사랑해", japanese: false, korean: true, chinese: false)
         XCTAssertNotNil(koPreview)
         XCTAssertNotEqual(koPreview, "사랑해")
@@ -703,7 +677,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
     }
 
     func testTimelineLayoutMathConvertsCoordinatesAndClampsValues() {
-        // Nonzero viewport origin round-trips identically to ViewportTimelineCanvas and hit-testing.
         let xAt15 = TimelineLayoutMath.viewportX(forTime: 15.0, viewportStart: 10.0, pixelsPerSecond: 60.0)
         XCTAssertEqual(xAt15, 300.0, accuracy: 0.001)
         XCTAssertEqual(
@@ -723,7 +696,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         )
         XCTAssertEqual(TimelineLayoutMath.clampedShiftedStart(original: 2.0, deltaSeconds: -5.0), 0.0, accuracy: 0.001)
 
-        // Vocal height shaping suppresses floor below threshold and scales loud peaks cleanly.
         XCTAssertEqual(
             TimelineLayoutMath.shapedVocalHeight(db: -50.0, minDB: -45.0, maxDB: -10.0, halfHeight: 40.0),
             0.0,
@@ -735,7 +707,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
             accuracy: 0.01
         )
 
-        // Overlapping word blocks hit-test front-to-back (matching draw order) at a nonzero viewportStart.
         let crowdedLine = EditableLine(
             text: "a b",
             timestamp: 10.0,
@@ -745,7 +716,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
                 EditableWord(text: "b", timestamp: 10.1),
             ]
         )
-        // At 60 px/s with viewportStart=10.0: word 0 spans [0, 20], word 1 spans [6, 26]; x=10 overlaps both.
         let wordHit = TimelineLayoutMath.hitTestWord(
             at: CGPoint(x: 10.0, y: 80.0),
             line: crowdedLine,
@@ -755,7 +725,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         )
         XCTAssertEqual(wordHit?.wordIndex, 1)
 
-        // Overlapping line blocks also hit-test front-to-back, returning actual end (not display minimum).
         let overlappingLines = [
             EditableLine(text: "first", timestamp: 10.0, endTimestamp: 10.2),
             EditableLine(text: "second", timestamp: 10.1, endTimestamp: 10.3),
@@ -769,7 +738,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(lineHit?.index, 1)
         XCTAssertEqual(lineHit?.actualEnd ?? -1, 10.3, accuracy: 0.001)
 
-        // Anti-phase stereo (mid = 0, side = 0.5 -> L = +0.5, R = -0.5) still produces full-mix outer peaks.
         var envelope = VocalEnvelope()
         envelope.append(
             mid: Array(repeating: Float(0.0), count: 1600),
@@ -808,7 +776,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         await model.customRecordLoad?.value
         XCTAssertEqual(model.session.lines.map(\.text), ["First song"])
 
-        // New track starts with empty lyrics while fetch runs asynchronously.
         let switched = expectation(description: "Editor switched to the second track")
         let trackObserver = model.$activeTrack.first { $0?.id == trackB.id }.sink { _ in switched.fulfill() }
         defer { trackObserver.cancel() }
@@ -818,7 +785,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.activeTrack?.id, trackB.id)
         XCTAssertTrue(model.session.lines.isEmpty)
 
-        // Fetched lyrics arrive for the same track ID.
         let loaded = expectation(description: "Editor loaded both fetched lines")
         let linesObserver = model.$session.first { $0.lines.count == 2 }.sink { _ in loaded.fulfill() }
         defer { linesObserver.cancel() }
@@ -872,7 +838,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let t0 = PlaybackClock.now()
         model.checkLoop(at: 14.1, now: t0)
         XCTAssertEqual(soughtTimes, [10.0])
-        // Cooldown prevents spamming repeated seeks immediately.
         model.checkLoop(at: 14.2, now: t0.addingTimeInterval(0.1))
         XCTAssertEqual(soughtTimes, [10.0])
 
@@ -925,7 +890,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.selectedLineId, model.session.lines[1].id)
         XCTAssertEqual(model.playingWordId, model.session.lines[1].words[1].id)
 
-        // When followPlayback is off, playingLineId updates but selectedLineId stays put.
         model.followPlayback = false
         model.syncPlayingHighlight(at: 2.0)
         XCTAssertEqual(model.playingLineId, model.session.lines[0].id)
@@ -960,7 +924,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(session.lines[0].words[1].timestamp ?? -1, 14.5, accuracy: 0.001)
         XCTAssertEqual(session.lines[0].words[1].preservedDuration ?? -1, 1.8, accuracy: 0.001)
 
-        // Word duration helper respects preservedDuration over gaps/defaults.
         XCTAssertEqual(
             TimelineLayoutMath.wordDuration(
                 word: session.lines[0].words[0],
@@ -972,7 +935,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
             accuracy: 0.001
         )
 
-        // Merged Japanese readings collapse consumed tokens without duplicating raw kana.
         let jpWords = [EditableWord(text: "固まっ"), EditableWord(text: "て")]
         let jpSpans = LyricTimingSession.displayWordSpans(for: jpWords, japanese: true, korean: false, chinese: false)
         XCTAssertEqual(jpSpans.count, 1)
@@ -980,12 +942,10 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(firstJapaneseSpan.sourceRange, 0...1)
         XCTAssertFalse(firstJapaneseSpan.label.contains("て"))
 
-        // Unromanized CJK words preserve source spacing without inserting spaces between characters.
         let rawCJK = [EditableWord(text: "夢"), EditableWord(text: "を"), EditableWord(text: "見"), EditableWord(text: "る")]
         let rawCJKSpans = LyricTimingSession.displayWordSpans(for: rawCJK, japanese: false, korean: false, chinese: false)
         XCTAssertEqual(rawCJKSpans.map(\.previewText).joined(), "夢を見る")
 
-        // Chapter skip navigation picks adjacent chapters and falls back at ends.
         XCTAssertEqual(
             BrowserMediaMonitor.chapterSkipTarget(command: .nextTrack, chapterStart: 0.0, chapterStarts: [0.0, 180.0, 360.0]),
             180.0
@@ -1001,7 +961,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
             BrowserMediaMonitor.chapterSkipTarget(command: .previousTrack, chapterStart: 0.0, chapterStarts: [0.0, 180.0, 360.0])
         )
 
-        // Out-of-order lines pick greatest timestamp <= pos; line loop keeps selectedLineId pinned.
         let ud = InMemoryUserDefaults()
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("custom-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -1040,7 +999,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         model.syncPlayingHighlight(at: 11.0)
         XCTAssertEqual(model.playingLineId, model.session.lines[0].id)
 
-        // Scrub previews keep LyricsState's shared playback clock untouched and clamp inside chapter duration.
         let anchorBeforeScrub = state.playbackAnchorPosition
         model.previewScrub(to: 35.0)
         XCTAssertEqual(state.playbackAnchorPosition, anchorBeforeScrub, accuracy: 0.001)
@@ -1049,19 +1007,16 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         model.endScrub(commit: true)
         XCTAssertEqual(soughtTargets, [19.5])
 
-        // Skip commands bind to the displayed track ID and ignore stale IDs.
         model.nextTrack(expectedTrackId: "spotify:track:stale")
         XCTAssertTrue(skippedTrackIds.isEmpty)
         model.nextTrack(expectedTrackId: track.id)
         XCTAssertEqual(skippedTrackIds, ["next:\(track.id)"])
 
-        // While looping a selected line, follow playback must not overwrite selectedLineId.
         model.selectedLineId = model.session.lines[1].id
         model.loopMode = .line
         model.syncPlayingHighlight(at: 11.5)
         XCTAssertEqual(model.selectedLineId, model.session.lines[1].id)
 
-        // Pasting Chinese lyrics updates preview language so Han lines produce Pinyin.
         model.pastePlainLyrics("我爱你\n永远")
         let pinyin = try XCTUnwrap(model.romanizedLinePreview(for: "我爱你"))
         XCTAssertTrue(pinyin.lowercased().contains("wo"), "expected Chinese Pinyin, got \(pinyin)")
@@ -1069,7 +1024,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
 
     @MainActor
     func testAutomaticRefreshDefersDuringFieldEditAndRespectsLanguageAndWordEnds() async throws {
-        // Han-only line on a Japanese track (preferChineseForHan == false) must not produce Mandarin pinyin.
         XCTAssertNil(
             LyricTimingSession.romanizedPreview(
                 forLine: "未来",
@@ -1080,7 +1034,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
             )
         )
 
-        // Korean timed syllables keep word boundaries intact without inserting spaces between syllables.
         let koSyllables = [EditableWord(text: "사"), EditableWord(text: "랑 "), EditableWord(text: "해")]
         let koSpans = LyricTimingSession.displayWordSpans(for: koSyllables, japanese: false, korean: true, chinese: false)
         XCTAssertEqual(koSpans.map(\.previewText).joined(), "sarang hae")
@@ -1120,24 +1073,20 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         )
         await model.customRecordLoad?.value
 
-        // Implicit line end for out-of-order rows uses next strictly later timestamp (20.0), not row 1 (5.0).
         model.selectedLineId = model.session.lines[0].id
         model.loopMode = .line
         XCTAssertEqual(model.activeLoopRange(), 10.0...20.0)
 
-        // Scrubbing past loop upperBound must not fire a real seek during preview.
         model.previewScrub(to: 25.0)
         model.checkLoop(at: 25.0)
         XCTAssertTrue(sought.isEmpty)
         model.endScrub(commit: false)
 
-        // Playing-word badge clears during rest past a word's preservedDuration.
         model.syncPlayingHighlight(at: 10.2)
         XCTAssertEqual(model.playingWordId, model.session.lines[0].words[0].id)
         model.syncPlayingHighlight(at: 11.2)
         XCTAssertNil(model.playingWordId)
 
-        // Field editing defers automatic refresh so an active TimestampField draft is not destroyed.
         let originalRowId = model.session.lines[0].id
         model.beginFieldEdit()
         state.applyAudioSyncedLines([
@@ -1149,14 +1098,12 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.session.lines[0].id, originalRowId)
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 10.0, accuracy: 0.001)
 
-        // Once field editing ends without edits, the deferred refresh applies cleanly.
         model.endFieldEdit()
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 10.5, accuracy: 0.001)
     }
 
     @MainActor
     func testRound3InvariantsPinSelectionBoundLoopsAndAlignExportWithPreview() async throws {
-        // Disabled Chinese romanization on a Han track must NOT fall back to Japanese readings.
         XCTAssertNil(
             LyricTimingSession.romanizedPreview(
                 forLine: "我爱你",
@@ -1167,7 +1114,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
             )
         )
 
-        // Standalone space token in timed words preserves whitespace in both raw and romanized previews.
         let spacedTokens = [EditableWord(text: "Hello"), EditableWord(text: " "), EditableWord(text: "world")]
         let spacedSpans = LyricTimingSession.displayWordSpans(for: spacedTokens, japanese: false, korean: false, chinese: false)
         XCTAssertEqual(spacedSpans.map(\.previewText).joined(), "Hello world")
@@ -1176,7 +1122,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let spacedKoSpans = LyricTimingSession.displayWordSpans(for: spacedKo, japanese: false, korean: true, chinese: false)
         XCTAssertEqual(spacedKoSpans.map(\.previewText).joined(), "sarang hae")
 
-        // Out-of-order export uses the same playback-order implicit line end as preview (10 -> 15, not 20).
         let outOfOrderSession = LyricTimingSession(lines: [
             LyricLine(id: 0, timestamp: 10.0, text: "Ten"),
             LyricLine(id: 1, timestamp: 20.0, text: "Twenty"),
@@ -1185,7 +1130,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let builtOutOfOrder = outOfOrderSession.buildLyricLines()
         XCTAssertEqual(builtOutOfOrder[0].duration ?? 0, 5.0, accuracy: 0.001)
 
-        // Unbounded final line with a single manually stamped word exports nil duration (not fabricated 0.45s).
         var manualFinal = LyricTimingSession(editableLines: [
             EditableLine(text: "Final", timestamp: 10.0, endTimestamp: nil, words: [EditableWord(text: "Final", timestamp: 10.0)]),
         ])
@@ -1204,7 +1148,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         state.romanizeJapanese = true
         state.romanizeChinese = true
         let track = TrackInfo(id: "spotify:track:r3", title: "R3", artist: "Artist", album: "", duration: 120.0, artworkURL: nil)
-        // Word-bearing line IS the final line (no later line after it) so word-based extension is exercised directly.
         state.setTrack(track, lyrics: [
             LyricLine(id: 0, timestamp: 10.0, text: "Intro"),
             LyricLine(
@@ -1232,7 +1175,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         )
         await model.customRecordLoad?.value
 
-        // Final line with words past +3s stays highlighted at 65.2s; selection stays pinned while editing a field.
         model.selectedLineId = model.session.lines[0].id
         model.beginFieldEdit()
         XCTAssertTrue(model.hasPendingChanges)
@@ -1242,17 +1184,14 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.selectedLineId, model.session.lines[0].id, "selectedLineId must stay pinned while editing a field")
         model.endFieldEdit()
 
-        // Line starting within the track's final 0.6s leaves looping inactive instead of looping earlier audio.
         model.session.setLineTimestamp(at: 1, to: 119.7)
         model.selectedLineId = model.session.lines[1].id
         model.loopMode = .line
         XCTAssertNil(model.activeLoopRange())
-        // Line starting before the safety margin (119.0s) clamps cleanly to 119.0...119.4.
         model.session.setLineTimestamp(at: 1, to: 119.0)
         XCTAssertEqual(model.activeLoopRange(), 119.0...119.4)
         model.loopMode = .off
 
-        // Moving a word past the paused playhead immediately clears its playing badge.
         state.updatePlayback(isPlaying: false, position: 65.2)
         try await Task.sleep(nanoseconds: 40_000_000)
         model.session.setLineTimestamp(at: 1, to: 60.0)
@@ -1260,7 +1199,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         model.session.setWordTimestamp(lineIndex: 1, wordIndex: 1, to: 66.0)
         XCTAssertNil(model.playingWordId)
 
-        // Reset clean session via loadCurrentTrack, then verify Automatic <-> Default source refreshes both ways.
         model.loadCurrentTrack()
         state.audioSyncEngine = .lyricsAlignment
         state.applyAudioSyncedLines([
@@ -1280,7 +1218,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.selectedSource, .defaultSource)
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 10.0, accuracy: 0.001)
 
-        // Inline edits on an empty session recompute preview language for Chinese lyrics.
         model.deleteLine(at: 1)
         model.deleteLine(at: 0)
         let added = model.addLine(after: nil)
@@ -1288,7 +1225,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let pinyin = try XCTUnwrap(model.romanizedLinePreview(for: "我爱你"))
         XCTAssertTrue(pinyin.lowercased().contains("wo"), "expected Chinese Pinyin after inline edit, got \(pinyin)")
 
-        // External track change (e.g. menu bar skip) while playing must NOT discard unsaved draft; it freezes A at its last playing position.
         state.updatePlayback(isPlaying: true, position: 42.25)
         try await Task.sleep(nanoseconds: 40_000_000)
         model.syncPlayingHighlight(at: 42.25)
@@ -1301,7 +1237,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.currentEditorPlaybackPosition(), 42.25, accuracy: 0.01)
         XCTAssertEqual(model.session.lines.first?.text, "我爱你")
 
-        // Skipping while dirty never auto-discards the draft on a subsequent track change; explicit confirmation is required.
         state.setTrack(track, lyrics: [LyricLine(id: 0, timestamp: 1.0, text: "Original")])
         try await Task.sleep(nanoseconds: 50_000_000)
         model.previousTrack(expectedTrackId: track.id)
@@ -1312,17 +1247,14 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.activeTrack?.id, track.id, "track change while dirty must retain draft until explicitly confirmed")
         XCTAssertEqual(model.pendingNewTrack?.id, nextTrack.id)
 
-        // Valid in-range seek targets inside the final 500 ms stay reachable verbatim; only >= duration clamps.
         XCTAssertEqual(model.clampedSeekPosition(119.85), 119.85, accuracy: 0.001)
         XCTAssertEqual(model.clampedSeekPosition(120.5), 119.5, accuracy: 0.001)
 
-        // Explicitly loading current track switches cleanly and clears pendingNewTrack.
         model.loadCurrentTrack()
         await model.customRecordLoad?.value
         XCTAssertEqual(model.activeTrack?.id, nextTrack.id)
         XCTAssertNil(model.pendingNewTrack)
 
-        // Turning Audio Sync OFF on a song with empty Default lyrics still reloads a clean editor to empty Default.
         state.audioSyncEngine = .lyricsAlignment
         state.applyAudioSyncedLines([LyricLine(id: 0, timestamp: 1.5, text: "Synced only")])
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -1335,18 +1267,15 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.selectedSource, .defaultSource)
         XCTAssertTrue(model.session.lines.isEmpty)
 
-        // Exact playback durations preserve 50 ms and 0 ms imported word durations without stretching.
         let shortWord = EditableWord(text: "hi", timestamp: 5.0, preservedDuration: 0.05)
         let zeroWord = EditableWord(text: "x", timestamp: 5.0, preservedDuration: 0.0)
         XCTAssertEqual(TimelineLayoutMath.wordDuration(word: shortWord, wordStart: 5.0, nextWordStart: 8.0), 0.05, accuracy: 0.001)
         XCTAssertEqual(TimelineLayoutMath.wordDuration(word: zeroWord, wordStart: 5.0, nextWordStart: 5.0, lineEnd: 10.0), 0.0, accuracy: 0.001)
 
-        // Measured karaoke preview boundaries reflect proportional font widths ("WWW " is much wider than "iii").
         let boundaries = LyricTimingEditorModel.measureWordBoundaries(pieces: ["WWW ", "iii"])
         XCTAssertEqual(boundaries.count, 3)
         XCTAssertGreaterThan(boundaries[1], 0.70)
 
-        // Translating a line with a short 50 ms explicit duration preserves its exact 50 ms span.
         var shortSession = LyricTimingSession(editableLines: [
             EditableLine(text: "Short", timestamp: 10.0, endTimestamp: 10.05),
         ])
@@ -1354,7 +1283,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(shortSession.lines[0].timestamp ?? -1, 12.0, accuracy: 0.001)
         XCTAssertEqual(shortSession.lines[0].endTimestamp ?? -1, 12.05, accuracy: 0.001)
 
-        // Chapter skip script validates live currentTime inside the exact half-open chapter interval [180, 360).
         let plan = try XCTUnwrap(
             BrowserMediaMonitor.chapterSkipPlan(command: .nextTrack, chapterStart: 180.0, chapterStarts: [0.0, 180.0, 360.0])
         )
@@ -1395,7 +1323,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         )
         await model.customRecordLoad?.value
 
-        // 1. Final line with no explicit duration/words matches overlay's 4.5 s fallback while exporting nil duration.
         model.selectedLineId = model.session.lines.first?.id
         model.syncPlayingHighlight(at: 54.0)
         XCTAssertEqual(model.playingHighlight.playingLineId, model.session.lines.first?.id)
@@ -1404,7 +1331,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let firstLine = try XCTUnwrap(model.session.buildLyricLines().first)
         XCTAssertNil(firstLine.duration)
 
-        // Entering line loop while playback precedes the selected line immediately seeks to its start.
         seekCalls.removeAll()
         model.loopMode = .off
         model.followPlayback = false
@@ -1416,7 +1342,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(seekCalls, [50.0, 50.0])
         model.loopMode = .off
 
-        // 2. Song/line loop safety margin scales with playbackRate (4x -> 2.4 s track-time margin = 0.6 s wall time).
         state.updatePlayback(isPlaying: true, position: 10.0, playbackRate: 4.0)
         model.loopMode = .song
         XCTAssertEqual(model.activeLoopRange(), 0.0...117.6)
@@ -1428,14 +1353,12 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         state.updatePlayback(isPlaying: false, position: 10.0, playbackRate: 1.0)
         model.loopMode = .off
 
-        // 3. Changing audioSyncEngine updates source picker immediately on a clean editor even with no raw-line change.
         model.loadCurrentTrack()
         XCTAssertEqual(model.selectedSource, .defaultSource)
         state.audioSyncEngine = .lyricsAlignment
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(model.selectedSource, .automatic)
 
-        // Paused/idle editor (state.currentTrack == nil) still allows track skips targeting the retained activeTrack.
         state.setTrack(nil, lyrics: [])
         try await Task.sleep(nanoseconds: 40_000_000)
         model.nextTrack(expectedTrackId: trackA.id)
@@ -1445,14 +1368,12 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         state.setTrack(trackA, lyrics: [LyricLine(id: 0, timestamp: 50.0, text: "Only final line")])
         try await Task.sleep(nanoseconds: 40_000_000)
 
-        // Dirty draft blocks automatic source refresh on engine toggle.
         model.updateLineText(at: 0, to: "Unsaved edit on A")
         state.audioSyncEngine = .off
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(model.selectedSource, .automatic)
         XCTAssertEqual(model.session.lines.first?.text, "Unsaved edit on A")
 
-        // 4. Retained draft for A while B is playing rejects skip commands and never discards A on B -> C.
         state.setTrack(trackB, lyrics: [LyricLine(id: 0, timestamp: 1.0, text: "Track B")])
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(model.activeTrack?.id, trackA.id)
@@ -1468,13 +1389,11 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.pendingNewTrack?.id, trackC.id)
         XCTAssertEqual(model.session.lines.first?.text, "Unsaved edit on A")
 
-        // 5. Equal-start manual words derive duration matching buildLyricLines() (lineEnd - start), while explicit 0 s is preserved.
         let manualWord = EditableWord(text: "same ", timestamp: 5.0, preservedDuration: nil)
         XCTAssertEqual(TimelineLayoutMath.wordDuration(word: manualWord, wordStart: 5.0, nextWordStart: 5.0, lineEnd: 8.0), 3.0, accuracy: 0.001)
         let importedZero = EditableWord(text: "zero ", timestamp: 5.0, preservedDuration: 0.0)
         XCTAssertEqual(TimelineLayoutMath.wordDuration(word: importedZero, wordStart: 5.0, nextWordStart: 5.0, lineEnd: 8.0), 0.0, accuracy: 0.001)
 
-        // 6. Browser skips and seeks revalidate recording identity (title/artist + duration/mediaId) and chapter intervals.
         let chrome = BrowserMediaMonitor.BrowserTarget(bundleId: "com.google.Chrome", appName: "Google Chrome", isSafari: false)
         let webTab = BrowserTabDescriptor(windowIndex: 1, tabIndex: 1, url: "https://open.spotify.com/")
         let spotifyTarget = BrowserMediaMonitor.ActiveBrowserTarget(
@@ -1528,14 +1447,12 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertTrue(lastNext.contains("m.currentTime < 360.000"))
         XCTAssertTrue(lastNext.contains("ytp-next-button"))
 
-        // 7. Going idle (currentTrack == nil) clears pendingNewTrack banner while preserving dirty draft A.
         state.setTrack(nil, lyrics: [])
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertNil(model.pendingNewTrack)
         XCTAssertEqual(model.activeTrack?.id, trackA.id)
         XCTAssertEqual(model.session.lines.first?.text, "Unsaved edit on A")
 
-        // 8. Short 1 s line loop at 4x playback repeats after its 250 ms wall duration instead of waiting 450 ms.
         state.setTrack(trackA, lyrics: [
             LyricLine(id: 0, timestamp: 10.0, duration: 1.0, text: "Short line"),
             LyricLine(id: 1, timestamp: 12.0, duration: 2.0, text: "Later"),
@@ -1544,7 +1461,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         model.selectedLineId = model.session.lines.first?.id
         state.updatePlayback(isPlaying: true, position: 10.2, playbackRate: 4.0)
         try await Task.sleep(nanoseconds: 40_000_000)
-        // Re-anchor inside [10.0, 11.0) right before entering line loop so entry never seeks even under CI load.
         state.playbackAnchorPosition = 10.2
         state.playbackAnchorInstant = PlaybackClock.now()
         seekCalls.removeAll()
@@ -1553,17 +1469,13 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let t0 = PlaybackClock.now()
         model.checkLoop(at: 11.05, now: t0)
         XCTAssertEqual(seekCalls, [10.0])
-        // Still unacknowledged at +250 ms: does not stack another seek before the player responds.
         model.checkLoop(at: 11.05, now: t0.addingTimeInterval(0.25))
         XCTAssertEqual(seekCalls, [10.0])
-        // Once the player jumps back into [10.0, 11.0), the next pass repeats right after the 250 ms wall duration.
         model.checkLoop(at: 10.05, now: t0.addingTimeInterval(0.26))
         model.checkLoop(at: 11.05, now: t0.addingTimeInterval(0.27))
         XCTAssertEqual(seekCalls, [10.0, 10.0])
         model.loopMode = .off
 
-        // 9. Partial saved word pass does not cover full line text (so preview keeps full line text),
-        // and resizing a sub-200 ms line preserves sub-200 ms precision.
         let partialLine = EditableLine(
             text: "one two three",
             timestamp: 10.0,
@@ -1582,20 +1494,17 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
             accuracy: 0.0001
         )
 
-        // 10. Confirmed track switch is bound to both draft and destination track IDs (returning to A cancels it).
         state.setTrack(trackA, lyrics: [LyricLine(id: 0, timestamp: 10.0, text: "Draft A")])
         model.loadCurrentTrack()
         model.updateLineText(at: 0, to: "Edited A")
         state.setTrack(trackB, lyrics: [LyricLine(id: 0, timestamp: 1.0, text: "Track B")])
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(model.pendingNewTrack?.id, trackB.id)
-        // Playback returns to A before the user clicks Discard & Load for B.
         state.setTrack(trackA, lyrics: [LyricLine(id: 0, timestamp: 10.0, text: "Draft A")])
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertFalse(model.loadConfirmedTrack(expectedDraftId: trackA.id, expectedDestinationId: trackB.id))
         XCTAssertEqual(model.session.lines.first?.text, "Edited A", "returning to A must not discard A's draft")
 
-        // 11. Deferred alignment refresh during a clean stamping pass applies once stamping stops.
         state.audioSyncEngine = .lyricsAlignment
         state.setTrack(trackA, lyrics: [LyricLine(id: 0, timestamp: 10.0, text: "Original")])
         model.loadCurrentTrack()
@@ -1606,7 +1515,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         model.session.stopStamping()
         XCTAssertEqual(model.session.lines.first?.timestamp ?? -1, 10.75, accuracy: 0.001, "applies once clean pass ends")
 
-        // 12. Short 200 ms line loops only through its actual end (10.2 s), not inflated to 10.4 s.
         state.setTrack(trackA, lyrics: [
             LyricLine(id: 0, timestamp: 10.0, text: "Quick"),
             LyricLine(id: 1, timestamp: 10.2, text: "Next"),
@@ -1617,7 +1525,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.activeLoopRange(), 10.0...10.2)
         model.loopMode = .off
 
-        // 13. Right-to-left karaoke preview boundaries advance monotonically 0 -> 1 from the RTL leading edge.
         let rtlBoundaries = LyricTimingEditorModel.measureWordBoundaries(pieces: ["שלום ", "עולם"])
         XCTAssertEqual(rtlBoundaries.count, 3)
         XCTAssertEqual(rtlBoundaries[0], 0.0, accuracy: 0.001)
@@ -1627,8 +1534,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertTrue(LyricTimingEditorModel.isRightToLeftLine("שלום עולם"))
         XCTAssertFalse(LyricTimingEditorModel.isRightToLeftLine("Hello world"))
 
-        // 14. Leaving the draft track stops active live stamping; timeline drag pins selectedLineId under Follow;
-        // translateWord preserves imported duration; derivedLineEnd preserves exact 0 ms and 50 ms word durations.
         state.setTrack(trackA, lyrics: [
             LyricLine(id: 0, timestamp: 10.0, text: "First"),
             LyricLine(id: 1, timestamp: 20.0, text: "Second"),
@@ -1669,8 +1574,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         )
         XCTAssertEqual(exactFinalEnd ?? -1, 16.0, accuracy: 0.001, "0 s preservedDuration must not add 450 ms fallback")
 
-        // 15. Carbon review guards: stampNow ignores Space while editing a field, in-memory partial word passes
-        // do not claim complete timed words, and selectSource(.automatic) preserves its statusMessage across ticks.
         state.audioSyncEngine = .lyricsAlignment
         let autoLines = [LyricLine(id: 0, timestamp: 10.0, text: "one two three")]
         state.setTrack(trackA, lyrics: autoLines)
@@ -1709,8 +1612,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
 
     @MainActor
     func testCodeRabbitEditorRegressions() async throws {
-        // 1. Mixed-script romanized display spans preserve leading whitespace on the next content token
-        // while keeping unspaced Hangul syllables joined.
         let mixedLeadingSpace = [EditableWord(text: "Hello"), EditableWord(text: " world "), EditableWord(text: "사랑")]
         let mixedSpans = LyricTimingSession.displayWordSpans(for: mixedLeadingSpace, japanese: false, korean: true, chinese: false)
         XCTAssertEqual(mixedSpans.map(\.previewText).joined(), "Hello world sarang")
@@ -1718,7 +1619,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         let joinedSpans = LyricTimingSession.displayWordSpans(for: joinedHangul, japanese: false, korean: true, chinese: false)
         XCTAssertEqual(joinedSpans.map(\.previewText).joined(), "sarang")
 
-        // 2. Drawing and hit-testing share the same horizontal visibility check for minimum-width blocks.
         let viewportStart = 10.0
         let pps = 60.0
         let peekingWordLine = EditableLine(
@@ -1806,8 +1706,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         )
         await model.customRecordLoad?.value
 
-        // 3a. Failing save on a clean stamping pass ends stamping, automatically recovers the deferred
-        // 14.5 s refresh once isCommittingSave clears, and keeps the save error visible.
         model.session.beginLinePass(from: 0)
         state.applyAudioSyncedLines([LyricLine(id: 0, timestamp: 14.5, text: "Original A")])
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -1819,7 +1717,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 14.5, accuracy: 0.001)
         XCTAssertTrue(try XCTUnwrap(model.statusMessage).contains("Couldn't save Custom lyrics"))
 
-        // Failing save on a dirty draft preserves the user's unsaved draft even with a pending refresh.
         model.session.setLineTimestamp(at: 0, to: 11.25)
         model.session.beginLinePass(from: 0)
         state.applyAudioSyncedLines([LyricLine(id: 0, timestamp: 14.9, text: "Original A")])
@@ -1829,8 +1726,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 11.25, accuracy: 0.001)
         model.loadCurrentTrack()
 
-        // 3b. Separate successful-save case: deferred 15.25 s update must not reload mid-save,
-        // and saving commits the prepared 14.9 s draft cleanly.
         failNextSave = false
         model.session.beginLinePass(from: 0)
         state.applyAudioSyncedLines([LyricLine(id: 0, timestamp: 15.25, text: "Original A")])
@@ -1842,7 +1737,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertFalse(model.hasUnsavedEdits)
         XCTAssertEqual(model.selectedSource, .custom)
 
-        // 4. Scrub previews must not overwrite lastPlayingPosition if playback changes tracks mid-scrub.
         state.updatePlayback(isPlaying: true, position: 20.0)
         try await Task.sleep(nanoseconds: 40_000_000)
         model.syncPlayingHighlight(at: 20.0)
@@ -1855,14 +1749,12 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(model.activeTrack?.id, trackA.id)
         XCTAssertEqual(model.pausedPlaybackPosition, 20.0, accuracy: 0.05, "scrub preview 80 s must not leak into frozen draft position")
 
-        // 5. Confirming the switch to paused track B loads B's paused playhead (3.0 s), not A's (20.0 s).
         XCTAssertTrue(model.loadConfirmedTrack(expectedDraftId: trackA.id, expectedDestinationId: trackB.id))
         await model.customRecordLoad?.value
         XCTAssertEqual(model.activeTrack?.id, trackB.id)
         XCTAssertFalse(model.isPlaying)
         XCTAssertEqual(model.currentEditorPlaybackPosition(), 3.0, accuracy: 0.05)
 
-        // 6. Publishing a vocal envelope update while paused increments vocalEnvelopeVersion for the active track only.
         let versionBefore = model.vocalEnvelopeVersion
         envelopeSubject.send(trackA.id)
         try await Task.sleep(nanoseconds: 40_000_000)
@@ -1896,14 +1788,12 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         await model.customRecordLoad?.value
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 10.0, accuracy: 0.001)
 
-        // Make an unsaved edit, then deliver a fresh audio-sync update while dirty.
         model.session.setLineTimestamp(at: 0, to: 11.5)
         XCTAssertTrue(model.hasUnsavedEdits)
         state.applyAudioSyncedLines([LyricLine(id: 0, timestamp: 14.25, text: "Line A")])
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 11.5, accuracy: 0.001, "dirty edit must be preserved")
 
-        // Undoing back to the baseline makes the draft clean again and must pick up the deferred update.
         model.session.setLineTimestamp(at: 0, to: 10.0)
         await model.customRecordLoad?.value
         try await Task.sleep(nanoseconds: 40_000_000)
@@ -1912,8 +1802,6 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
     }
 
     func testTimelineLinePlaybackStateUsesActualDurationNotVisualFloor() {
-        // An imported 100 ms line keeps a 350 ms minimum visual block width for selection,
-        // while live active/sweep math uses its real 100 ms duration.
         let rect = TimelineLayoutMath.lineBlockRect(start: 10.0, duration: 0.1, viewportStart: 0.0, pixelsPerSecond: 100.0)
         XCTAssertEqual(rect.width, 35.0, accuracy: 0.001)
 

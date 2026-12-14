@@ -60,7 +60,6 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 }
 
 enum SettingsControlsPolicy {
-    /// Switching Isolate Vocals to Off is always allowed; Automatic or On needs an installed, idle model.
     static func canSelectVocalIsolationMode(
         _ mode: VocalIsolationMode,
         vocalModelInstalled: Bool,
@@ -77,7 +76,6 @@ struct OfflineCacheSnapshot: Equatable, Sendable {
     var syncedBytes: Int64 = 0
     var songs: [CachedSongSummary] = []
 
-    /// Reads the model at each load, so changing Preferred Model and coming back to Storage updates the badges.
     static func load(
         lyricsCache: LyricsDiskCache = .default,
         syncCache: AudioSyncedLyricsCache = .default,
@@ -95,7 +93,6 @@ struct OfflineCacheSnapshot: Equatable, Sendable {
     }
 }
 
-/// Scans and decodes the Offline Cache off the main thread, publishing only the newest refresh and cancelling older scans.
 @MainActor
 final class OfflineCacheStatsModel: ObservableObject {
     @Published private(set) var snapshot = OfflineCacheSnapshot()
@@ -177,7 +174,6 @@ struct SettingsView: View {
             + "Languages). Other passages go to Google Translate (translate.googleapis.com). "
             + "Results are cached locally."
 
-    /// Tooltip for the Translate Lyrics toggle; on-device wording only where it can happen.
     static let translationToggleHelp: String = {
         if #available(macOS 26.0, *) {
             return "Translates on your Mac when the languages are downloaded, otherwise via Google Translate."
@@ -185,7 +181,6 @@ struct SettingsView: View {
         return "Translates lyric lines via Google Translate."
     }()
 
-    /// Footer of the Translation section; on-device wording only where it can happen.
     static let translationFooter: String = {
         if #available(macOS 26.0, *) {
             return "Translates on your Mac for downloaded languages, otherwise via Google Translate. Caches results locally."
@@ -196,7 +191,6 @@ struct SettingsView: View {
     static let removeVocalSeparatorMessage =
         "Permanently deletes the downloaded vocal isolation model from disk."
 
-    /// `fallbackName` is the model audio sync uses once this one is gone, nil when none is left.
     static func removeAlignmentModelMessage(modelName: String, sizeDescription: String, fallbackName: String?) -> String {
         "Permanently deletes the downloaded \(modelName) alignment model "
             + "(\(sizeDescription)) from disk. "
@@ -242,7 +236,6 @@ struct SettingsView: View {
             + "oldest cached \(removalCount == 1 ? "song" : "songs") from disk."
     }
 
-    /// Line under a downloaded update; Homebrew only updates official releases, never main builds or disk images.
     static func downloadedUpdateNote(
         folderName: String,
         installBlocker: AppInstallError?,
@@ -275,7 +268,6 @@ struct SettingsView: View {
     var onSelectTab: (SettingsTab) -> Void = { _ in }
 
     @State private var selectedTab: SettingsTab
-    /// Held unobserved so a new snapshot re-renders only `StorageSettingsView`; it survives tab switches.
     @State private var cacheStats = OfflineCacheStatsModel()
     @State private var resyncPendingTrack: TrackInfo?
     @State private var installedAlignerVariants: Set<AlignerModelVariant> = []
@@ -293,7 +285,6 @@ struct SettingsView: View {
     @State private var isTranslationPrivacyExpanded: Bool = false
     @State private var isAudioSyncAdvancedExpanded: Bool = false
     @State private var isAboutDiagnosticsExpanded: Bool = false
-    /// Held unobserved so samples re-render only `AppPerformanceContent`; averages survive tab switches.
     @State private var resourceMetrics = ResourceMetricsModel()
     @State private var permissions = AppPermissionsSnapshot.empty
     @State private var showInstallConfirmation: Bool = false
@@ -413,13 +404,11 @@ struct SettingsView: View {
             }
 
             Section {
-                // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                 Toggle("Browser Music", isOn: $state.browserMusicEnabled)
                     .help(
                         "Reads YouTube Music, Spotify Web, SoundCloud, and Apple Music Web from supported browsers "
                             + "when Spotify and Apple Music are idle. Requires \"Allow JavaScript from Apple Events\"."
                     )
-                // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                 Toggle("Include YouTube Videos", isOn: $state.browserYouTubeVideosEnabled)
                     .disabled(!state.browserMusicEnabled)
                     .help("Includes youtube.com/watch pages, even non-music videos.")
@@ -463,11 +452,9 @@ struct SettingsView: View {
                         Text(pref.title).tag(pref)
                     }
                 }
-                // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                 Toggle("Hide in Fullscreen", isOn: $state.hideInFullscreen)
                     .help("Also hides when the menu bar auto-hides.")
 
-                // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                 Picker("On Hover", selection: $state.hoverMode) {
                     ForEach(HoverMode.allCases) { mode in
                         Text(mode.title).tag(mode)
@@ -577,7 +564,6 @@ struct SettingsView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                         Text("Corner Radius")
                         Spacer()
                         Text(SettingsAccessibility.pointsValue(state.barCornerRadius))
@@ -655,7 +641,6 @@ struct SettingsView: View {
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                             Text("Width")
                             Spacer()
                             Text(SettingsAccessibility.pointsValue(state.visualizerWidth))
@@ -698,9 +683,7 @@ struct SettingsView: View {
                 .padding(.leading, 20)
                 .disabled(!state.karaokeAnimationEnabled)
 
-                // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                 Toggle("Separate Backing Vocal Sweep", isOn: $state.separateBackingVocalSweep)
-                // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                 Text("Shows overlapping or parenthetical backing vocals without replacing the lead line.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -740,7 +723,6 @@ struct SettingsView: View {
 
             Section {
                 Picker("Smoothness", selection: $state.lowCPUMode) {
-                    // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                     Text("Low CPU (15 fps)").tag(true)
                     Text("High Precision").tag(false)
                 }
@@ -771,7 +753,6 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
-    /// Shows the rate the overlay actually runs at when the saved one is above this display's refresh rate.
     private var supportedSweepFrameRate: Binding<SweepFrameRate> {
         Binding(
             get: { state.sweepFrameRate.clamped(toDisplayMaxFPS: overlayDisplayMaxFPS) },
@@ -830,7 +811,6 @@ struct SettingsView: View {
 
             Section {
                 HStack {
-                    // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                     Text("Lyrics Offset")
                     Spacer()
                     Text(SettingsAccessibility.timingOffsetValue(state.offsetSeconds))
@@ -850,7 +830,6 @@ struct SettingsView: View {
                 .disabled(state.showsCustomLyrics)
 
                 if state.showsCustomLyrics {
-                    // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                     Text("Offset is disabled for Custom lyrics.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -877,7 +856,6 @@ struct SettingsView: View {
                 HStack {
                     Text("Lyric Timing Editor")
                     Spacer()
-                    // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                     Button("Open Editor…") {
                         onOpenLyricTimingEditor()
                     }
@@ -919,7 +897,6 @@ struct SettingsView: View {
         )
         return Form {
             Section {
-                // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                 Toggle("Sync Lyrics to Audio", isOn: audioSyncEnabledBinding)
                     .help(
                         "Listens to playback audio to keep lyrics locked in time with the song. "
@@ -967,7 +944,6 @@ struct SettingsView: View {
                             }
                         }
                         Spacer()
-                        // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                         Button("Re-sync Audio…") {
                             resyncPendingTrack = state.currentTrack
                         }
@@ -983,7 +959,6 @@ struct SettingsView: View {
 
             if state.audioSyncEngine != .off {
                 Section {
-                    // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                     Toggle("Per-Syllable Highlighting", isOn: $state.syllableTiming)
                         .help(
                             "Sweeps each syllable on its own note instead of whole words (Korean, Chinese, and "
@@ -1029,7 +1004,6 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 } label: {
-                    // A button label, because the bare disclosure triangle exposes no accessibility action.
                     Button("Advanced") { isAudioSyncAdvancedExpanded.toggle() }
                         .buttonStyle(.plain)
                 }
@@ -1077,7 +1051,6 @@ struct SettingsView: View {
 
     private var isAlignerBusy: Bool { downloadingAligner != nil || isRemovingAligner }
 
-    /// The model audio sync runs now, by name, or nil when none is installed.
     private var activeAlignerName: String? {
         let active = [state.alignmentModel] + AlignerModelVariant.allCases.filter { $0 != state.alignmentModel }
         if let variant = active.first(where: installedAlignerVariants.contains) {
@@ -1237,7 +1210,6 @@ struct SettingsView: View {
         .help("Optional model. Download it first to choose Automatic or On for Isolate Vocals.")
 
         if vocalSeparatorStatus.status != .missing {
-            // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
             Button("Remove", role: .destructive) {
                 showRemoveVocalSeparatorConfirmation = true
             }
@@ -1261,7 +1233,6 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                     Button("Download (\(VocalSeparatorModel.downloadSizeDescription))") {
                         downloadVocalSeparator()
                     }
@@ -1442,7 +1413,6 @@ struct SettingsView: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.green)
 
-                // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                 Text(Self.downloadedUpdateNote(
                     folderName: fileURL.deletingLastPathComponent().lastPathComponent,
                     installBlocker: updater.installBlocker,
@@ -1737,11 +1707,9 @@ struct AudioCapturePermissionInfo: Equatable, Sendable {
     static let privacySettingsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
 }
 
-/// Copy and visibility rules for Settings → Appearance → Menu Bar Pet.
 enum MenuBarPetSettingsCopy {
     static let previewLabel = "Sample preview · 2× size (24 pt menu bar)"
 
-    /// Returns nil while the pet toggle is off so no stale recording or motion copy lingers.
     static func footer(
         showPet: Bool,
         showVisualizer: Bool,
@@ -1765,7 +1733,6 @@ enum MenuBarPetSettingsCopy {
     }
 }
 
-/// Settings → Appearance → Menu Bar Pet section; lives alongside Visualizer so both can run together or independently.
 struct MenuBarPetSettingsSection: View {
     @ObservedObject var state: LyricsState
     let isAppearanceSelected: Bool
@@ -1867,9 +1834,7 @@ struct MenuBarPetPreviewStrip: View {
     }
 }
 
-/// The Reacts to Music status line in Settings → Appearance → Visualizer.
 struct VisualizerStatusRow: View {
-    /// Nil hides the row, as Animated has nothing to report.
     let status: VisualizerAudioStatus?
 
     var body: some View {
@@ -1915,7 +1880,6 @@ extension VisualizerAudioStatus {
         }
     }
 
-    /// Silence or a refusal can both mean BarTune lacks System Audio Recording.
     var suggestsPrivacySettings: Bool {
         self == .noAudio || self == .denied
     }
@@ -1975,7 +1939,6 @@ enum AppPermissionsChecker {
     }
 }
 
-/// Live view of the current audio sync session; observes only the diagnostics model so updates don't redraw the rest of Settings.
 struct AudioSyncDiagnosticsContent: View {
     @ObservedObject var model: AudioSyncDiagnosticsModel
     let statusLabel: String
@@ -1986,12 +1949,10 @@ struct AudioSyncDiagnosticsContent: View {
             diagnosticRow("Track", snapshot.trackDescription)
             diagnosticRow("Engine", snapshot.engine.title)
             diagnosticRow("Audio Received", "\(snapshot.audioSeconds)s")
-            // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
             diagnosticRow("Chunks Aligned", "\(snapshot.resultCount)")
             diagnosticRow("Words Heard", "\(snapshot.totalRecognizedWords)")
             diagnosticRow("Lines Matched", "\(snapshot.matchedLineCount)/\(snapshot.totalLines)")
             diagnosticRow("Words Matched", "\(snapshot.matchedWordCount)")
-            // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
             diagnosticRow("Measured Offset", AudioSyncDiagnostics.formatOffset(snapshot.medianOffset))
             if let note = snapshot.note {
                 Text(note)
@@ -2022,19 +1983,16 @@ struct AudioSyncDiagnosticsContent: View {
 
             HStack {
                 Spacer()
-                // mutation-exempt: SwiftUI button wiring; unit tests do not drive the view, expires 2027-06-13, approved by @TrigrD3
                 Button {
                     model.copyReport(statusLabel: statusLabel, report: snapshot.report())
                 } label: {
                     ZStack {
-                        // Keeps the wider label's width while "Copied" shows, so the button never shrinks under the cursor.
                         Text("Copy Diagnostics").hidden()
                         Text(model.reportIsCopied ? "Copied" : "Copy Diagnostics")
                     }
                 }
             }
         } else {
-            // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
             Text("No live sync since BarTune started. Play a song without a saved sync, or click Re-sync Audio.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -2112,7 +2070,6 @@ struct CachedSongFileSheet: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                 if let engine = song.syncEngine {
-                    // mutation-exempt: SwiftUI label literal; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
                     Text("Audio sync file: \(syncFileURL.lastPathComponent)")
                         .font(.caption.monospaced())
                         .foregroundStyle(.green)
@@ -2199,7 +2156,6 @@ final class ResourceMetricsModel: ObservableObject {
     }
 }
 
-/// Owns the 2 s metrics timer so each sample re-renders only this view, not the whole Settings form (#200).
 private struct AppPerformanceContent: View {
     @ObservedObject var metrics: ResourceMetricsModel
 
@@ -2487,7 +2443,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 }
 
-/// Pure VoiceOver label and value formatters for Settings controls so SwiftUI views and unit tests share one source of truth.
 enum SettingsAccessibility {
     static let updateAvailableLabel = "Update available"
     static let spotlightWidthLabel = "Spotlight Width"

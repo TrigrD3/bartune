@@ -1,7 +1,6 @@
 import CoreAudio
 import Foundation
 
-/// Publishes default playback route latency on the main actor.
 @MainActor
 final class AudioOutputLatencyMonitor {
     private let queue = DispatchQueue(label: "BarTune.output-latency", qos: .utility)
@@ -47,7 +46,6 @@ final class AudioOutputLatencyMonitor {
     }
 }
 
-/// All HAL calls and mutable observation state are confined to the serial queue.
 private final class OutputLatencyObservation: @unchecked Sendable {
     private final class Listener {
         private let object: AudioObjectID
@@ -148,7 +146,6 @@ private final class OutputLatencyObservation: @unchecked Sendable {
             streams = outputStreams
             streamListeners = streams.compactMap { Listener(object: $0, address: Self.streamLatency, queue: queue, block: listenerBlock) }
         }
-        // Streams run in parallel. Use the largest stream latency for the shared display clock.
         let streamFrames = streams.map { Self.read($0, Self.streamLatency, fallback: UInt32(0)) }.max() ?? 0
         return AudioOutputLatencyMonitor.computeLatencySeconds(
             deviceFrames: Self.read(device, Self.deviceLatency, fallback: 0),

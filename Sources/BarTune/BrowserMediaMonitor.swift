@@ -103,7 +103,6 @@ enum BrowserMediaParser {
 
     static func cleanTitle(_ raw: String) -> String {
         var title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Strip leading browser notification badge count, e.g. "(783) Song Title"
         title = leadingBadgeRegex.stringByReplacingMatches(
             in: title,
             range: NSRange(location: 0, length: (title as NSString).length),
@@ -136,8 +135,6 @@ enum BrowserMediaParser {
     }
 
     static func splitYouTubeArtistAndTitle(title: String, fallbackArtist: String) -> (artist: String, title: String) {
-        // Prefer quoted song titles (e.g. `Artist “Song” × ...` or `Artist「Song」Official MV`)
-        // before dash-splitting so dashes in tie-in subtitles aren't mistaken for Artist - Title.
         if let quotedMatch = extractQuotedArtistAndTitle(from: title) {
             return quotedMatch
         }
@@ -146,7 +143,6 @@ enum BrowserMediaParser {
                 let lhs = stripWrappingQuotes(String(title[..<range.lowerBound]))
                 let rhs = stripWrappingQuotes(String(title[range.upperBound...]))
                 if !lhs.isEmpty && !rhs.isEmpty {
-                    // Detect reversed `"Song Title" - Artist` format when channel name matches rhs
                     let normFallback = LyricsMatcher.normalize(fallbackArtist)
                     let normLhs = LyricsMatcher.normalize(lhs)
                     let normRhs = LyricsMatcher.normalize(rhs)
@@ -241,7 +237,6 @@ enum BrowserMediaParser {
 
     static func cleanChapterTitle(_ raw: String) -> String {
         var title = cleanTitle(raw)
-        // Strip leading track numbers like "01. ", "1) ", "01 - "
         let range = NSRange(location: 0, length: (title as NSString).length)
         title = chapterTrackNumberRegex.stringByReplacingMatches(in: title, range: range, withTemplate: "")
         return title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -273,7 +268,6 @@ enum BrowserMediaParser {
         return min(max(rate, 0), maxPlaybackRate)
     }
 
-    /// Appends a recording-specific part (media URL id, else rounded duration) so same-titled recordings differ.
     static func recordingTrackId(baseId: String, mediaId: String, duration: Double) -> String {
         let media = mediaId.trimmingCharacters(in: .whitespacesAndNewlines)
         if !media.isEmpty {
@@ -428,9 +422,6 @@ final class BrowserMediaMonitor: @unchecked Sendable {
 
     static let appleScriptTimeoutSeconds: Int = SpotifyMonitor.appleScriptTimeoutSeconds
 
-    // Compact JS evaluated in matched music tabs using the standard Web Media Session API
-    // plus active <video>/<audio> currentTime and duration, and YouTube chapter markers for long videos.
-    // Re-validates location protocol/hostname/pathname inside the document to prevent TOCTOU navigation races.
     static func jsProbeSource(includeYouTubeVideos: Bool) -> String {
         let youtubeOriginClause = includeYouTubeVideos
             ? "||((h==='youtube.com'||h==='www.youtube.com')&&(location.pathname==='/watch'||location.pathname.indexOf('/watch/')===0))"
@@ -478,7 +469,6 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         let includeYouTubeVideos: Bool
     }
 
-    // Compiled AppleScripts cached per browser/tab (accessed serially on SpotifyMonitor's scriptQueue).
     private var compiledListScripts: [String: NSAppleScript] = [:]
     private var compiledProbeScripts: [ProbeScriptKey: NSAppleScript] = [:]
     private var compiledProbeOrder: [ProbeScriptKey] = []
@@ -791,8 +781,6 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         return clauses.joined(separator: " ")
     }
 
-    /// Builds the browser command script with live-item validation before track skips and seeks so a
-    /// track/chapter change between browser polls cannot act on the newly started item.
     static func guardedCommandScriptSource(for command: PlaybackCommand, target: ActiveBrowserTarget) -> String? {
         if let plan = chapterSkipPlan(
             command: command,
@@ -832,8 +820,6 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         let currentEnd: Double?
     }
 
-    /// Resolves an adjacent chapter start timestamp and the current chapter interval for chapter-backed YouTube tracks.
-    /// Returns `nil` when not in a multi-chapter video or when skipping past the first/last chapter.
     static func chapterSkipPlan(
         command: PlaybackCommand,
         chapterStart: Double,
@@ -876,9 +862,6 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         } else {
             ""
         }
-        // Revalidate live currentTime against the exact half-open chapter interval [currentStart, currentEnd)
-        // matching `resolveActiveChapter`, so a stale skip cannot act on a neighboring chapter.
-        // Resume playback if paused so the follow-up browser poll detects the new chapter immediately.
         let actionJS = "if (m.currentTime < \(minCurrent)\(upperClause)) return; m.currentTime = \(formatted); if (m.paused) { const p = m.play(); if (p && p.catch) p.catch(() => {}); }"
         let urlGuard: String
         if let expectedURL, !expectedURL.isEmpty {

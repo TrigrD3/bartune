@@ -51,7 +51,6 @@ struct AppInstaller: Sendable {
     let bundleIdentifier: String
     let caskroomDirectories: [URL]
     let verifyCodeSignature: Bool
-    /// The system the new app must run on; injectable so tests can stub a Mac that is too old.
     let runningOSVersion: OperatingSystemVersion
     let runCommand: CommandRunner
 
@@ -79,7 +78,6 @@ struct AppInstaller: Sendable {
         )
     }
 
-    /// Why this copy of BarTune can't replace itself, or nil when it can.
     func installBlocker() -> AppInstallError? {
         let fileManager = FileManager.default
         guard installedAppURL.pathExtension == "app", !bundleIdentifier.isEmpty else {
@@ -95,8 +93,6 @@ struct AppInstaller: Sendable {
         return nil
     }
 
-    /// Mounts a verified DMG, then swaps its BarTune.app in for the installed one.
-    /// `expectedVersion` is the release offered: the signature covers only the DMG, not the tag it was posted under.
     func install(dmgURL: URL, expectedVersion: AppVersion) throws {
         if let blocker = installBlocker() {
             throw blocker
@@ -124,7 +120,6 @@ struct AppInstaller: Sendable {
         guard fileManager.fileExists(atPath: newAppURL.path) else {
             throw AppInstallError.appNotFoundInImage
         }
-        // Read Info.plist directly: Bundle(url:) caches by path and the mount path is fresh anyway.
         let info = NSDictionary(contentsOf: newAppURL.appendingPathComponent("Contents/Info.plist"))
         let foundIdentifier = info?["CFBundleIdentifier"] as? String
         guard foundIdentifier == bundleIdentifier else {
@@ -152,12 +147,10 @@ struct AppInstaller: Sendable {
         try replaceInstalledApp(with: newAppURL)
     }
 
-    /// The running system as a comparable version, e.g. 14.2 -> "14.2.0"; nil only when it can't be formed.
     static func appVersion(of osVersion: OperatingSystemVersion) -> AppVersion? {
         AppVersion("\(osVersion.majorVersion).\(osVersion.minorVersion).\(osVersion.patchVersion)")
     }
 
-    /// Copies next to the installed app first, then atomically swaps it into place.
     func replaceInstalledApp(with sourceAppURL: URL) throws {
         let fileManager = FileManager.default
         let folder = installedAppURL.deletingLastPathComponent()
@@ -228,7 +221,6 @@ struct AppInstaller: Sendable {
         }
     }
 
-    /// Opens the app again once this process has exited, then quits.
     @MainActor
     static func relaunch(appURL: URL) throws {
         let process = Process()

@@ -2,12 +2,8 @@ import AppKit
 @testable import BarTune
 import XCTest
 
-/// #331: AppKit delivers ⌘Z/⇧⌘Z/⌘X/⌘C/⌘V/⌘A to a focused text field only
-/// through matching main-menu items, so without them the shortcuts do nothing.
 @MainActor
 final class EditMenuShortcutTests: XCTestCase {
-    /// Stands in for a focused text field at the end of the nil-target responder chain;
-    /// records the actions it receives and never touches the pasteboard.
     private final class EditActionRecorder: NSObject, NSApplicationDelegate {
         private(set) var received: [String] = []
         @objc func undo(_ sender: Any?) {

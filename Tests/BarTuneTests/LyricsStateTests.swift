@@ -33,7 +33,6 @@ final class LyricsStateTests: XCTestCase {
         state.audioSyncStatus = .idle
         XCTAssertFalse(appDelegate.validateMenuItem(item), "No lyrics: nothing to re-sync")
 
-        // No fetched lyrics, only lines restored from saved audio sync: re-sync has nothing to align.
         let cachedOnlyTrack = TrackInfo(id: "cached-only", title: "Cached", artist: "Only", album: "", duration: 200, artworkURL: nil)
         state.setTrack(cachedOnlyTrack, lyrics: [])
         state.applyAudioSyncedLines([LyricLine(id: 0, timestamp: 1, text: "Restored line")])
@@ -149,8 +148,6 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(state.activeLine, lead)
         XCTAssertEqual(state.liveProgress(at: sample, font: font), 0)
         XCTAssertEqual(state.liveProgress(at: sample.addingTimeInterval(0.05), font: font), 0)
-        // At 2×, the word starts 0.1625 s before the sample without compensation.
-        // A 0.4 s hardware delay moves its onset to 0.2375 s after the sample.
         let duringWord = sample.addingTimeInterval(0.25)
         XCTAssertEqual(state.liveProgress(at: duringWord, font: font), 0.2, accuracy: 1e-5)
         XCTAssertEqual(state.currentPlaybackPosition(at: duringWord), 2.5, accuracy: 1e-5)
@@ -194,7 +191,6 @@ final class LyricsStateTests: XCTestCase {
             text: "", state: state, font: .body, unsungColor: .gray, sungColor: .white,
             karaokeEnabled: true, isPlaying: true, lowCPUMode: false
         )
-        // The overlay builds the sweep, then refreshes its clock from state on each frame.
         func sweepOffsets() -> [Double] {
             let sweep = lineView.sweepView(for: CGSize(width: 200, height: 24))
             return [sweep.offsetSeconds, sweep.refreshingClock(from: state).offsetSeconds]
@@ -248,7 +244,6 @@ final class LyricsStateTests: XCTestCase {
 
         state.updatePlayback(isPlaying: true, position: 42.0, playbackRate: 1.5)
         let anchor = state.playbackAnchorInstant
-        // 2 s after the anchor the clock reads 45.0; the player reported 44.94 at that moment.
         let error = try XCTUnwrap(state.clockError(reportedPosition: 44.94, at: anchor.addingTimeInterval(2)))
         XCTAssertEqual(error, 0.06, accuracy: 1e-9)
 
@@ -259,13 +254,11 @@ final class LyricsStateTests: XCTestCase {
     func testPlaybackClockAnchorsAtWhenThePlayerReportedThePosition() throws {
         let (state, ud) = makeIsolatedState()
 
-        // Spotify reported 30.0 s at a poll's midpoint 0.06 s ago; the clock must already read ~30.06.
         let sampledAt = PlaybackClock.now().addingTimeInterval(-0.06)
         state.updatePlayback(isPlaying: true, position: 30.0, sampledAt: sampledAt)
         XCTAssertEqual(state.playbackAnchorInstant, sampledAt)
         XCTAssertEqual(try XCTUnwrap(state.clockError(reportedPosition: 30.0, at: sampledAt)), 0, accuracy: 1e-9)
 
-        // A later poll that agrees with the clock leaves it running.
         let nextSample = sampledAt.addingTimeInterval(3)
         state.updatePlayback(isPlaying: true, position: 33.01, sampledAt: nextSample)
         XCTAssertEqual(state.playbackAnchorInstant, sampledAt)
@@ -275,7 +268,6 @@ final class LyricsStateTests: XCTestCase {
         let (state, ud) = makeIsolatedState()
         state.updatePlayback(isPlaying: false, position: 10.0, sampledAt: PlaybackClock.now().addingTimeInterval(-60))
 
-        // `$playbackRate` fires mid-update; a capture-thread read then must still see the whole paused clock.
         var midUpdate: [LyricsState.PlaybackClockSnapshot] = []
         let sub = state.$playbackRate.dropFirst().sink { _ in midUpdate.append(state.currentPlaybackClock()) }
         defer { sub.cancel() }
@@ -319,7 +311,6 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(state.activeLine?.text, "Song A lyric")
         XCTAssertTrue(state.shouldShowOverlay)
 
-        // Direct switch to a playing track with no lyrics (fetching or instrumental)
         state.setTrack(trackB, lyrics: [])
         state.updatePlayback(isPlaying: true, position: 1.5)
 
@@ -356,7 +347,6 @@ final class LyricsStateTests: XCTestCase {
         state.updatePlayback(isPlaying: true, position: 2.0)
         XCTAssertEqual(state.currentText, "Song A opening")
 
-        // Switch directly to Track B whose first line reuses id 0
         state.setTrack(trackB, lyrics: [
             LyricLine(id: 0, timestamp: 1.0, duration: 4.0, text: "Song B opening"),
         ])
@@ -393,13 +383,11 @@ final class LyricsStateTests: XCTestCase {
         state.updatePlayback(isPlaying: true, position: 2.0)
         XCTAssertEqual(state.currentText, "Song A opening")
 
-        // AppDelegate installs new track with empty lyrics while fetching
         state.setTrack(trackB, lyrics: [])
         state.updatePlayback(isPlaying: true, position: 1.2)
         XCTAssertEqual(state.currentText, "")
         XCTAssertEqual(state.currentLineId, -1)
 
-        // Lyrics arrive with matching numeric line ID 0
         state.setTrack(trackB, lyrics: [
             LyricLine(id: 0, timestamp: 1.0, duration: 5.0, text: "Song B opening"),
         ])
@@ -628,9 +616,6 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertFalse(state.shouldShowOverlay)
     }
 
-    // MARK: - Romanized lines timed by syllable
-
-    /// The displayed text of `line`, shown after `before` (other lines of the same song).
     private func romanizedText(of line: LyricLine, after before: [LyricLine] = [], set enable: (LyricsState) -> Void) -> String {
         let (state, _) = makeIsolatedState()
         enable(state)
@@ -646,7 +631,6 @@ final class LyricsStateTests: XCTestCase {
     }
 
     func testRomajiKeepsALatinWordTimedBySyllableWhole() {
-        // A Japanese track (one line has kana) shows every line romanized, English lines included.
         let japanese = LyricLine(id: 0, timestamp: 2.0, text: "まだ消えない未来")
         var line = syllableLine("I'd sacrifice an angel", ["I'd ", "sa", "cri", "fice ", "an ", "an", "gel"])
         line = LyricLine(id: 1, timestamp: line.timestamp, text: line.text, words: line.words)
@@ -683,7 +667,6 @@ final class LyricsStateTests: XCTestCase {
         let persisted = ud.dictionary(forKey: "bartune.trackOffsets") as? [String: Double]
         XCTAssertEqual(persisted?["track:newest"], 0.5)
         XCTAssertEqual(persisted?.count, 500)
-        // Deterministic eviction check: if the just-saved track is first in key order, it must still be skipped.
         XCTAssertEqual(LyricsState.evictionVictim(in: ["track:newest", "track:older"], excluding: "track:newest"), "track:older")
     }
 
@@ -744,7 +727,6 @@ final class LyricsStateTests: XCTestCase {
         )
         defer { app.stopPlaybackMonitoring() }
 
-        // Anchor clock so live position right now is ~111.24s (selectionPos ~111.39s -> line 43).
         let initialAnchor = PlaybackClock.now().addingTimeInterval(-0.24)
         app.handlePlaybackUpdate(PlaybackSnapshot(
             isRunning: true,
@@ -757,8 +739,6 @@ final class LyricsStateTests: XCTestCase {
         await app.fetchTask?.value
         XCTAssertEqual(state.currentLineId, 43)
 
-        // 1. Poll within deadband (`keepsClock == true`) sampled 85 ms ago before the 111.20 s transition
-        // must preserve the running anchor and keep line 43 at current live clock (~111.24 s).
         let pollMidpoint1 = PlaybackClock.now().addingTimeInterval(-0.085)
         app.handlePlaybackUpdate(PlaybackSnapshot(
             isRunning: true,
@@ -777,8 +757,6 @@ final class LyricsStateTests: XCTestCase {
             "A poll sampled before a boundary must not snap the already-transitioned display line backwards"
         )
 
-        // 2. Poll beyond deadband (`!keepsClock`) whose past midpoint (111.15 s at -70 ms) sits just before 111.20 s
-        // while live clock is already ~111.22 s must re-anchor at `pollMidpoint2` and keep line 43.
         app.handlePlaybackUpdate(PlaybackSnapshot(
             isRunning: true,
             isPlaying: true,

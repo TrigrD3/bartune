@@ -117,15 +117,12 @@ final class OverlayVisibilityTests: XCTestCase {
         )
         let panel = try XCTUnwrap(controller.panel)
         await waitUntil { panel.alphaValue > 0.99 || state.visibilityState.isOverlayHidden }
-        // The controller follows the real screen and mouse: a click near the menu bar or a hidden menu bar hides it.
         try XCTSkipUnless(panel.alphaValue > 0.99, "the overlay was hidden by this Mac's screen or mouse before the test began")
 
-        // A song change: no line for a moment, then the next song's first line.
         state.currentText = ""
         await waitUntil { state.visibilityState.isOverlayHidden }
         state.currentText = "next song's first line"
         await waitUntil { !state.visibilityState.isOverlayHidden }
-        // Mid-fade, alphaValue still reads 1, so hold past both fades (0.05 s out, 0.08 s in) before reading it.
         await assertStaysTrue(for: .milliseconds(300)) { !state.visibilityState.isOverlayHidden }
 
         XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01, "lyrics stayed transparent after the fade-out")
@@ -173,7 +170,6 @@ final class OverlayVisibilityTests: XCTestCase {
         await waitUntil { panel.alphaValue > 0.99 }
         XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
 
-        // Simulate macOS stranding a still-visible panel on a previous Space after an earlier orderOut(nil).
         panel.visibilityOverride = .value(true)
         panel.activeSpaceOverride = .value(false)
         panel.collectionBehavior = []
@@ -236,12 +232,10 @@ final class OverlayVisibilityTests: XCTestCase {
         await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
 
-        // Simulate clicking a Desktop thumbnail in Mission Control's top bar, which hits hoverTriggerRect.
         mouseLocation = NSPoint(x: controller.hoverTriggerRect.midX, y: controller.hoverTriggerRect.midY)
         controller.handleGlobalMouseDown()
         XCTAssertTrue(state.visibilityState.isOverlayHidden)
 
-        // Cursor leaves top bar as the Space transition finishes.
         mouseLocation = NSPoint(x: 700, y: 400)
         panel.resetCounters()
         workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
@@ -251,7 +245,6 @@ final class OverlayVisibilityTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(panel.orderFrontRegardlessCount, 1)
         XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
 
-        // In spotlight mode, switching Spaces clears the menu latch even if the cursor remains in the top bar.
         state.hoverMode = .spotlight
         mouseLocation = NSPoint(x: controller.hoverTriggerRect.midX, y: controller.hoverTriggerRect.midY)
         controller.handleGlobalMouseDown()
@@ -282,12 +275,10 @@ final class OverlayVisibilityTests: XCTestCase {
         await waitUntil { state.visibilityState.isOverlayHidden }
         XCTAssertTrue(state.visibilityState.isOverlayHidden)
 
-        // Space change fires before macOS restores visibleFrame (menu bar height still 0 at notification time).
         panel.resetCounters()
         workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         XCTAssertTrue(state.visibilityState.isOverlayHidden)
 
-        // visibleFrame settles shortly afterward.
         currentMetrics = Self.nonNotchedPrimary
         await waitUntil { !state.visibilityState.isOverlayHidden && panel.orderFrontRegardlessCount >= 1 && panel.alphaValue > 0.99 }
 
@@ -376,14 +367,12 @@ final class OverlayVisibilityTests: XCTestCase {
         await waitUntil { panel.alphaValue > 0.99 }
         panel.resetCounters()
 
-        // Two rapid Space switches cancel the first pending recheck so only one delayed recheck fires.
         workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         XCTAssertEqual(panel.orderFrontRegardlessCount, 2)
         await waitUntil { panel.orderFrontRegardlessCount >= 3 }
         await assertStaysTrue(for: .milliseconds(120)) { panel.orderFrontRegardlessCount == 3 }
 
-        // Release controller before a new delayed recheck fires.
         panel.resetCounters()
         workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         XCTAssertEqual(panel.orderFrontRegardlessCount, 1)
@@ -499,7 +488,6 @@ final class OverlayVisibilityTests: XCTestCase {
         wait(for: [initialVisible], timeout: 2.0)
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
 
-        // Opening an NSMenu runs the main run loop in .eventTracking; the panel itself must fade out and order out even while tracking.
         menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: nil)
         let deadline = Date().addingTimeInterval(1.0)
         while panel.alphaValue > 0.01 || panel.isVisible, Date() < deadline {
@@ -546,21 +534,17 @@ final class OverlayVisibilityTests: XCTestCase {
         let panel = try XCTUnwrap(createdPanel)
         await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
 
-        // An unpaired end notification must clamp at 0 so the next open still hides immediately.
         menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
         await assertStaysTrue(for: .milliseconds(50)) { !state.visibilityState.isOverlayHidden }
 
-        // Two unbalanced begins must need two ends to restore visibility.
         menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: nil)
         menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: nil)
         await waitUntil { state.visibilityState.isOverlayHidden }
         XCTAssertTrue(state.visibilityState.isOverlayHidden)
 
-        // The first of those ends must keep the overlay hidden while the second menu is still open.
         menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
         await assertStaysTrue(for: .milliseconds(50)) { state.visibilityState.isOverlayHidden }
 
-        // Closing the outer menu restores visibility.
         menuCenter.post(name: NSMenu.didEndTrackingNotification, object: nil)
         await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
         XCTAssertFalse(state.visibilityState.isOverlayHidden)
@@ -590,17 +574,14 @@ final class OverlayVisibilityTests: XCTestCase {
         let panel = try XCTUnwrap(createdPanel)
         await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
 
-        // A pop-up menu's tracking notifications must leave the overlay drawn.
         menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: popupMenu)
         await assertStaysTrue(for: .milliseconds(200)) { !state.visibilityState.isOverlayHidden }
         XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
 
-        // The tracked status menu still hides the overlay.
         menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: statusMenu)
         await waitUntil { state.visibilityState.isOverlayHidden }
         XCTAssertTrue(state.visibilityState.isOverlayHidden)
 
-        // Its end notification restores visibility.
         menuCenter.post(name: NSMenu.didEndTrackingNotification, object: statusMenu)
         await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
         XCTAssertFalse(state.visibilityState.isOverlayHidden)

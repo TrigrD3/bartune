@@ -26,8 +26,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - ProcessTapResolver
-
     func testResolverMatchesDirectHelpersAncestorsAndSafariWebKit() {
         let processes: [AudioProcessSnapshot] = [
             AudioProcessSnapshot(objectID: 10, pid: 100, bundleIdentifier: "com.spotify.client"),
@@ -59,7 +57,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
             AudioProcessSnapshot(objectID: 99, pid: 999, bundleIdentifier: "com.spotify.client"),
         ]
 
-        // Direct + helper match, excluding self PID 999
         XCTAssertEqual(
             ProcessTapResolver.matchingProcessObjectIDs(
                 in: processes,
@@ -69,7 +66,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
             [10, 11]
         )
 
-        // Chrome helper renderer does not pull in Safari WebKit helpers
         XCTAssertEqual(
             ProcessTapResolver.matchingProcessObjectIDs(
                 in: processes,
@@ -79,7 +75,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
             [20]
         )
 
-        // Shared WebKit helpers need Safari ancestry to enter Safari's tap.
         XCTAssertEqual(
             ProcessTapResolver.matchingProcessObjectIDs(
                 in: processes,
@@ -89,7 +84,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
             [31]
         )
 
-        // Ancestor PID match when process bundle ID is nil
         XCTAssertEqual(
             ProcessTapResolver.matchingProcessObjectIDs(
                 in: processes,
@@ -99,7 +93,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
             [40]
         )
 
-        // Empty targets returns empty
         XCTAssertTrue(
             ProcessTapResolver.matchingProcessObjectIDs(
                 in: processes,
@@ -151,13 +144,10 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         }
     }
 
-    // MARK: - StereoAudioResampler
-
     func testResamplerDownsamples48kHzStereoTo16kHzMidSide() throws {
         let asbd = makeFloat32ASBD(sampleRate: 48000, channels: 2, interleaved: false)
         let resampler = try XCTUnwrap(StereoAudioResampler(asbd: asbd))
 
-        // 0.1s of 440 Hz on left, inverted on right -> pure side, near-zero mid; plus 0.5 center 220 Hz on both.
         let frameCount = 4800
         let left: [Float] = (0..<frameCount).map { i in
             let t = Double(i) / 48000.0
@@ -170,7 +160,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
         let (mid, side) = resampler.process(channels: [left, right])
         XCTAssertEqual(mid.count, side.count)
-        // 4800 frames at 48 kHz -> ~1600 frames at 16 kHz (allowing small converter priming margin)
         XCTAssertGreaterThan(mid.count, 1500)
         XCTAssertLessThanOrEqual(mid.count, 1650)
 
@@ -184,11 +173,10 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         let asbd = makeFloat32ASBD(sampleRate: 44100, channels: 2, interleaved: true)
         let resampler = try XCTUnwrap(StereoAudioResampler(asbd: asbd))
 
-        // Feed 1 second of 44.1 kHz audio in 512-frame chunks
         var totalFrames = 0
         var phase = 0
         let chunkFrames = 512
-        let chunks = 86 // ~0.998 s
+        let chunks = 86
         for _ in 0..<chunks {
             let left: [Float] = (0..<chunkFrames).map { i in
                 Float(0.6 * sin(2 * .pi * 300 * Double(phase + i) / 44100.0))
@@ -216,12 +204,10 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         XCTAssertFalse(monoMid.isEmpty)
         XCTAssertTrue(monoSide.isEmpty)
 
-        // Invalid ASBD returns nil
         XCTAssertNil(StereoAudioResampler(asbd: makeFloat32ASBD(sampleRate: 0, channels: 2, interleaved: false)))
     }
 
     func testExtractChannelsFromAudioBufferListFloat32AndInt16() throws {
-        // Interleaved Float32 stereo
         var interleavedFloats: [Float] = [0.25, -0.25, 0.75, -0.75]
         let floatASBD = makeFloat32ASBD(sampleRate: 48000, channels: 2, interleaved: true)
         let floatChannels: [[Float]] = interleavedFloats.withUnsafeMutableBytes { raw in
@@ -239,7 +225,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         }
         XCTAssertEqual(floatChannels, [[0.25, 0.75], [-0.25, -0.75]])
 
-        // Interleaved Int16 stereo
         var interleavedInts: [Int16] = [16384, -16384]
         let intASBD = AudioStreamBasicDescription(
             mSampleRate: 48000,
@@ -272,8 +257,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         XCTAssertEqual(right, -0.5, accuracy: 0.0001)
     }
 
-    // MARK: - ProcessTapAudioCapture lifecycle & HAL events
-
     @MainActor
     func testStartDeliversBatched16kHzAudioAndStopDestroysAllResources() async throws {
         let backend = MockProcessTapBackend(
@@ -300,7 +283,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         XCTAssertEqual(backend.snapshot.createdAggregateCount, 1)
         XCTAssertEqual(backend.snapshot.startedIOProcCount, 1)
 
-        // Deliver ~250 ms of 48 kHz audio (two contiguous 125 ms buffers) so AudioCaptureBatcher flushes a >=200 ms batch
         let signal = [Float](repeating: 0.4, count: 6000)
         let nowNanos = AudioConvertHostTimeToNanos(AudioGetCurrentHostTime())
         let firstNanos = nowNanos > 250_000_000 ? nowNanos - 250_000_000 : nowNanos
@@ -370,7 +352,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         try await capture.start(targetBundleIds: ["com.google.Chrome"])
         XCTAssertEqual(backend.snapshot.createdTapProcessIDs.count, 0)
 
-        // Browser spawns an audio renderer process
         backend.setProcesses([
             AudioProcessSnapshot(objectID: 77, pid: 2000, bundleIdentifier: "com.google.Chrome.helper.renderer"),
         ])
@@ -383,7 +364,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         XCTAssertEqual(backend.snapshot.activeTapIDs.count, 1)
         XCTAssertEqual(backend.snapshot.activeAggregateIDs.count, 1)
 
-        // Second helper process spawns -> updates existing tap in place
         backend.setProcesses([
             AudioProcessSnapshot(objectID: 77, pid: 2000, bundleIdentifier: "com.google.Chrome.helper.renderer"),
             AudioProcessSnapshot(objectID: 88, pid: 2001, bundleIdentifier: "com.google.Chrome.helper"),
@@ -416,7 +396,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         XCTAssertEqual(backend.snapshot.createdAggregateCount, 1)
         XCTAssertEqual(backend.snapshot.activeTapIDs.count, 1)
 
-        // Output route switches (e.g. AirPods connected)
         let routeRebuilt = expectation(description: "IOProc restarted after the output changed")
         backend.fulfill(routeRebuilt, on: .ioProcStarted)
         backend.fireDefaultOutputChanged()
@@ -426,7 +405,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         XCTAssertEqual(backend.snapshot.activeAggregateIDs.count, 1)
         XCTAssertEqual(backend.snapshot.activeIOProcCount, 1)
 
-        // Tap format changes (e.g. sample rate switch 48k -> 44.1k)
         let formatRebuilt = expectation(description: "IOProc restarted after the format changed")
         backend.fulfill(formatRebuilt, on: .ioProcStarted)
         backend.fireTapFormatChanged()
@@ -539,7 +517,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
 
-        // Tap and aggregate device created before IOProc failed must both be destroyed
         XCTAssertEqual(backend.snapshot.activeTapIDs, [])
         XCTAssertEqual(backend.snapshot.activeAggregateIDs, [])
         XCTAssertEqual(backend.snapshot.activeIOProcCount, 0)
@@ -615,7 +592,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         let teardown = expectation(description: "The released capture's tap was destroyed")
         backend.fulfill(teardown, on: .tapDestroyed)
 
-        // The process-list handler temporarily owns the capture when the last external reference is released.
         backend.configure { $0.onNextProcessSnapshot = { owner.withValue { $0 = nil } } }
         backend.fireProcessListChanged { controlEventCompleted.fulfill() }
 
@@ -678,8 +654,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         }
     }
 
-    // MARK: - AudioSyncManager silence watchdog & permission recovery
-
     @MainActor
     func testLiveDependenciesUseProcessTap() {
         let live = AudioSyncManager.Dependencies.live()
@@ -735,19 +709,16 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         }
         XCTAssertEqual(state.systemAudioCapturePermission, .unknown)
 
-        // Audible audio arrives -> marks permission verified and restores syncing status
         let audible = [Float](repeating: 0.25, count: 3200)
         mockCapture.emit(CapturedAudio(samples: Array(silence.prefix(3200)), side: audible, sampleRate: 16000))
         try await Task.sleep(nanoseconds: 80_000_000)
 
         XCTAssertEqual(state.systemAudioCapturePermission, .granted)
         if case .syncing = state.audioSyncStatus {
-            // Expected recovery
         } else {
             XCTFail("Expected .syncing after audible audio arrived, got \(state.audioSyncStatus)")
         }
 
-        // Subsequent silence after audible audio must NOT re-trigger permissionRequired
         mockCapture.emit(CapturedAudio(samples: silence, side: silence, sampleRate: 16000))
         try await Task.sleep(nanoseconds: 80_000_000)
         if case .permissionRequired = state.audioSyncStatus {
@@ -971,7 +942,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         manager.handleTrackLoaded(track: track, rawLines: [LyricLine(id: 0, timestamp: 1.0, text: "Hello world")])
         await fulfillment(of: [started], timeout: 2)
 
-        // Half a second of silence crosses the final-chunk margin without reaching the watchdog threshold.
         let silence = [Float](repeating: 0, count: 8000)
         capture.emit(CapturedAudio(samples: silence, side: silence, sampleRate: 16000))
 
@@ -1199,27 +1169,22 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         await fulfillment(of: [warned], timeout: 2.0)
         sub.cancel()
 
-        // Feeding a full silent chunk after the warning must NOT invoke the stateful aligner
         let silence = [Float](repeating: 0, count: 8000)
         mockCapture.emit(CapturedAudio(samples: silence, side: silence, sampleRate: 16000))
         try await Task.sleep(nanoseconds: 80_000_000)
         XCTAssertEqual(transcribeCalls.withValue { $0 }, 0)
         XCTAssertEqual(state.audioSyncStatus, .processTapNoAudioWarning)
 
-        // First audible buffer clears the warning and resumes syncing
         let audible = [Float](repeating: 0.2, count: 1600)
         mockCapture.emit(CapturedAudio(samples: audible, side: [Float](repeating: 0, count: 1600), sampleRate: 16000))
         try await Task.sleep(nanoseconds: 80_000_000)
         XCTAssertEqual(state.systemAudioCapturePermission, .granted)
         if case .syncing = state.audioSyncStatus {
-            // Expected recovery
         } else {
             XCTFail("Expected .syncing after audible buffer, got \(state.audioSyncStatus)")
         }
         manager.stop()
     }
-
-    // MARK: - Helpers
 
     private var watchdogLines: [LyricLine] {
         [LyricLine(id: 0, timestamp: 1, text: "Hello world")]
@@ -1305,7 +1270,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         let asbd = makeFloat32ASBD(sampleRate: 48000, channels: 2, interleaved: false)
         let resampler = try XCTUnwrap(StereoAudioResampler(asbd: asbd, targetSampleRate: 16000))
 
-        // 1-channel input on 2-channel resampler should zero-fill missing channel and produce finite mid/side.
         let monoInput = [[Float](repeating: 0.25, count: 960)]
         let (mid, side) = resampler.process(channels: monoInput)
         XCTAssertFalse(mid.isEmpty)
@@ -1346,8 +1310,6 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         XCTAssertEqual(taps.first?[kAudioSubTapUIDKey] as? String, "tap-uid")
     }
 }
-
-// MARK: - Test Doubles
 
 private final class LockedBox<Value>: @unchecked Sendable {
     private let lock = NSLock()
@@ -1598,7 +1560,6 @@ final class MockProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
             return pendingExpectations.removeValue(forKey: .ioProcStarted)
         }
         started?.fulfill()
-        // Safe non-null C function pointer token for test double
         return { _, _, _, _, _, _, _ in noErr }
     }
 

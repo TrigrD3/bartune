@@ -22,14 +22,12 @@ final class StorageSettingsViewTests: XCTestCase {
     @MainActor
     func testCachedSongsListBuildsOnlyTheRowsInView() async {
         let songs = Self.makeSongs(count: 500)
-        // Tall enough that the whole list is on screen; the window is never shown.
         let (hosting, window) = await makeHostedStorageView(
             songs: songs,
             size: NSSize(width: 508, height: 1200)
         )
         defer { window.contentView = nil }
 
-        // Each song row has 3 buttons; a ForEach in the grouped Form built all 1,500 at once.
         await waitUntil { Self.buttonCount(in: hosting) >= 3 }
         XCTAssertLessThan(Self.buttonCount(in: hosting), 200)
     }
@@ -140,7 +138,6 @@ final class StorageSettingsViewTests: XCTestCase {
     func testOutdatedFilterShowsWhileAnySongIsOutdatedOrItIsSelected() {
         XCTAssertFalse(StorageSettingsView.showsSyncFilter(outdatedCount: 0, filter: .all))
         XCTAssertTrue(StorageSettingsView.showsSyncFilter(outdatedCount: 3, filter: .all))
-        // A refresh that leaves nothing outdated keeps the control, so the list can go back to All.
         XCTAssertTrue(StorageSettingsView.showsSyncFilter(outdatedCount: 0, filter: .outdated))
     }
 
@@ -168,7 +165,6 @@ final class StorageSettingsViewTests: XCTestCase {
 
     @MainActor
     func testOutdatedFilterSitsUnderTheHeadingAndFiltersTheList() async throws {
-        // 1,000 songs, 250 outdated: a long count must not widen the Settings pane.
         let songs = Self.makeSongs(count: 1000).enumerated().map { index, song in
             index.isMultiple(of: 4) ? Self.song(title: "Old \(index)", artist: "Artist", syncState: .outdated) : song
         }
@@ -214,12 +210,9 @@ final class StorageSettingsViewTests: XCTestCase {
         let table = try XCTUnwrap(Self.tableView(in: hosting, minRows: songs.count))
         func badgeArea(row: Int) throws -> (inked: Double, green: Double) {
             let cell = try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: true))
-            // The badge sits between the title and the three row buttons. A fixed render scale and
-            // shares of the band keep the thresholds the same on a 1x CI runner and a 2x Retina Mac.
             return Self.inkedPixels(in: cell, fromFraction: 0.55, toFraction: 0.9, scale: 2)
         }
 
-        // Measured shares of the band: Up to Date 4–5 %, Outdated about 3 %, no badge under 0.3 %.
         let upToDate = try badgeArea(row: 0)
         let outdated = try badgeArea(row: 1)
         let noRecord = try badgeArea(row: 3)
@@ -319,7 +312,6 @@ final class StorageSettingsViewTests: XCTestCase {
         return nil
     }
 
-    /// Shares of drawn and of green pixels in a horizontal band of `view`, rendered offscreen at `scale`.
     private static func inkedPixels(
         in view: NSView, fromFraction: Double, toFraction: Double, scale: Double
     ) -> (inked: Double, green: Double) {

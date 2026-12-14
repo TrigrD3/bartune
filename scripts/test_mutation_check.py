@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/mutation-check.py."""
 
 import datetime as dt
 import importlib.util
@@ -14,6 +13,14 @@ assert SPEC is not None and SPEC.loader is not None
 MC = importlib.util.module_from_spec(SPEC)
 sys.modules["mutation_check"] = MC
 SPEC.loader.exec_module(MC)
+
+CNC_SPEC = importlib.util.spec_from_file_location(
+    "check_no_comments", SCRIPT_PATH.parent / "check-no-comments.py"
+)
+assert CNC_SPEC is not None and CNC_SPEC.loader is not None
+CNC = importlib.util.module_from_spec(CNC_SPEC)
+sys.modules["check_no_comments"] = CNC
+CNC_SPEC.loader.exec_module(CNC)
 
 
 class MutationCheckTests(unittest.TestCase):
@@ -61,7 +68,6 @@ struct Demo {
             ],
         )
 
-        # Verify line numbers are preserved after applying a mutant.
         m0 = mutants[0]
         mutated = source[: m0.start_offset] + m0.replacement + source[m0.end_offset :]
         self.assertEqual(len(mutated.splitlines()), len(source.splitlines()))
@@ -88,8 +94,6 @@ struct Demo {
         added = set(range(1, len(source.splitlines()) + 1))
         mutants, errors = MC.extract_mutants_for_file("Sources/BarTune/Demo.swift", source, added)
         self.assertEqual(errors, [])
-        # `guard let` and `if #available` header and `values.map` closure body are skipped;
-        # the early return inside `if #available` is kept since `return x` follows it.
         self.assertEqual([(m.kind, m.start_line) for m in mutants], [("early_return", 5)])
 
     def test_early_return_inside_existing_if_is_extracted_when_not_covered(self) -> None:
@@ -135,6 +139,21 @@ struct Demo {{
         self.assertIn("expired", errors[0].message)
         self.assertIn("malformed", errors[1].message)
 
+    def test_exemption_hint_shows_a_marker_the_no_comments_check_accepts(self) -> None:
+        future = (dt.date.today() + dt.timedelta(days=30)).isoformat()
+        marker = MC.EXEMPT_FORM.replace("<reason>", "logging only").replace("YYYY-MM-DD", future)
+        source = f"struct Demo {{\n    func f() {{\n        logA() {marker}\n        logB()\n    }}\n    func logA() {{}}\n    func logB() {{}}\n}}\n"
+        self.assertEqual(CNC.violations("Sources/BarTune/Demo.swift", source), [])
+        unmarked, _ = MC.extract_mutants_for_file("Sources/BarTune/Demo.swift", source.replace(marker, ""), {3})
+        self.assertEqual([m.start_line for m in unmarked], [3])
+        mutants, errors = MC.extract_mutants_for_file("Sources/BarTune/Demo.swift", source, {3})
+        self.assertEqual((mutants, errors), ([], []))
+        self.assertIn(MC.EXEMPT_FORM, MC.EXEMPT_HINT)
+
+        malformed_source = source.replace(marker, "// mutation-exempt: no metadata")
+        _, malformed = MC.extract_mutants_for_file("Sources/BarTune/Demo.swift", malformed_source, {3})
+        self.assertIn(MC.EXEMPT_FORM, malformed[0].message)
+
     def test_discover_target_tests_ignores_blank_lines_and_prioritizes_direct_tests(self) -> None:
         swift_tests = """\
 import XCTest
@@ -159,7 +178,6 @@ func helper(flag: Bool = false) {
             test_path.parent.mkdir(parents=True)
             test_path.write_text(swift_tests, encoding="utf-8")
 
-            # Lines 7 (blank), 8-10 (testAdded), 13 (helper signature)
             direct, extra, whole = MC.discover_target_tests(
                 root, {"Tests/BarTuneTests/SampleTests.swift": {7, 8, 9, 10, 13}}
             )

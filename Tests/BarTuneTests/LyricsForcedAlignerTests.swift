@@ -3,9 +3,8 @@ import XCTest
 
 final class LyricsForcedAlignerTests: XCTestCase {
     private let vocabSize = 31
-    private let ka = [14, 4] // "k", "a"
+    private let ka = [14, 4]
 
-    /// Log-probs where each listed frame strongly favours one token and every other frame favours blank.
     private func emissions(frames: Int, peaks: [Int: Int]) -> [Float] {
         var values = [Float](repeating: -10, count: frames * vocabSize)
         for frame in 0..<frames {
@@ -24,14 +23,12 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testViterbiSeparatesRepeatedTokensWithABlank() {
-        // "aa" needs a blank between the two a's, so they land on frames 3 and 5.
         let logProbs = emissions(frames: 8, peaks: [3: 4, 5: 4])
         let spans = CTCForcedAlignment.align(logProbs: logProbs, vocabSize: vocabSize, tokens: [4, 4])
         XCTAssertEqual(spans?.map(\.firstFrame), [3, 5])
     }
 
     func testViterbiKeepsTokensInsideTheirAllowedFrames() {
-        // The "ka" peak at frames 2-3 is outside the allowed range, so the later, weaker one wins.
         var logProbs = emissions(frames: 20, peaks: [2: 14, 3: 4])
         logProbs[14 * vocabSize + 14] = -2
         logProbs[15 * vocabSize + 4] = -2
@@ -58,8 +55,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let h = try XCTUnwrap(vocab["h"])
         let y = try XCTUnwrap(vocab["y"])
 
-        // Leading "k o h" (0..2), line 0 "ka" (5..6), inter-line "o h a" (9..11),
-        // line 1 "ta" (15..16), trailing "y a h" (19..21).
         let logProbs = emissions(frames: 24, peaks: [
             0: k, 1: o, 2: h,
             5: k, 6: a,
@@ -87,7 +82,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let a = try XCTUnwrap(vocab["a"])
         let t = try XCTUnwrap(vocab["t"])
 
-        // Immediate back-to-back transition across line boundary (no blank or ad-lib frames).
         let immediate = emissions(frames: 10, peaks: [3: k, 4: a, 5: t, 6: a])
         let immediateSpans = CTCForcedAlignment.align(
             logProbs: immediate,
@@ -98,7 +92,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(immediateSpans?.map(\.firstFrame), [3, 4, 5, 6])
         XCTAssertEqual(immediateSpans?.map(\.lastFrame), [3, 4, 5, 6])
 
-        // Held vowel at the end of line 0 stays on the lyric token instead of exiting to wildcard.
         let held = emissions(frames: 12, peaks: [2: k, 3: a, 4: a, 5: a, 8: t, 9: a])
         let heldSpans = CTCForcedAlignment.align(
             logProbs: held,
@@ -120,12 +113,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let y = try XCTUnwrap(vocab["y"])
 
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Track time t = (frame - 600) * 0.02 s.
-        // Leading ad-lib "k o h" at 4.00..4.06 s (frames 800..802),
-        // Line 0 "ka" at 5.00..5.04 s (frames 850..851),
-        // Inter-line ad-lib "o h a t" at 5.50..5.66 s (frames 875..882),
-        // Line 1 "ta" at 7.00..7.04 s (frames 950..951),
-        // Trailing ad-lib "y a h" at 8.00..8.06 s (frames 1000..1002).
         let peaks: [Int: Int] = [
             800: k, 801: o, 802: h,
             850: k, 851: a,
@@ -158,7 +145,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let a = try XCTUnwrap(vocab["a"])
         let t = try XCTUnwrap(vocab["t"])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Line 0 "ka" at 5.00..5.04 s (850..851), immediately followed by line 1 "ta" at 5.04..5.08 s (852..853).
         model.peaksForCall = [[850: k, 851: a, 852: t, 853: a]]
         let lines = [
             LyricLine(id: 0, timestamp: 5.0, text: "ka"),
@@ -184,7 +170,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let o = try XCTUnwrap(vocab["o"])
         let h = try XCTUnwrap(vocab["h"])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // "ka" at 5.00 s (850..851), the stripped "(ooh)" sung as "o h o h" (853..856), "ta" at 5.20 s (860..861).
         model.peaksForCall = [[850: k, 851: a, 853: o, 854: h, 855: o, 856: h, 860: t, 861: a]]
         let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 5.0, text: "ka (ooh) ta")], model: model)
 
@@ -272,7 +257,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             ["You", "could", "have", "the", "mountains,", "ah", "(have", "the", "mountains)"]
         )
 
-        // Short ad-libs and unrelated backing vocals still stay stripped.
         let adLib = ForcedAlignmentText.words(for: "My heart is cold enough, ah (oh)", script: .latin)
         XCTAssertEqual(adLib.map(\.display), ["My", "heart", "is", "cold", "enough,", "ah"])
 
@@ -281,8 +265,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testAlignerMatchesLeadInsteadOfEchoAndLocksEvenWhenEchoIsWeak() async throws {
-        // Simulates a call-and-response line where the lead vocal is sung at 10.0s and the
-        // repeated backing echo at 11.2s is slightly louder (higher logProb / same tokens).
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         let lines = [
             LyricLine(id: 0, timestamp: 10.0, text: "ka fi (ka fi)"),
@@ -292,14 +274,12 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let fi = ForcedAlignmentText.words(for: "fi", script: .latin)[0].tokenIDs
         let mu = ForcedAlignmentText.words(for: "mu", script: .latin)[0].tokenIDs
 
-        // Single 24s window covering t = 0..24s (1 frame = 20ms).
-        // Lead "ka fi" at 10.00s (frames 500..503), echo "(ka fi)" at 11.20s (frames 560..563), next "mu" at 14.00s (frame 700).
         model.peaksForCall = [[
             500: ka[0], 501: ka[1], 502: fi[0], 503: fi[1],
             560: ka[0], 561: ka[1], 562: fi[0], 563: fi[1],
             700: mu[0], 701: mu[1],
         ]]
-        model.weakFrames = [500, 501, 502, 503] // Lead slightly quieter than echo, yet still clear (> 0.15)
+        model.weakFrames = [500, 501, 502, 503]
         model.weakLogProbability = -0.35
 
         let fullChunk = AudioSyncManager.AudioChunkRequest(
@@ -315,12 +295,10 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let line0Words = words.filter { $0.sourceLineId == 0 }
         XCTAssertEqual(line0Words.count, 4)
         guard line0Words.count == 4 else { return }
-        // Lead must stay on the 10.0s vocal instead of latching onto the 11.2s echo.
         XCTAssertEqual(line0Words[0].startTime, 10.0, accuracy: 0.1)
         XCTAssertEqual(line0Words[2].startTime, 11.2, accuracy: 0.1)
         XCTAssertTrue(aligner.confidentLineIDs.contains(0))
 
-        // When the echo is absent/silent in the center mix, lead still aligns at 10.0s and locks.
         let silentEchoModel = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         silentEchoModel.peaksForCall = [[
             500: ka[0], 501: ka[1], 502: fi[0], 503: fi[1],
@@ -356,7 +334,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         }
         XCTAssertEqual(ForcedAlignmentText.words(for: "[ooh]", script: .latin).map(\.reading), ["ooh"])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Window starts at -12 s, giving two lead words at 5 s and 7 s.
         model.peaksForCall = [[850: 14, 851: 4, 950: 14, 951: 4]]
         let lines = [
             LyricLine(id: 2, timestamp: 3, text: "[Pre-Chorus]"),
@@ -385,7 +362,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
                 WordTimestamp(timestamp: 6, text: "ta"),
             ]),
         ]
-        // Anchor moves the word priors +2 s. Strong 4 s and 6 s decoys remain in the raw window.
         model.peaksForCall = [[800: 14, 801: 4, 900: 14, 901: 4, 910: 10, 911: 4, 1000: 10, 1001: 4]]
         model.weakFrames = [900, 901, 1000, 1001]
         model.weakLogProbability = -1
@@ -400,7 +376,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
 
     func testLeadAndSymbolOnlyWordsReachTheDisplayedLineAtTheirSungTimes() async throws {
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // "ka" at 5 s, "and" at 5.8 s, and "ta" immediately after "and" at 5.86 s.
         model.peaksForCall = [[850: 14, 851: 4, 890: 4, 891: 7, 892: 16, 893: 10, 894: 4]]
         let line = LyricLine(id: 15, timestamp: 5, text: "(ka ooh yeah nah hey uh ah uh) ka & (ooh) ta (ta)")
         let aligner = LyricsForcedAligner(lines: [line], model: model)
@@ -451,7 +426,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 5, text: "ka", words: [WordTimestamp(timestamp: 5, text: "ka")]),
             LyricLine(id: 2, timestamp: 8, text: "ta", words: [WordTimestamp(timestamp: 11, text: "ta")]),
         ]
-        // "ka" has a stronger decoy at 7.5 s. "ta" is sung at 8 s, outside its prior.
         model.peaksForCall = [[850: 14, 851: 4, 975: 14, 976: 4, 1000: 10, 1001: 4]]
         model.weakFrames = [850, 851]
         model.weakLogProbability = -1
@@ -471,7 +445,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 5, text: "I", words: [WordTimestamp(timestamp: 5, text: "I")]),
             LyricLine(id: 2, timestamp: 5.02, text: "a", words: [WordTimestamp(timestamp: 7, text: "a")]),
         ]
-        // "I" peaks at 5 s and "a" peaks on the next frame, before its word prior allows.
         model.peaksForCall = [[850: 5, 851: 4]]
         let aligner = LyricsForcedAligner(lines: lines, model: model, lineWindow: 0)
 
@@ -493,7 +466,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 0, timestamp: 12, text: "ka", words: [WordTimestamp(timestamp: 15.7, text: "ka")]),
             LyricLine(id: 1, timestamp: 15, text: "fi", words: [WordTimestamp(timestamp: 18.7, text: "fi")]),
         ]
-        // Capture starts after the raw onsets. The +6 s coarse probe hears stronger vocals at 17.5 s and 20.5 s.
         model.peaksForCall = [[625: 14, 626: 4, 675: 14, 676: 4, 775: f, 776: 5, 825: f, 826: 5, 875: 14, 876: 4, 1025: f, 1026: 5]]
         model.weakFrames = [625, 626, 775, 776, 875, 876, 1025, 1026]
         model.weakLogProbability = -1
@@ -507,18 +479,14 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testEngineReturnsLyricWordsAtTheirAlignedTrackTimes() async throws {
-        // 100 frames per 24 s window -> one frame every 0.24 s of audio.
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
         let lines = [
             LyricLine(id: 0, timestamp: 12.0, text: "ka"),
             LyricLine(id: 1, timestamp: 16.0, text: "ka"),
         ]
         let aligner = LyricsForcedAligner(lines: lines, model: model, lineWindow: 3.0, holdBack: 2.0)
-        // Chunks start at track 10 s; the window's newest 12 s map to frames 50-99 (track 10-22 s).
-        // "ka" of line 0 peaks at track 13.12 s (frame 63), line 1 at 17.2 s (frame 80).
         model.peaksForCall = [[63: 14, 64: 4, 80: 14, 81: 4], [:]]
 
-        // The first chunk commits track 10-20 s (the newest 2 s wait for right-hand context).
         let first = try await aligner.transcribe(chunk(start: 10.0))
         XCTAssertTrue(first.isEmpty, "line 0's window (9-19 s) is covered, but line 1's (13-24 s) is not")
 
@@ -540,14 +508,12 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 2, timestamp: 40.0, text: "ka"),
         ]
         let aligner = LyricsForcedAligner(lines: lines, model: model, lineWindow: 3.0, holdBack: 2.0)
-        // Line 0 sings "k" at 12.16 s and holds "a" until line 1's "ka" at 14.08 s.
         var peaks: [Int: Int] = [59: 14, 67: 14, 68: 4]
         for frame in 60...66 {
             peaks[frame] = 4
         }
         model.peaksForCall = [peaks, [:], [:]]
 
-        // Committed audio ends at 20 s: line 0 waits for line 1's window before resolving its held tail.
         let first = try await aligner.transcribe(chunk(start: 10.0))
         XCTAssertTrue(first.isEmpty, "line 0 waits until line 1 can be aligned with it")
 
@@ -566,7 +532,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 10, text: " "),
             LyricLine(id: 2, timestamp: 30, text: "ta"),
         ]
-        // First window starts at -12 s, second at 0 s. The first vowel carries past the 10 s marker.
         model.peaksForCall = [[1080: 14], [520: 4, 521: 4, 522: 4]]
         let aligner = LyricsForcedAligner(lines: lines, model: model)
 
@@ -586,7 +551,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let t = try XCTUnwrap(vocabulary["t"])
         for lyric in ["ka ta", "kata"] {
             let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-            // "ka" at 5 s; "ta" at 9.5 s, after a long stretch of blank frames.
             model.peaksForCall = [[850: k, 851: a, 1075: t, 1076: a]]
             let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 5, text: lyric)], model: model)
 
@@ -614,7 +578,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
 
     func testLowConfidenceMatchPinnedToTheIntroWindowIsRejected() async throws {
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // The last token ends one frame before the captured audio runs out.
         model.peaksForCall = [[1197: 14, 1198: 4]]
         model.weakFrames = [1197, 1198]
         model.weakLogProbability = -3
@@ -699,7 +662,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         let lines = [LyricLine(id: 0, timestamp: 5, text: "ka"), LyricLine(id: 1, timestamp: 12, text: "ka")]
         let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: [0: 1...1.2])
-        // Capture starts after the shifted 8 s onset and hears the vocal at the raw 12 s onset.
         model.peaksForCall = [[700: 14, 701: 4]]
 
         let words = try await aligner.transcribe(chunk(start: 10, isFinal: true))
@@ -830,7 +792,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let last = try await aligner.transcribe(chunk(start: captureStart + 12, isFinal: true))
         let words = first + last
 
-        // The first onset was missed. The second is audible at 8 s even though its padded probe starts at 4.5 s.
         XCTAssertEqual(words.compactMap(\.sourceLineId), [1, 2, 3])
         XCTAssertEqual(words.first?.startTime ?? 0, 8, accuracy: 0.03)
         XCTAssertEqual(aligner.attemptedLineIDs, [1, 2, 3])
@@ -884,7 +845,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         for (confidences, expectedLocks) in cases {
             let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
             var peaks: [Int: Int] = [:]
-            // The window starts at 4 s. Both rows start 5.5 s after their uncaptured LRC onsets.
             for onsetFrame in [675, 825] {
                 for (index, token) in [5, 4, 5, 4, 5].enumerated() {
                     let frame = onsetFrame + 12 * index
@@ -912,7 +872,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 0, timestamp: 12, text: "ka"),
             LyricLine(id: 1, timestamp: 15, text: "i a i"),
         ]
-        // The existing anchor places the 15 s row at 20.5 s. Its mean clears the normal lock threshold.
         model.peaksForCall = [[825: 5, 837: 4, 849: 5]]
         model.logProbabilityByFrame = [825: log(0.47), 837: log(0.047), 849: log(0.045)]
         let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: [0: 17.5...17.6])
@@ -1090,7 +1049,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let lines = [2.0, 5.0, 7.0, 8.0, 30.0, 30.8].enumerated().map {
             LyricLine(id: $0, timestamp: $1, text: $0 == 3 ? "" : "ka")
         }
-        // Early onsets lag by 2.4, 2.6 and 2.8 s. After the break, both are 4.5 s late.
         model.peaksForCall = [[820: 14, 821: 4, 980: 14, 981: 4, 1090: 14, 1091: 4], [:], [1125: 14, 1126: 4, 1165: 14, 1166: 4]]
         let aligner = LyricsForcedAligner(lines: lines, model: model)
 
@@ -1109,7 +1067,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let lines = [1.0, 2.0, 3.0, 4.0, 17.0, 18.0, 20.0].enumerated().map { LyricLine(id: $0, timestamp: $1, text: "ka") }
         let anchors = [0: 1.2...1.3, 1: 2.2...2.3, 2: 3.2...3.3, 3: 4.2...4.3, 4: 21.3...21.4, 5: 22.4...22.5]
         let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: anchors)
-        // A chunk starting at 17 s scores a window starting at 5 s. The weak onset is at 24.5 s.
         model.peaksForCall = [[975: 14, 976: 4]]
         model.weakFrames = [975, 976]
 
@@ -1125,7 +1082,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let lines = [1.0, 2.0, 3.0, 4.0, 5.0, 7.0, 9.0].enumerated().map {
             LyricLine(id: $0, timestamp: $1, text: $0 == 4 ? "ta" : "ka")
         }
-        // Line 4 is weak and 2.8 s late; line 5 (context in the first batch) really started at 7.2 s.
         model.peaksForCall = [
             [
                 650: 14,
@@ -1167,8 +1123,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 9.8, text: "ta"),
             LyricLine(id: 2, timestamp: 10.2, text: "ka"),
         ]
-        // The joint path prefers weak "ta" at 11.2 s followed by a weak repeat of "ka" at 11.5 s.
-        // Once "ta" is rejected, "ka" can use its strong onset at 10 s.
         model.peaksForCall = [[700: 14, 701: 4, 760: t, 761: 4, 775: 14, 776: 4]]
         model.logProbabilityByFrame = [760: -5.3, 761: -5.3, 775: -2, 776: -2]
         let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: [0: 5...5.1])
@@ -1196,7 +1150,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 2, timestamp: 14, text: "ma"),
             LyricLine(id: 3, timestamp: 16, text: "la"),
         ]
-        // Line 0 is only heard weakly at 10 s but strongly 2 s earlier; lines 1-3 sit on their LRC times.
         model.peaksForCall = [[250: l, 251: a, 400: k, 401: a, 500: k, 501: a, 600: t, 601: a, 700: m, 701: a, 800: l, 801: a]]
         model.logProbabilityByFrame = [500: -5.3, 501: -5.3]
         let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: [-1: 5...5.1], lineWindow: 3.0)
@@ -1225,8 +1178,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 6, text: "ta"),
             LyricLine(id: 2, timestamp: 7, text: "ka"),
         ]
-        // The late probe hears "fi" at 9.5 s beyond the baseline window, but the weak "ta"
-        // at 13.7 s forces the joint path to choose a repeat of "ka" at 14 s over its real onset at 12.5 s.
         model.peaksForCall = [[1075: f, 1076: i], [475: f, 476: i, 625: 14, 626: 4, 685: t, 686: 4, 700: 14, 701: 4]]
         model.logProbabilityByFrame = [685: -5.3, 686: -5.3, 700: -0.7, 701: -0.7]
         let aligner = LyricsForcedAligner(lines: lines, model: model)
@@ -1242,12 +1193,10 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(aligner.confidentLineIDs, [0, 2])
     }
 
-    /// Lines 0-3 and 5 are heard 0.1-0.6 s after their LRC time; line 4 (16.5 s) lands 1.9 s late.
     private func alignOffsetSong(line4Heard weakly: Bool) async throws -> (words: [RecognizedAudioWord], confident: Set<Int>) {
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
         let lines = [10.5, 12.0, 13.5, 15.0, 16.5, 19.5].enumerated().map { LyricLine(id: $0, timestamp: $1, text: "ka") }
         let aligner = LyricsForcedAligner(lines: lines, model: model, lineWindow: 3.0, holdBack: 2.0)
-        // First window: frame f is track -2 + 0.24 f. Second window: frame f is track 10 + 0.24 f.
         var first: [Int: Int] = [:]
         for frame in [54, 61, 67, 73, 85] {
             first[frame] = 14
@@ -1280,12 +1229,9 @@ final class LyricsForcedAlignerTests: XCTestCase {
     func testEngineAlignsOnlyMissingLinesInsideTheGapTheirAlignedNeighboursLeave() async throws {
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
         let lines = [12.0, 14.0, 16.0].enumerated().map { LyricLine(id: $0, timestamp: $1, text: "ka") }
-        // Lines 0 and 2 were aligned on an earlier play: sung 12.16-12.8 s and 16.24-17.0 s.
         let aligner = LyricsForcedAligner(
             lines: lines, model: model, anchors: [0: 12.16...12.8, 2: 16.24...17.0], lineWindow: 3.0, holdBack: 2.0
         )
-        // Frame f is track -2 + 0.24 f. Line 0's own "ka" at 12.4 s (frame 60) is the strongest match for
-        // line 1's window; line 1 is really sung at 14.8 s (frames 70-71), heard more weakly.
         model.peaksForCall = [[60: 14, 61: 4, 70: 14, 71: 4]]
         model.weakFrames = [70, 71]
 
@@ -1299,7 +1245,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
         let lines = [12.0, 16.0, 21.0].enumerated().map { LyricLine(id: $0 + 10, timestamp: $1, text: "ka") }
         let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: [12: 21.2...21.6], lineWindow: 3.0, holdBack: 2.0)
-        // Line 10 is heard clearly at 13.12 s; line 11's "ka" at 17.2 s only weakly.
         model.peaksForCall = [[63: 14, 64: 4, 80: 14, 81: 4], [:]]
         model.weakFrames = [80, 81]
 
@@ -1314,7 +1259,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
 
     func testFinalChunkAlignsTheLinesItsAudioEndsOn() async throws {
         let lines = [LyricLine(id: 0, timestamp: 12.0, text: "ka"), LyricLine(id: 1, timestamp: 20.0, text: "ka")]
-        // Frame f is track -2 + 0.24 f: line 1's "ka" at 20.8 s is in the newest 2 s a whole chunk holds back.
         let peaks = [63: 14, 64: 4, 95: 14, 96: 4]
 
         let waiting = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
@@ -1333,7 +1277,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
 
     func testFinishRunAlignsAudioTheLastNonFinalChunkHeldBack() async throws {
         let lines = [LyricLine(id: 0, timestamp: 12.0, text: "ka"), LyricLine(id: 1, timestamp: 20.0, text: "ka")]
-        // Frame f is track -2 + 0.24 f: line 1's "ka" at 20.8 s is in the newest 2 s the chunk holds back.
         let peaks = [63: 14, 64: 4, 95: 14, 96: 4]
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
         model.peaksForCall = [peaks, peaks]
@@ -1343,7 +1286,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertTrue(midSong.isEmpty)
         XCTAssertTrue(aligner.hasHeldAudio)
 
-        // The track switched away before another chunk, so the held frames are aligned without more audio.
         let words = try aligner.finishRun()
         XCTAssertEqual(words.map(\.sourceLineId), [0, 1])
         XCTAssertEqual(words.last?.startTime ?? 0, 20.8, accuracy: 0.01)
@@ -1378,8 +1320,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
     func testFinishRunBeforeAGapLeavesAMissAtItsEdgeForTheNextSpan() async throws {
         let lines = [LyricLine(id: 0, timestamp: 2.0, text: "ka"), LyricLine(id: 1, timestamp: 11.5, text: "ka")]
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
-        // Run 1 frame f is track 0.24 (f - 50): line 0 is heard 1.12 s late, so line 1 may start after 12 s.
-        // Run 2 frame f is track 12.1 + 0.24 (f - 50): line 1 is heard at 12.58 s.
         model.peaksForCall = [[63: 14, 64: 4], [52: 14, 53: 4]]
         let aligner = LyricsForcedAligner(lines: lines, model: model, lineWindow: 3.0, holdBack: 2.0)
 
@@ -1413,7 +1353,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 10.6, text: "tonight again"),
         ]
         let aligner = LyricsForcedAligner(lines: lines, model: model, lineWindow: 0)
-        // The final second supplies 10 frames. The successor alone needs 12 token frames.
         model.peaksForCall = [[12: ka[0], 13: ka[1]]]
 
         let words = try await aligner.transcribe(AudioSyncManager.AudioChunkRequest(
@@ -1430,10 +1369,8 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
         let lines = [0.4, 2.0, 4.0, 40.0].enumerated().map { LyricLine(id: $0, timestamp: $1, text: "ka") }
         let aligner = LyricsForcedAligner(lines: lines, model: model, lineWindow: 3.0, holdBack: 2.0)
-        // Seek back to 0: frame f is track -12 + 0.24 f, so "ka" at frames 53-54 is sung at 0.72 s.
         model.peaksForCall = [[:], [53: 14, 54: 4]]
 
-        // Capture starts once the lyrics and model load, after line 0 is sung.
         let first = try await aligner.transcribe(chunk(start: 7.3))
         XCTAssertTrue(first.isEmpty)
 
@@ -1449,7 +1386,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         )
         model.peaksForCall = [[:], [:]]
         _ = try await aligner.transcribe(chunk(start: 10.0))
-        // A jump to 60 s: the earlier audio must not be stitched onto the new position.
         _ = try await aligner.transcribe(chunk(start: 60.0))
 
         let half = 12 * 16000
@@ -1539,7 +1475,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
     func testEngineStartsEachSyllableAtItsFirstAlignedLetter() async throws {
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
         let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 12.0, text: "kaka")], model: model)
-        // Frame f is track 10 + 0.24 (f - 50): "ka" at 13.12 s, then "ka" at 13.84 s.
         model.peaksForCall = [[63: 14, 64: 4, 66: 14, 67: 4]]
 
         let words = try await aligner.transcribe(chunk(start: 10.0))
@@ -1552,12 +1487,10 @@ final class LyricsForcedAlignerTests: XCTestCase {
 
     func testEngineSplitsIndonesianLyricsByIndonesianRules() async throws {
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
-        // Earlier lines (sung before this run's audio) only tell the aligner the song is Indonesian.
         let context = ["Dan terjadi lagi", "Kisah lama yang terulang kembali", "Kau terluka lagi", "Dari cinta rumit yang kau jalani"]
         let lines = context.enumerated().map { LyricLine(id: $0, timestamp: Double($0 + 1), text: $1) }
             + [LyricLine(id: 9, timestamp: 12.0, text: "dia")]
         let aligner = LyricsForcedAligner(lines: lines, model: model)
-        // "d" "i" at 13.12 s, "a" at 13.84 s.
         model.peaksForCall = [[63: 16, 64: 5, 66: 4]]
 
         let words = try await aligner.transcribe(chunk(start: 10.0))
@@ -1578,9 +1511,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testAnchoredUpperBoundMakesLongDeclaredLineReadyAtAnchor() async throws {
-        // Line 0 starts at 12.0 s with a 40 s declared duration (end 52.0 s), while line 1 is already
-        // locked at 16.5...18.5 s. Committed audio through 20.08 s covers line 0's window ending at 16.5 s
-        // instead of waiting for 55.0 s.
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
         let lines = [
             LyricLine(id: 0, timestamp: 12.0, duration: 40.0, text: "ka"),
@@ -1591,7 +1521,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             model: model,
             anchors: [1: 16.5...18.5]
         )
-        // Frame f is track -2 + 0.24 f, so the word starts at 13.12 s.
         model.peaksForCall = [[63: 14, 64: 4]]
 
         let words = try await aligner.transcribe(chunk(start: 10.0))
@@ -1608,7 +1537,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 2, timestamp: 24, text: "ka"),
         ]
         let aligner = LyricsForcedAligner(lines: lines, model: model)
-        // Second window: frame f is track 6 + 0.24 f. The first "ka" is held past 16 + 3 s.
         model.peaksForCall = [[:], [52: 14, 53: 4, 54: 4, 55: 4, 56: 4, 57: 4, 58: 4, 64: 14, 65: 4]]
         let first = try await aligner.transcribe(chunk(start: 6))
         XCTAssertTrue(first.isEmpty)
@@ -1628,12 +1556,10 @@ final class LyricsForcedAlignerTests: XCTestCase {
         ]
         let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: [8: 15...16])
         model.peaksForCall = [[:], [92: 14, 93: 4]]
-        // The LRC start lies in the run, but the entire allowed 14...15 s interval precedes it.
         let missed = try await aligner.transcribe(chunk(start: 16))
         XCTAssertTrue(missed.isEmpty)
         XCTAssertTrue(aligner.attemptedLineIDs.isEmpty)
 
-        // The replay ends at 16 s and covers the whole window before the 17 s LRC start.
         let words = try await aligner.transcribe(chunk(start: 4, isFinal: true))
         XCTAssertEqual(words.map(\.sourceLineId), [7])
         XCTAssertEqual(words.first?.startTime ?? 0, 14.08, accuracy: 0.01)
@@ -1648,8 +1574,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         ]
         let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: [8: 15...16])
         model.peaksForCall = [[:], [92: 14, 93: 4]]
-        // Overlap with the 14...15 s effective window is only 0.05 s (< 1 frame of 0.24 s);
-        // align() cannot score a single frame so line 7 must remain eligible on replay.
         let missed = try await aligner.transcribe(chunk(start: 14.95))
         XCTAssertTrue(missed.isEmpty)
         XCTAssertTrue(aligner.attemptedLineIDs.isEmpty)
@@ -1660,9 +1584,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testConsecutiveLongDeclaredRowsWaitForCoveredContextBeforeCommitting() async throws {
-        // Two consecutive long-duration rows (L0 at 12 s dur 40 s, L1 at 16 s dur 40 s) followed by
-        // normal row L2 at 17 s (so L1 reaches readyAt = 17 + 3 = 20 s inside chunk 1's 20.08 s coverage,
-        // exercising the batch-pruning loop while L1's own 59 s search window is still uncovered).
         let k = try XCTUnwrap(ForcedAlignmentText.vocabulary["k"])
         let a = try XCTUnwrap(ForcedAlignmentText.vocabulary["a"])
         let t = try XCTUnwrap(ForcedAlignmentText.vocabulary["t"])
@@ -1674,10 +1595,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 2, timestamp: 17, text: "na"),
         ]
         let aligner = LyricsForcedAligner(lines: lines, model: model)
-        // Window 1 (start 10, frame f = -2 + 0.24 f, retained frames 50..91 -> 10.0..20.08 s):
-        //   L0 "k" at frame 90 (19.60 s), "a" starts at frame 91 (19.84 s).
-        // Window 2 (start 22, frame f = 10 + 0.24 f, retained frames 42..91 -> 20.08..32.08 s):
-        //   L0 sustained "a" through frame 45 (20.80 s), L1 "ta" at frames 60..61 (24.40 s), L2 "na" at frames 70..71 (26.80 s).
         model.peaksForCall = [
             [90: k, 91: a],
             [42: a, 43: a, 44: a, 45: a, 60: t, 61: a, 70: n, 71: a],
@@ -1694,9 +1611,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testLongLineNextToLaterAnchorWaitsUntilAnchorCapIsCovered() async throws {
-        // L0 fetched at 12 s with 40 s duration; L1 fetched at 16 s is anchored at 23..25 s.
-        // L0's readyAt is 19 s, but its anchor-capped windowEnd is 23 s. Chunk 1 (coveredEnd 20.08 s)
-        // must not commit L0 early via done.contains(1); chunk 2 captures L0's onset at 21.52 s.
         let k = try XCTUnwrap(ForcedAlignmentText.vocabulary["k"])
         let a = try XCTUnwrap(ForcedAlignmentText.vocabulary["a"])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 100)
@@ -1705,7 +1619,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 16, text: "ta"),
         ]
         let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: [1: 23...25])
-        // Window 2 (frame f = 10 + 0.24 f): frame 48 is 21.52 s.
         model.peaksForCall = [
             [:],
             [48: k, 49: a],
@@ -1750,7 +1663,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let package = models.appendingPathComponent(LyricsAlignerModel.packageName)
         let compiled = models.appendingPathComponent(LyricsAlignerModel.compiledName)
 
-        // Pre-populate a legacy .mlpackage to confirm install removes redundant source packages too.
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
         try Data("legacy".utf8).write(to: package.appendingPathComponent("Manifest.json"))
 
@@ -1774,7 +1686,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
         try Data("weights".utf8).write(to: package.appendingPathComponent("Manifest.json"))
 
-        // If compilation fails, the source package must remain intact for a retry.
         XCTAssertNil(LyricsAlignerModel.prepareCompiledModel(in: models, compile: { _ in
             throw CocoaError(.fileWriteNoPermission)
         }))
@@ -2053,11 +1964,8 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testPriorUnlockedLineGuidesSearchBeyondRawLRCWindowAndFallsBackWhenOff() async throws {
-        // Raw LRC puts line 0 at 1.0 s, but Pass 1 heard it at 7.0 s (outside the ±3 s raw window).
-        // With `priorLines`, Pass 2 expands to cover 7.0 s and uses its word intervals directly.
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Window for chunk(start: 0, isFinal: true) covers [-12 s, 12 s]; track time t -> frame 600 + t * 50.
-        model.peaksForCall = [[950: 14, 951: 4]] // 7.00 s
+        model.peaksForCall = [[950: 14, 951: 4]]
         let rawLine = LyricLine(id: 0, timestamp: 1.0, text: "ka")
         let priorLine = LyricLine(
             id: 0,
@@ -2074,10 +1982,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testBracketBetweenLockedAnchorsSearchesFullGapWhenRawLRCIsOff() async throws {
-        // Anchors at id=0 (1.0...1.2) and id=2 (11.0...11.2) bracket id=1.
-        // Raw LRC puts id=1 at 2.0 s, but the actual vocal is at 9.5 s (> 3 s past raw LRC, still inside [1.2, 11.0]).
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Track time 9.5 s -> frame 600 + 475 = 1075.
         model.peaksForCall = [[1075: 14, 1076: 4]]
         let lines = [
             LyricLine(id: 0, timestamp: 1.0, text: "ka"),
@@ -2103,11 +2008,9 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 20, text: "ka"),
             LyricLine(id: 2, timestamp: 80, text: "ka"),
         ]
-        // Pass 1 (no anchors): always needs audio.
         let pass1 = LyricsForcedAligner(lines: lines, model: model)
         XCTAssertTrue(pass1.needsAudio(from: 0, to: 12))
 
-        // Pass 2: lines 0 and 1 are locked, only line 2 at 80 s is unlocked.
         let pass2 = LyricsForcedAligner(lines: lines, model: model, anchors: [0: 10...12, 1: 20...22])
         XCTAssertFalse(pass2.needsAudio(from: 0, to: 12), "chunk far before unlocked line should be skipped")
         XCTAssertFalse(pass2.needsAudio(from: 12, to: 24), "chunk covering only locked lines should be skipped")
@@ -2122,8 +2025,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let a = try XCTUnwrap(ForcedAlignmentText.vocabulary["a"])
         let t = try XCTUnwrap(ForcedAlignmentText.vocabulary["t"])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Window starts at -12 s (0.02 s/frame): "ka" peaks at 2.00..2.04 s (frames 700..701) followed by
-        // trailing blank frames during the held note; "ta" peaks at 3.50..3.54 s (frames 775..776).
         model.peaksForCall = [[700: k, 701: a, 775: t, 776: a]]
         let lines = [
             LyricLine(id: 0, timestamp: 2.0, text: "ka"),
@@ -2134,8 +2035,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(heard.map(\.text), ["ka", "ta"])
         XCTAssertEqual(heard[0].duration, 0.04, accuracy: 0.001)
 
-        // Compressed mix (< 15 dB dynamic range): 0.08 floor, 0.6 onset at 2.00..2.04 s, 0.22 held note
-        // until 3.20 s, 0.08 quiet gap until 3.50 s, and 0.5 for "ta" at 3.50..3.54 s.
         let sampleRate = 16000.0
         func tone(_ seconds: Double, amplitude: Float) -> [Float] {
             (0..<Int(seconds * sampleRate)).map { amplitude * sin(2 * .pi * 440 * Float($0) / Float(sampleRate)) }
@@ -2194,19 +2093,15 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testSearchWindowKeepsFullThreeSecondsWithFewerThanFourLocks() async throws {
-        // 3 locked offsets with tight MAD = 0.05 s and median = 1.0 s -> still uses full ±3.0 s window.
         let words = try await alignTargetWithAnchoredOffsets(
             [0.95, 1.00, 1.05],
-            targetPeakTime: 38.2 // 40.0 + 1.0 - 2.8 s (outside ±1.5 s, inside ±3.0 s)
+            targetPeakTime: 38.2
         )
         XCTAssertEqual(words.map(\.sourceLineId), [3])
         XCTAssertEqual(words.first?.startTime ?? 0, 38.2, accuracy: 0.02)
     }
 
     func testSearchWindowNarrowsToOneSecondWhenFourLocksAreTightlyClustered() async throws {
-        // 4 locked offsets [0.95, 0.95, 1.05, 1.05]: median = 1.0 s, MAD = 0.05 s -> clamp(0.15, 1.0, 3.0) = 1.0 s.
-        // Local offset around line 4 is 1.0 s (center = 41.0 s), so ±1.0 s covers [40.0, 42.5].
-        // A strong decoy at 39.5 s (-1.5 s) falls outside ±1.0 s; the weaker target at 40.2 s (-0.8 s) wins.
         let words = try await alignTargetWithAnchoredOffsets(
             [0.95, 0.95, 1.05, 1.05],
             strongDecoyTime: 39.5,
@@ -2217,9 +2112,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testSearchWindowUsesThreeTimesMADForModeratelySpreadLocks() async throws {
-        // 4 locked offsets [0.5, 1.5, 0.5, 1.5]: median = 1.0 s, MAD = 0.5 s -> clamp(1.5, 1.0, 3.0) = 1.5 s.
-        // Local offset around line 4 (last 3: [1.5, 0.5, 1.5]) is 1.5 s (center = 41.5 s), so ±1.5 s covers [40.0, 43.5].
-        // A strong decoy at 39.5 s (-2.0 s) falls outside ±1.5 s; the weaker target at 40.2 s (-1.3 s) wins.
         let words = try await alignTargetWithAnchoredOffsets(
             [0.5, 1.5, 0.5, 1.5],
             strongDecoyTime: 39.5,
@@ -2230,9 +2122,8 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testIntroAndAnchorBracketRulesStayIntactWhenSearchWindowNarrows() async throws {
-        // Intro rule: line 0 at 6.0 s (<= maxIntroStart) keeps rawStart = 0 even with 4 tight later locks (MAD = 0.05 s).
         let introModel = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        introModel.peaksForCall = [[650: 14, 651: 4]] // 1.0 s in chunk(start: 0)
+        introModel.peaksForCall = [[650: 14, 651: 4]]
         let introLines = [
             LyricLine(id: 0, timestamp: 6.0, text: "ka"),
             LyricLine(id: 1, timestamp: 20.0, text: "ka"),
@@ -2251,9 +2142,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(introWords.map(\.sourceLineId), [0])
         XCTAssertEqual(introWords.first?.startTime ?? 0, 1.0, accuracy: 0.02)
 
-        // Anchor bracket rule: 4 tight anchors (MAD = 0.05 s) still widen a bracketed line to lowerBound...upperBound.
         let bracketModel = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // chunk(start: 10) -> track 19.5 s is frame 600 + 9.5 * 50 = 1075.
         bracketModel.peaksForCall = [[1075: 14, 1076: 4]]
         let bracketLines = [
             LyricLine(id: 0, timestamp: 2.0, text: "ka"),
@@ -2282,10 +2171,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 6.0, text: ""),
             LyricLine(id: 2, timestamp: 15.0, text: "ka ta"),
         ]
-        // Chunk 1 ([-12, 12] s): "Ka," at 3.0 s (frame 750) and "ta!" at 5.5 s (frame 875), offset +1.0 s.
-        // Chunk 2 ([0, 24] s): repeat "ka" at 16.0 s (frame 800). Strong decoy "ta" at 17.2 s (frame 860)
-        // is outside the shifted [17.50...19.54] s band; real "ta" at 18.8 s (frame 940) is inside it.
-        // The decoy also sits past "ka"'s band, so the leading wildcard cannot trade "ka" onto it.
         model.peaksForCall = [
             [750: 14, 751: 4, 875: t, 876: 4],
             [800: 14, 801: 4, 860: t, 861: 4, 940: t, 941: 4],
@@ -2320,9 +2205,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
                 ]
             ),
         ]
-        // Line 0 locks with "ka" at 3.0 s and "ta" at 4.5 s (relative +1.5 s).
-        // Line 2 has its own source priors putting "ta" at +3.0 s (19.0 s after +1.0 s offset).
-        // Strong decoy "ta" at 17.5 s (frame 875) sits at the repeat prior, outside source [18.0...20.04] s.
         model.peaksForCall = [
             [750: 14, 751: 4, 825: t, 826: 4],
             [800: 14, 801: 4, 875: t, 876: 4, 950: t, 951: 4],
@@ -2346,7 +2228,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let n = try XCTUnwrap(ForcedAlignmentText.vocabulary["n"])
         let d = try XCTUnwrap(ForcedAlignmentText.vocabulary["d"])
 
-        // 1. Different normalized text with the same word count ("ka fi" vs locked "ka ta").
         do {
             let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
             let lines = [
@@ -2354,9 +2235,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
                 LyricLine(id: 1, timestamp: 6.0, text: ""),
                 LyricLine(id: 2, timestamp: 15.0, text: "ka fi"),
             ]
-            // If line 2 wrongly received line 0's [16.5...18.54] s band for word 2, it would pick the weak
-            // 17.5 s decoy (frame 875) over the strong 19.2 s vocal (frame 960). The decoy is a lone "f"
-            // so the trailing wildcard cannot absorb the real vocal more cheaply than a blank absorbs it.
             model.peaksForCall = [
                 [750: 14, 751: 4, 825: t, 826: 4],
                 [800: 14, 801: 4, 875: f, 960: f, 961: 5],
@@ -2371,8 +2249,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             XCTAssertEqual(second.last?.startTime ?? 0, 19.2, accuracy: 0.02)
         }
 
-        // 2. Mismatched word count ("ka & ta" has 3 forced words vs locked "ka ta"'s 2,
-        // even though alphanumeric tokens match).
         do {
             let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
             let lines = [
@@ -2410,8 +2286,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
                 WordTimestamp(timestamp: 5.5, duration: 0.04, text: "ta"),
             ]
         )
-        // Chunk(start: 12, isFinal: true) covers [0, 24] s (0.02 s/frame):
-        // "ka" at 16.0 s (frame 800), decoy "ta" at 17.2 s (frame 860), real "ta" at 18.8 s (frame 940).
         model.peaksForCall = [[800: 14, 801: 4, 860: t, 861: 4, 940: t, 941: 4]]
         model.weakFrames = [940, 941]
         model.weakLogProbability = -1
@@ -2450,24 +2324,18 @@ final class LyricsForcedAlignerTests: XCTestCase {
         do {
             _ = try await emptyAligner.transcribe(chunk(start: 0, isFinal: true))
             XCTFail("Expected empty logProbs to throw")
-        } catch {
-            // Expected
-        }
+        } catch {}
 
         let nanModel = BrokenModel(output: [Float](repeating: .nan, count: 50 * 31))
         let nanAligner = LyricsForcedAligner(lines: lines, model: nanModel)
         do {
             _ = try await nanAligner.transcribe(chunk(start: 0, isFinal: true))
             XCTFail("Expected non-finite logProbs to throw")
-        } catch {
-            // Expected
-        }
+        } catch {}
     }
 
     func testFailedPredictionAfterSuccessfulOneLeavesNoStaleTailForFinishRun() async throws {
-        // 24 s windows of 1200 frames (20 ms each) with a 2 s hold-back.
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Call 0 (0-12 s) hears nothing; call 1 (12-24 s) fails; the rescore in finishRun hears "ka" at 18 s.
         model.peaksForCall = [[:], [900: 14, 901: 4]]
         model.failingCalls = [1]
         let aligner = LyricsForcedAligner(
@@ -2477,14 +2345,12 @@ final class LyricsForcedAlignerTests: XCTestCase {
             holdBack: 2.0
         )
 
-        // Call 0 keeps 0-10 s and holds back the 10-12 s tail.
         _ = try await aligner.transcribe(chunk(start: 0))
         do {
             _ = try await aligner.transcribe(chunk(start: 12))
             XCTFail("Expected the second prediction to fail")
         } catch {}
 
-        // A stale 10-12 s tail from call 0 would be committed instead of rescoring 12-24 s, losing the line.
         let words = try aligner.finishRun()
         XCTAssertEqual(model.windows.count, 3, "finishRun must rescore the window whose prediction failed")
         XCTAssertEqual(words.compactMap(\.sourceLineId), [0])
@@ -2498,13 +2364,10 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let k = try XCTUnwrap(vocab["k"])
         let e = try XCTUnwrap(vocab["e"])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Track time t = frame * 0.02 s for a single 24 s final window.
-        // First letter 't' latches weakly at 8.00 s (frame 400), followed by 1.2 s of blank frames,
-        // then "ake" at 9.20..9.24 s (frames 460..462); total word span is 1.26 s (< maxWordSpan).
         let weakFrames = Set([400, 460, 461, 462])
         model.peaksForCall = [[400: t, 460: a, 461: k, 462: e]]
         model.weakFrames = weakFrames
-        model.weakLogProbability = -3.2 // conf ≈ 0.04 (< onsetLockConfidence)
+        model.weakLogProbability = -3.2
 
         let aligner = LyricsForcedAligner(
             lines: [LyricLine(id: 0, timestamp: 9.2, text: "take")],
@@ -2522,11 +2385,10 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertTrue(words.isEmpty, "a weak word stretched over a long internal blank void must be rejected")
         XCTAssertEqual(aligner.attemptedLineIDs, [0])
 
-        // An unconfident word (< lockConfidence) with a > 0.75 s internal blank void must also be rejected.
         let moderateModel = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         moderateModel.peaksForCall = [[400: t, 442: a, 443: k, 444: e]]
         moderateModel.weakFrames = Set([400, 442, 443, 444])
-        moderateModel.weakLogProbability = -2.1 // conf ≈ 0.12 (< lockConfidence)
+        moderateModel.weakLogProbability = -2.1
         let moderateAligner = LyricsForcedAligner(
             lines: [LyricLine(id: 0, timestamp: 9.0, text: "take")],
             model: moderateModel
@@ -2543,12 +2405,9 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let f = try XCTUnwrap(vocab["f"])
         let i = try XCTUnwrap(vocab["i"])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Track time t = frame * 0.02 s:
-        // Weak "ka" latches 1.7 s early at 8.30 s (frames 415..416), followed by 1.8 s of blank frames,
-        // while strong "ta fi" starts at 10.20 s (frames 510..513).
         model.peaksForCall = [[415: k, 416: a, 510: t, 511: a, 512: f, 513: i]]
         model.weakFrames = [415, 416]
-        model.weakLogProbability = -3.5 // conf ≈ 0.03
+        model.weakLogProbability = -3.5
 
         let aligner = LyricsForcedAligner(
             lines: [LyricLine(id: 0, timestamp: 10.0, text: "ka ta fi")],
@@ -2583,7 +2442,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         func anchors(offset: Double) -> [Int: ClosedRange<Double>] {
             Dictionary(uniqueKeysWithValues: anchoredLines.map { ($0.id, ($0.timestamp + offset)...($0.timestamp + offset + 0.3)) })
         }
-        // Weak "ka" latches 0.95 s early; the rest of the line is weak too (conf ≈ 0.05) and starts at 10.20 s.
         func align(
             _ text: String, peaks: [Int: Int], anchors: [Int: ClosedRange<Double>], logProbability: Float = -3.0
         ) async throws -> [RecognizedAudioWord] {
@@ -2612,13 +2470,11 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let nearChance = try await align("ka ta fi", peaks: strayFirstWord, anchors: anchors(offset: 0.2), logProbability: -3.5)
         XCTAssertTrue(nearChance.isEmpty, "a near-chance line (conf ≈ 0.03) keeps the even sweep: \(nearChance.map(\.text))")
 
-        // Matching would take the later "ka" as the start of the line.
         let repeated = try await align(
             "ka ta ka,", peaks: [460: k, 461: a, 510: t, 511: a, 512: k, 513: a], anchors: anchors(offset: 0.2)
         )
         XCTAssertTrue(repeated.isEmpty, "\(repeated.map(\.text))")
 
-        // Matching also takes a longer word that starts with the stray one ("kafi" … "kafita").
         let prefixRepeat = try await align(
             "kafi ta kafita",
             peaks: [457: k, 458: a, 459: f, 460: i, 510: t, 511: a, 513: k, 514: a, 515: f, 516: i, 517: t, 518: a],
@@ -2626,7 +2482,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         )
         XCTAssertTrue(prefixRepeat.isEmpty, "\(prefixRepeat.map(\.text))")
 
-        // Cutting more than the first word leaves too little of a weak line to place it.
         let cutTwo = try await align(
             "ka mu ta fi", peaks: [458: k, 459: a, 460: m, 461: u, 510: t, 511: a, 512: f, 513: i], anchors: anchors(offset: 0.2)
         )
@@ -2638,7 +2493,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let letters = try ["k", "a", "t", "f", "i", "m", "u"].map { try XCTUnwrap(vocab[$0]) }
         let (k, a, t, f, i, m, u) = (letters[0], letters[1], letters[2], letters[3], letters[4], letters[5], letters[6])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // "ka ta fi" is heard from 10.00 s; the weak "mu" (conf ≈ 0.03) drifts 1.5 s past "fi".
         model.peaksForCall = [[500: k, 501: a, 510: t, 511: a, 520: f, 521: i, 597: m, 598: u]]
         model.weakFrames = [597, 598]
         model.weakLogProbability = -3.5
@@ -2663,7 +2517,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let letters = try ["k", "a", "t", "f", "i", "m", "u"].map { try XCTUnwrap(vocab[$0]) }
         let (k, a, t, f, i, m, u) = (letters[0], letters[1], letters[2], letters[3], letters[4], letters[5], letters[6])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // "ka ta" from 10.00 s, a 0.9 s pause, then a quiet "fi" (conf ≈ 0.03) and a strong "mu ki".
         model.peaksForCall = [[500: k, 501: a, 510: t, 511: a, 557: f, 558: i, 565: m, 566: u, 575: k, 576: i]]
         model.weakFrames = [557, 558]
         model.weakLogProbability = -3.5
@@ -2685,8 +2538,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let letters = try ["k", "a", "t", "f", "i", "m", "u"].map { try XCTUnwrap(vocab[$0]) }
         let (k, a, t, f, i, m, u) = (letters[0], letters[1], letters[2], letters[3], letters[4], letters[5], letters[6])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Four lines are heard on time; the last line's strong "mu" and weak "fi" sit 2.7 s past its LRC time,
-        // where a backing echo of the same words would be.
         model.peaksForCall = [[
             100: k, 101: a, 200: t, 201: a, 300: k, 301: i, 400: t, 401: i,
             635: m, 636: u, 645: f, 646: i,
@@ -2745,7 +2596,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let (k, a, t) = (letters[0], letters[1], letters[2])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         model.spikeAllowance = 0.5
-        // "ka" spikes at 10.00 s, "ta" 0.3 s later, and "ta" is the last word.
         model.peaksForCall = [[500: k, 501: a, 515: t, 516: a]]
         let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 10.0, text: "ka ta")], model: model)
         let words = try await aligner.transcribe(AudioSyncManager.AudioChunkRequest(
@@ -2775,7 +2625,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertTrue(try mapping[XCTUnwrap(ForcedAlignmentText.vocabulary["t"])].isEmpty, "a letter the model lacks stays unmapped")
         XCTAssertNil(CoreMLAcousticModel.tokenMapping(vocabularyJSON: nil, separator: "|"))
 
-        // One frame: blank and separator each at log(0.25), "a" at log(0.5).
         let values: [Float] = [log(0.25), log(0.25), log(0.5), -9, -9]
         let mapped = CoreMLAcousticModel.mappedToAlignerTokens(
             values, frameCount: 1, sourceWidth: 5, tokenMap: mapping
@@ -2846,8 +2695,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(mapped[e], log(Float(0.2)), accuracy: 1e-5)
     }
 
-    // MARK: - Native script alignment
-
     func testModelVocabularyAlphabetTakesEverySingleTokenLetter() throws {
         let alphabet = try XCTUnwrap(AlignerAlphabet.model(
             vocabularyJSON: #"{"<blank>": 0, "|": 1, "<unk>": 2, "あ": 3, "ᄂ": 4, "ᅡ": 5, "一": 6, "a": 7}"#,
@@ -2865,9 +2712,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testModelVocabularyAlphabetRejectsVocabulariesThatWouldMisalign() throws {
-        // Viterbi reads <blank> from row 0: a letter sharing row 0, a negative index, or a
-        // negative <blank> would silently misalign, so the alphabet is nil and the caller falls
-        // back to the MMS letters.
         XCTAssertNil(
             AlignerAlphabet.model(vocabularyJSON: #"{"<blank>": 0, "a": 0}"#, separator: nil),
             "a letter sharing the blank row"
@@ -2880,7 +2724,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             AlignerAlphabet.model(vocabularyJSON: #"{"<blank>": 2, "a": -1}"#, separator: nil),
             "a negative letter index"
         )
-        // A <blank> elsewhere is fine: row 0 stays the blank row and letters keep their own rows.
         let alphabet = try XCTUnwrap(
             AlignerAlphabet.model(vocabularyJSON: #"{"<blank>": 2, "|": 0, "a": 1}"#, separator: "|")
         )
@@ -2893,8 +2736,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             vocabularyJSON: #"{"<blank>": 0, "|": 1, "c": 2, "a": 3, "f": 4, "e": 5, "é": 6, "か": 7, "が": 8}"#,
             separator: "|"
         ))
-        // NFD input: the combining marks must precompose into the letters the model knows
-        // ("café", "が") instead of being dropped as scalars of their own.
         let latin = ForcedAlignmentText.words(for: "cafe\u{0301}", script: .latin, alphabet: alphabet)
         XCTAssertEqual(latin.first?.reading, "café")
         XCTAssertEqual(latin.first?.tokenIDs, [2, 3, 4, 6])
@@ -2920,7 +2761,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             vocabularyJSON: #"{"<blank>": 0, "|": 1, "ᄂ": 2, "ᅡ": 3, "ᄋ": 4}"#,
             separator: "|"
         ))
-        // 나 = ㄴㅏ and 아 = ㅇㅏ: the syllables decompose to the jamo tokens the model reads.
         let words = ForcedAlignmentText.words(for: "나아", script: .korean, alphabet: alphabet)
         XCTAssertEqual(words.count, 1)
         XCTAssertEqual(words.first?.reading, "나아")
@@ -2944,7 +2784,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             vocabularyJSON: #"{"<blank>": 0, "|": 1, "y": 2, "i": 3, "n": 4, "m": 5, "e": 6, "g": 7}"#,
             separator: "|"
         ))
-        // 银 is not in the vocabulary: its pinyin reading in Latin letters the model reads.
         let words = ForcedAlignmentText.words(for: "银 梦", script: .chinese, alphabet: alphabet)
         XCTAssertEqual(words.count, 2)
         XCTAssertEqual(words.first?.reading, "yin")
@@ -2962,7 +2801,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
     }
 
     func testMMSAlphabetRomanizesScriptsWithoutARomanizer() {
-        // Cyrillic, Greek, Arabic, Hebrew and Thai reach the MMS letters through ICU's Any-Latin.
         XCTAssertEqual(ForcedAlignmentText.words(for: "привет", script: .latin).first?.reading, "privet")
         XCTAssertEqual(ForcedAlignmentText.words(for: "πάθος", script: .latin).first?.reading, "pathos")
         XCTAssertEqual(ForcedAlignmentText.words(for: "حب", script: .latin).first?.reading, "hb")
@@ -3010,7 +2848,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         ))
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200, vocabSize: 4)
         model.alphabet = alphabet
-        // "나" sung at 5.00..5.04 s (frames 850..851): its jamo, not a romanization.
         model.peaksForCall = [[850: 2, 851: 3]]
         let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 5.0, text: "나")], model: model)
 
@@ -3028,8 +2865,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let a = try XCTUnwrap(vocab["a"])
         let t = try XCTUnwrap(vocab["t"])
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Line 0 ("ka", raw 10.0 s) aligns weakly near raw at 10.30 s (conf ≈ 0.06), leaving 0 locks.
-        // Line 1 ("ta", raw 12.0 s) has ultra-low-confidence noise 1.7 s early at 10.34 s (conf ≈ 0.015).
         model.peaksForCall = [[515: k, 516: a, 517: t, 518: a]]
         model.logProbabilityByFrame = [515: -2.8, 516: -2.8, 517: -4.2, 518: -4.2]
 
@@ -3052,7 +2887,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(words.compactMap(\.sourceLineId), [0])
         XCTAssertEqual(words.first?.startTime ?? 0, 10.30, accuracy: 0.02)
 
-        // With >= 2 coherent neighbors around 0 s and 0 locks, an unconfident -1.53 s outlier (conf ≈ 0.12) is dropped.
         let m = try XCTUnwrap(vocab["m"])
         let u = try XCTUnwrap(vocab["u"])
         let clusterModel = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
@@ -3062,9 +2896,9 @@ final class LyricsForcedAlignerTests: XCTestCase {
             623: m, 624: u,
         ]]
         clusterModel.logProbabilityByFrame = [
-            500: -2.8, 501: -2.8, // 10.00 s vs raw 10.00 s (0.00 s)
-            600: -2.8, 601: -2.8, // 12.00 s vs raw 12.00 s (0.00 s)
-            623: -2.1, 624: -2.1, // 12.46 s vs raw 14.00 s (-1.54 s, unconfident outlier < 0.15)
+            500: -2.8, 501: -2.8,
+            600: -2.8, 601: -2.8,
+            623: -2.1, 624: -2.1,
         ]
         let clusterAligner = LyricsForcedAligner(
             lines: [
@@ -3077,12 +2911,11 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let clusterWords = try await clusterAligner.transcribe(fullChunk)
         XCTAssertEqual(clusterWords.compactMap(\.sourceLineId), [0, 1])
 
-        // A single bogus lock alone must not reject the rest of the batch when offsets.count == 1.
         let singleLockModel = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         singleLockModel.peaksForCall = [[
-            425: k, 426: a, // 8.50 s vs raw 10.00 s (-1.50 s lock)
-            600: t, 601: a, // 12.00 s vs raw 12.00 s (0.00 s, conf ≈ 0.06)
-            700: m, 701: u, // 14.00 s vs raw 14.00 s (0.00 s, conf ≈ 0.06)
+            425: k, 426: a,
+            600: t, 601: a,
+            700: m, 701: u,
         ]]
         singleLockModel.weakFrames = [600, 601, 700, 701]
         singleLockModel.weakLogProbability = -2.8
@@ -3116,8 +2949,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         ]
         let anchors: [Int: ClosedRange<Double>] = [-1: 5.0...5.1]
 
-        // Same-batch check: line 0 lead at 9.00..9.08 s and echo at 11.92..12.00 s (overlap),
-        // while line 1 ("mu") is clearly sung at 11.50 s and only a weak decoy sits at 12.20 s.
         let sameBatchModel = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         sameBatchModel.peaksForCall = [[
             450: k, 451: a, 452: f, 453: i,
@@ -3143,10 +2974,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(sameBatchWords.filter { $0.sourceLineId == 0 }.count, 4)
         XCTAssertEqual(line1SameBatch?.startTime ?? 0, 11.50, accuracy: 0.04)
 
-        // Across-batch check: when line 0 commits in batch 1 with its echo ending at 12.00 s,
-        // `alignedUntilFrame` stays at line 0's lead end (9.08 s) so batch 2 still finds line 1 at 11.50 s.
         let splitModel = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Call 0 scores 0..<18 s (window start = -6 s, track t = (f - 300) * 0.02 s).
         splitModel.peaksForCall = [
             [
                 750: k, 751: a, 752: f, 753: i,
@@ -3193,9 +3021,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let anchors: [Int: ClosedRange<Double>] = [-1: 5.0...5.1]
 
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Line 0 echo (11.92..12.00 s) pushes line 1 ("mu") to weak decoy at 12.20 s; real moderate "mu"
-        // (conf ≈ 0.055 < onsetLockConfidence) is at 11.50 s. Later in the same batch, line 2 echo (15.20..15.28 s)
-        // pushes line 3 ("ti") to 15.50 s while real moderate "ti" (conf ≈ 0.055) is at 14.70 s.
         model.peaksForCall = [[
             450: k, 451: a, 452: f, 453: i,
             575: m, 576: u,
@@ -3208,8 +3033,8 @@ final class LyricsForcedAlignerTests: XCTestCase {
             1000: t, 1001: a,
         ]]
         model.logProbabilityByFrame = [
-            575: -2.9, 576: -2.9, // conf ≈ 0.055 >= minUncrowdConfidence (0.03), < onsetLockConfidence (0.08)
-            610: -3.1, 611: -3.1, // conf ≈ 0.045
+            575: -2.9, 576: -2.9,
+            610: -3.1, 611: -3.1,
             735: -2.9, 736: -2.9,
             775: -3.1, 776: -3.1,
         ]
@@ -3225,13 +3050,12 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(words.first { $0.sourceLineId == 1 }?.startTime ?? 0, 11.50, accuracy: 0.04)
         XCTAssertEqual(words.first { $0.sourceLineId == 3 }?.startTime ?? 0, 14.70, accuracy: 0.04)
 
-        // A weak retry jumping > 0.5 s early before expectedOnset must still be rejected.
         let decoyModel = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         decoyModel.peaksForCall = [[
             450: k, 451: a, 452: f, 453: i,
-            540: m, 541: u, // 10.80 s = -0.60 s before expected 11.40 s, conf ≈ 0.055 (< onsetLockConfidence)
+            540: m, 541: u,
             596: k, 597: a, 598: f, 599: i,
-            605: m, 606: u, // 12.10 s, conf ≈ 0.045
+            605: m, 606: u,
             650: l, 651: a, 652: t, 653: a,
             735: t, 736: i,
             1000: t, 1001: a,
@@ -3262,10 +3086,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         ]
         let anchors: [Int: ClosedRange<Double>] = [-1: 5.0...5.1]
 
-        // Line 0 lead at 9.00..9.08 s and its real sequential echo at 10.70..11.24 s (echoEnd - leadEnd >= 0.4 s).
-        // Line 1 is already sung on time right after the echo at 11.30..11.36 s (<= expectedOnset 11.4 + 0.4 s),
-        // while a strong single syllable "m a" inside the echo at 10.76 s + weak "t u" at 10.90 s gives a higher
-        // opening word confidence (>= 0.08) without reaching onsetLockConfidence overall (< 0.08).
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         model.peaksForCall = [[
             450: k, 451: a, 452: f, 453: i,
@@ -3277,12 +3097,10 @@ final class LyricsForcedAlignerTests: XCTestCase {
             800: t, 801: a,
         ]]
         model.logProbabilityByFrame = [
-            538: -2.0, 539: -2.0, // "ma" opening fluke conf ≈ 0.135 (>= 0.08) inside echo
-            545: -3.7, 546: -3.7, // "tu" weak conf ≈ 0.025 (mean ≈ 0.08? keep mean < 0.08)
-            565: -2.9, 566: -2.9, 567: -2.9, 568: -2.9, // real on-time "ma tu" conf ≈ 0.055
+            538: -2.0, 539: -2.0,
+            545: -3.7, 546: -3.7,
+            565: -2.9, 566: -2.9, 567: -2.9, 568: -2.9,
         ]
-        // Make "t u" slightly weaker (-4.2 -> 0.015) so line 1 retry mean = (0.135 + 0.015)/2 = 0.075 (< 0.08),
-        // yet higher than on-time mean (0.055) while retriedFirst (10.76) sits > 0.5 s before expectedOnset (11.4).
         model.logProbabilityByFrame[545] = -4.2
         model.logProbabilityByFrame[546] = -4.2
 
@@ -3312,15 +3130,13 @@ final class LyricsForcedAlignerTests: XCTestCase {
             isFinal: true
         )
 
-        // Multi-word line whose trailing held word "ta" bridges a 0.90 s vowel sustain (<= maxOffsetDeviation)
-        // keeps the cleanly aligned phrase when the leading word starts on time.
         let sustainedModel = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         sustainedModel.peaksForCall = [[
-            500: k, 501: a, // 10.00..10.04 s
-            510: t, 556: a, // 10.20..11.14 s (45 blank frames = 0.90 s internal blank in trailing word)
+            500: k, 501: a,
+            510: t, 556: a,
         ]]
         sustainedModel.logProbabilityByFrame = [
-            500: -2.8, 501: -2.8, // conf ≈ 0.06
+            500: -2.8, 501: -2.8,
             510: -2.8, 556: -2.8,
         ]
         let sustainedAligner = LyricsForcedAligner(
@@ -3331,20 +3147,16 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(sustainedWords.map(\.text), ["ka", "ta"])
         XCTAssertEqual(sustainedWords.first?.startTime ?? 0, 10.00, accuracy: 0.02)
 
-        // An ultra-weak (< 0.02) stretched opening word (> 0.75 s duration, >= 0.45 s internal blank)
-        // pulling line onset early before a following word must be rejected.
         let f = try XCTUnwrap(vocab["f"])
         let m = try XCTUnwrap(vocab["m"])
         let u = try XCTUnwrap(vocab["u"])
         let ghostOpeningModel = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Opening word "muf" spans 8.30..9.12 s (duration 0.82 s > 0.75 s) with a 0.50 s internal blank gap
-        // (>= 0.45 s, <= 0.60 s) at ultra-weak confidence (< 0.02) before "ta" at 9.20 s (raw 9.2 s).
         ghostOpeningModel.peaksForCall = [[
             415: m, 441: u, 455: f,
             460: t, 461: a,
         ]]
         ghostOpeningModel.logProbabilityByFrame = [
-            415: -4.2, 441: -4.2, 455: -4.2, // conf ≈ 0.015
+            415: -4.2, 441: -4.2, 455: -4.2,
             460: -2.8, 461: -2.8,
         ]
         let ghostOpeningAligner = LyricsForcedAligner(
@@ -3376,14 +3188,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         ]
         let anchors: [Int: ClosedRange<Double>] = [-1: 5.0...5.1]
 
-        // Chunk 0 covers 0..<18 s with holdBack 2.0 s -> coveredEnd ≈ 15.98 s.
-        // Batch is [0, 1, 2, 3], kept is [0, 1, 2], and line 3 ("a tu") is the unkept trailing context.
-        // Call 0 scores 0..<18 s (window start = -6 s, frame = 300 + t / 0.02):
-        //   line 0 lead at 9.00..9.08 s (750..753), echo overlapping line 1 at 11.92..12.00 s (896..899),
-        //   line 1 ("mu") moderate at 11.50 s (875..876) & weak decoy at 12.20 s (910..911),
-        //   line 2 ("to ma") at 12.60..12.68 s (930..933) with strong "m" and weak final "a",
-        //   line 3 ("a tu") at 14.30..14.34 s (1015..1017) starting with strong "a" that stretches line 2's
-        //   final "ma" across a >1.25 s internal blank gap if uncrowd drops line 3 from its retry batch.
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         model.peaksForCall = [
             [
@@ -3401,11 +3205,11 @@ final class LyricsForcedAlignerTests: XCTestCase {
             [:],
         ]
         model.logProbabilityByFrame = [
-            875: -2.9, 876: -2.9, // conf ≈ 0.055 (real line 1, rescued by uncrowd)
-            910: -3.2, 911: -3.2, // conf ≈ 0.041 (decoy after echo)
-            930: -2.4, 931: -2.4, // "to" moderate so baseline line 2 isn't locked
-            932: -2.4, 933: -0.2, // "m" anchored at 12.64 s, frame 933 prefers blank (-0.2) over weak "a" (-4.5)
-            1015: -1.8, // line 3's "a" at 14.30 s (< lockConfidence if stolen by "ma", beats -4.5 at 933)
+            875: -2.9, 876: -2.9,
+            910: -3.2, 911: -3.2,
+            930: -2.4, 931: -2.4,
+            932: -2.4, 933: -0.2,
+            1015: -1.8,
         ]
         let aligner = LyricsForcedAligner(lines: lines, model: model, anchors: anchors, lineWindow: 1.5, holdBack: 2.0)
         let firstChunk = AudioSyncManager.AudioChunkRequest(
@@ -3437,8 +3241,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 11.4, text: "ma tu"),
             LyricLine(id: 2, timestamp: 16.0, text: "ta"),
         ]
-        // Negative anchor offset (-0.50 s) makes line 1's expectedOnset = 10.90 s, which sits inside line 0's
-        // kept sequential echo (10.70..11.24 s). True line 1 sits right after echoEnd at 11.34 s (> 10.90 + 0.4).
         let anchors: [Int: ClosedRange<Double>] = [-1: 4.5...4.6]
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         model.peaksForCall = [[
@@ -3451,7 +3253,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
             800: t, 801: a,
         ]]
         model.logProbabilityByFrame = [
-            538: -1.5, 539: -1.5, // unlocked fluke inside line 0's echo (mean ~0.125 < lockConfidence 0.15)
+            538: -1.5, 539: -1.5,
             545: -3.6, 546: -3.6,
             567: -2.9, 568: -2.9, 569: -2.9, 570: -2.9,
         ]
@@ -3478,10 +3280,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
         let u = try XCTUnwrap(vocab["u"])
         let t = try XCTUnwrap(vocab["t"])
         let l = try XCTUnwrap(vocab["l"])
-        // Mirror 95.00 s chunk offset where 40 frames (0.80 s = 5 * 0.16) evaluates to 0.7999999999999972 s in Double.
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
-        // Chunk [95..119] -> runFrame f aligns at t = 95.0 + f * 0.02.
-        // Choose f = 400 (103.00 s) .. f = 439 (end 440 = 103.80 s): 40 frames -> diff = 0.7999999999999972 < 0.80.
         model.peaksForCall = [[
             400: k, 401: a,
             408: f, 409: i,
@@ -3493,7 +3292,7 @@ final class LyricsForcedAlignerTests: XCTestCase {
             .logProbabilityByFrame = Dictionary(
                 uniqueKeysWithValues: [400, 401, 408, 409, 416, 417, 424, 425, 438, 439]
             .map { ($0, -2.5) }
-            ) // conf ≈ 0.082 < lockConfidence
+            )
         let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 103.0, text: "ka fi mu ta la")], model: model)
         let fullChunk = AudioSyncManager.AudioChunkRequest(
             samples: (0..<(24 * 16000)).map { Float($0 % 7 + 1) / 8 },
@@ -3538,7 +3337,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
             ("O-K", ["oka"]),
             ("D-J", ["dije"]),
             ("(O-K!)", ["oka"]),
-            // Non-initialisms keep normal pronunciation: compound words, stutters, and exclamations.
             ("T-shirt x-ray C-C-COLD A-A-A O-O-H o-o-h", ["tshirt", "xray", "ccold", "aa", "ooh", "ooh"]),
         ]
         for (text, expected) in examples {
@@ -3568,10 +3366,6 @@ final class LyricsForcedAlignerTests: XCTestCase {
         ]
         let anchors: [Int: ClosedRange<Double>] = [-1: 5.0...5.1]
 
-        // Line 0 ("go on, and on, and on") sings moderately through 9.10..10.02 s, followed immediately by
-        // crisp spelled "T-A-K-E" at 10.30..10.70 s and "take me" at 10.80..10.94 s.
-        // Without spelled initialism expansion, "T-A-K-E," and "take" collide on [t, a, k, e], letting
-        // line 0's trailing "on, and on" latch onto 10.42..10.70 s and delay line 1 past "T-A-K-E".
         let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
         model.peaksForCall = [[
             455: g, 456: o,
@@ -3591,11 +3385,9 @@ final class LyricsForcedAlignerTests: XCTestCase {
         for f in [455, 456, 460, 464, 470, 471, 472, 477, 481, 487, 488, 489, 494, 500] {
             model.logProbabilityByFrame[f] = -2.4
         }
-        // Make "a" (521, 527) and "i" (535) strongly resonant while "take me" (540..547) is clear (-1.0)
         for f in [515, 517, 521, 526, 527, 535] {
             model.logProbabilityByFrame[f] = -0.3
         }
-        // Extra "e" at 536 so literal "take" could also steal 535/536 while leaving "a","n","d" attractive to line 0
         model.peaksForCall[0][522] = n
         model.logProbabilityByFrame[522] = -0.4
         model.peaksForCall[0][528] = n
@@ -3634,15 +3426,11 @@ private final class FakeAcousticModel: CTCAcousticModel, @unchecked Sendable {
     var alphabet: AlignerAlphabet = .mms
     var spikeAllowance = 0.0
     var onsetShift = 0.0
-    /// Peak frames (frame -> token) per call, in call order; later calls get all-blank output.
     var peaksForCall: [[Int: Int]] = []
-    /// Optional non-primary token log-probabilities (frame -> (token, logProb)) per call.
     var secondaryPeaksForCall: [[Int: (token: Int, logProbability: Float)]] = []
-    /// Peak frames heard only weakly.
     var weakFrames: Set<Int> = []
     var weakLogProbability: Float = -2
     var logProbabilityByFrame: [Int: Float] = [:]
-    /// Zero-based calls that throw instead of predicting; they keep `peaksForCall` for the next call.
     var failingCalls: Set<Int> = []
     private(set) var windows: [[Float]] = []
 

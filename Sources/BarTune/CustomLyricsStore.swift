@@ -22,7 +22,6 @@ struct CustomLyricsRecord: Equatable, Codable, Sendable {
     let artist: String
     let savedAt: Date
     let lines: [LyricLine]
-    /// 0-based indices of lines whose end timestamp was explicitly set by the user (rather than Auto).
     let explicitEndLineIndices: Set<Int>?
 
     init(
@@ -53,8 +52,6 @@ enum CustomLyricsStoreError: LocalizedError, Equatable {
     }
 }
 
-/// Persists user-timed Custom lyrics under Application Support, outside the lyrics cache so cache
-/// clears and pruning never delete them.
 struct CustomLyricsStore: Sendable {
     let directory: URL
 
@@ -130,7 +127,6 @@ enum ResolvedLyricAction: Equatable, Sendable {
     case useCustom([LyricLine])
     case useAutomatic([LyricLine])
 
-    /// Status to show when this action skips audio sync; nil when it runs sync.
     func skippedSyncStatus(audioSyncEngine: AudioSyncEngine) -> AudioSyncStatus? {
         let source: TrackLyricSource
         switch self {
@@ -142,7 +138,6 @@ enum ResolvedLyricAction: Equatable, Sendable {
     }
 }
 
-/// Pure source-resolution rules shared by AppDelegate and the Lyric Timing Editor.
 enum LyricSourceResolver {
     static func effectiveSource(
         choice: TrackLyricSource?,

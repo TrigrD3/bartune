@@ -1,8 +1,6 @@
 import CoreGraphics
 import Foundation
 
-/// Precomputed keyframe schedule for driving the karaoke sweep, scroll offset, caret, and word pop
-/// via Core Animation without per-frame main-thread SwiftUI evaluation.
 struct KaraokeSweepSchedule: Equatable {
     struct ProgressKeyframe: Equatable {
         let time: Double
@@ -15,9 +13,7 @@ struct KaraokeSweepSchedule: Equatable {
     }
 
     struct WaitingInterval: Equatable {
-        /// Seconds from schedule start.
         let start: Double
-        /// Seconds from schedule start, or `nil` for an open-ended wait after all words finish.
         let end: Double?
     }
 
@@ -55,7 +51,6 @@ struct KaraokeSweepSchedule: Equatable {
         let reduceMotion: Bool
     }
 
-    /// Base sampling interval in seconds; refined recursively when Hermite chord error exceeds `maxChordError`.
     static let sampleStep: Double = 1.0 / 30.0
     static let maxChordError: Double = 0.001
     static let flatEpsilon: Double = 1e-9
@@ -144,7 +139,6 @@ struct KaraokeSweepSchedule: Equatable {
         )
     }
 
-    /// Evaluates the linearly interpolated schedule progress at `time` seconds from schedule start.
     func progress(at time: Double) -> Double {
         guard let first = keyframes.first else { return 0 }
         if time <= first.time { return first.progress }
@@ -169,7 +163,6 @@ struct KaraokeSweepSchedule: Equatable {
         return a.progress + (b.progress - a.progress) * frac
     }
 
-    /// Horizontal scroll offset keyframes matching `Self.scrollOffset` at every instant.
     func scrollOffsets(
         textWidth: CGFloat,
         availableWidth: CGFloat,
@@ -228,7 +221,6 @@ struct KaraokeSweepSchedule: Equatable {
         return Self.collapseFlatOffsetRuns(raw)
     }
 
-    /// Caret leading x-coordinate keyframes across the line.
     func caretXKeyframes(textWidth: CGFloat) -> [OffsetKeyframe] {
         keyframes.map { keyframe in
             OffsetKeyframe(
@@ -250,8 +242,6 @@ struct KaraokeSweepSchedule: Equatable {
             : 0
     }
 
-    // MARK: - Sampling & Collapsing
-
     private static func sampleWordProgress(
         wordKnots: (times: [Double], shares: [Double]),
         startPosition: Double,
@@ -267,7 +257,6 @@ struct KaraokeSweepSchedule: Equatable {
             )
         }
 
-        // Collect segment anchors: startPosition, interior knots, endPosition.
         var anchors: [Double] = [startPosition]
         for knot in knots where knot > startPosition + 1e-9 && knot < endPosition - 1e-9 {
             if let last = anchors.last, knot - last > 1e-9 {
@@ -282,13 +271,11 @@ struct KaraokeSweepSchedule: Equatable {
 
         var result: [ProgressKeyframe] = []
 
-        /// Maximum absolute chord error over `[p0, p1]` assuming `eval` is a cubic Hermite segment.
         func maxCubicChordError(p0: Double, v0: Double, p1: Double, v1: Double) -> Double {
             let dp = p1 - p0
             let dv = v1 - v0
             let e1 = eval(p0 + dp / 3.0) - (v0 + dv / 3.0)
             let e2 = eval(p0 + dp * (2.0 / 3.0)) - (v0 + dv * (2.0 / 3.0))
-            // Any cubic vanishing at u = 0 and u = 1 has the form e(u) = u * (1 - u) * (a + b * u).
             let b = 13.5 * (e2 - e1)
             let a = 4.5 * (2.0 * e1 - e2)
             var worst = max(abs(e1), abs(e2))
@@ -329,7 +316,6 @@ struct KaraokeSweepSchedule: Equatable {
 
             let vStart = eval(segStart)
             let vEnd = eval(segEnd)
-            // Flat segment between knots needs only its endpoints.
             if abs(vEnd - vStart) <= flatEpsilon {
                 result.append(ProgressKeyframe(time: (segEnd - startPosition) / playbackRate, progress: vEnd))
                 continue
@@ -347,7 +333,6 @@ struct KaraokeSweepSchedule: Equatable {
         out.reserveCapacity(samples.count)
 
         for sample in samples {
-            // Stop once progress reaches 1.
             let clamped = ProgressKeyframe(time: sample.time, progress: min(1.0, max(0.0, sample.progress)))
             if let last = out.last, abs(clamped.time - last.time) <= flatEpsilon {
                 out[out.count - 1] = clamped
@@ -399,8 +384,6 @@ struct KaraokeSweepSchedule: Equatable {
         return out
     }
 
-    // MARK: - Caret Waiting & Word Pop
-
     private static func buildWaitingIntervals(
         line: LyricLine,
         nextTimestamp: Double,
@@ -422,7 +405,6 @@ struct KaraokeSweepSchedule: Equatable {
                 guard wordEnd > word.timestamp else { continue }
                 rawIntervals.append((word.timestamp, wordEnd))
             }
-            // Word starts can run backwards in text order (edited or out-of-order markers).
             rawIntervals.sort { $0.start < $1.start }
             for interval in rawIntervals {
                 if let last = sungIntervals.last, interval.start <= last.end + 1e-9 {

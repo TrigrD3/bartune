@@ -111,7 +111,6 @@ final class LyricsCacheTests: XCTestCase {
         XCTAssertEqual(LyricsDiskCache.configuredMaxEntries(from: defaults), 100)
         XCTAssertEqual(cache.stats().count, 100)
 
-        // Raising the limit deletes nothing, so it applies without asking.
         await state.requestCacheLimit(.songs250, cache: cache)
         XCTAssertNil(state.pendingCacheLimit)
         XCTAssertEqual(state.lyricsCacheLimit, .songs250)
@@ -156,7 +155,6 @@ final class LyricsCacheTests: XCTestCase {
             cache.save(trackId: "track-\(index)", lines: sample)
         }
 
-        // Pick 100 songs, then switch back to Unlimited while that scan is suspended.
         let gate = CacheCountGate()
         let earlier = Task {
             await state.requestCacheLimit(.songs100, cache: cache) {
@@ -187,7 +185,6 @@ final class LyricsCacheTests: XCTestCase {
 
         await state.requestCacheLimit(.songs100, cache: cache)
         let change = try XCTUnwrap(state.pendingCacheLimit)
-        // Confirm, then pick Unlimited while the confirmation is suspended recounting.
         let gate = CacheCountGate()
         let confirmation = Task {
             await state.confirmCacheLimitChange(change, cache: cache) {
@@ -240,11 +237,9 @@ final class LyricsCacheTests: XCTestCase {
         XCTAssertEqual(state.offsetSeconds, 0.0, accuracy: 0.001)
         state.offsetSeconds = -0.8
 
-        // Switch back to Track A -> restores +1.4s
         state.setTrack(trackA, lyrics: [])
         XCTAssertEqual(state.offsetSeconds, 1.4, accuracy: 0.001)
 
-        // New LyricsState reading same UserDefaults restores Track B's -0.8s
         let reloaded = LyricsState(userDefaults: ud)
         reloaded.setTrack(trackB, lyrics: [])
         XCTAssertEqual(reloaded.offsetSeconds, -0.8, accuracy: 0.001)
@@ -304,7 +299,6 @@ final class LyricsCacheTests: XCTestCase {
         let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
         let expected = [LyricLine(id: 0, timestamp: 1, text: "Found")]
 
-        // Case 1: HTTP 503 from all providers must not negative-cache in memory.
         let track503 = TrackInfo(
             id: "spotify:track:failed-503",
             title: "Offline Song",
@@ -330,7 +324,6 @@ final class LyricsCacheTests: XCTestCase {
         let retried503 = await fetcher503.fetchLyrics(for: track503)
         XCTAssertEqual(retried503, expected)
 
-        // Case 2: Cancelled lookup must not negative-cache in memory.
         let trackCancelled = TrackInfo(
             id: "spotify:track:cancelled",
             title: "Skipped Song",
@@ -374,7 +367,6 @@ final class LyricsCacheTests: XCTestCase {
                 if url.host == "music.163.com", url.path == "/api/search/get" { attempts += 1 }
                 let attempt = attempts
                 lock.unlock()
-                // The first lookup fails (offline or confirmed miss); every later one finds lyrics.
                 if attempt == 1, let firstAttemptError { throw firstAttemptError }
                 let found = attempt > 1 && url.path == "/api/get"
                 let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: found ? 200 : 404, httpVersion: nil, headerFields: nil))
@@ -565,7 +557,6 @@ final class LyricsCacheTests: XCTestCase {
             )
         )
 
-        // Single-row deletion.
         seed("old")
         _ = await fetcher.fetchLyrics(for: track)
         _ = await translator.translate(lines: source, trackId: track.id, targetLanguage: .english)
@@ -581,7 +572,6 @@ final class LyricsCacheTests: XCTestCase {
         XCTAssertNotNil(diskCache.load(trackId: controlTranslationKey))
         XCTAssertNotNil(syncCache.load(trackId: controlTrack.id))
 
-        // Single-row deletion of legacy song without trackId must keep control song's disk translation.
         let legacyTrackId = "spotify:track:legacy-single"
         let legacyKey = LyricsDiskCache.cacheKey(for: legacyTrackId)
         let legacyData = try JSONEncoder().encode([LyricLine(id: 0, timestamp: 1, text: "legacy")])
@@ -597,7 +587,6 @@ final class LyricsCacheTests: XCTestCase {
         XCTAssertEqual(afterRemove.map(\.text), ["new"])
         XCTAssertEqual(translatedAfterRemove.map(\.text), ["new en"])
 
-        // Clear All.
         await remover.removeAll()
         seed("newer")
         let afterClear = await fetcher.fetchLyrics(for: track)
@@ -884,7 +873,6 @@ final class LyricsCacheTests: XCTestCase {
             cache.save(trackId: trackId, lines: [LyricLine(id: 0, timestamp: 1, text: "Line \(index)")], title: "Song \(index)")
             let recordURL = syncCache.fileURL(forCacheKey: AudioSyncedLyricsCache.cacheKey(forTrackId: trackId))
             try Data(#"{"engine":"lyricsAlignment","algorithmVersion":3,"alignmentModel":"gpu"}"#.utf8).write(to: recordURL)
-            // The scan can't tell whether an unreadable record is current, so it keeps the plain badge.
             try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: recordURL.path)
             recordURLs.append(recordURL)
         }
@@ -931,11 +919,9 @@ final class LyricsCacheTests: XCTestCase {
         XCTAssertEqual(states(activeModel: "gpu"), [
             "gpu": .upToDate, "neural": .outdated, "unstamped": .outdated, "older": .outdated, "unsynced": nil,
         ])
-        // Switching Preferred Model re-classifies on the next refresh.
         XCTAssertEqual(states(activeModel: "neuralEngine"), [
             "gpu": .outdated, "neural": .upToDate, "unstamped": .outdated, "older": .outdated, "unsynced": nil,
         ])
-        // With no model installed only the algorithm version counts, as at playback.
         XCTAssertEqual(states(activeModel: nil), [
             "gpu": .upToDate, "neural": .upToDate, "unstamped": .upToDate, "older": .outdated, "unsynced": nil,
         ])
@@ -991,7 +977,6 @@ final class LyricsCacheTests: XCTestCase {
         try setCacheModificationDate(Date().addingTimeInterval(-10), for: "track-1", in: cache)
         cache.save(trackId: "track-2", lines: lines2, title: "Two", artist: "Artist")
 
-        // Multiple translation files must not push primary entries over the cap.
         for language in [TranslationLanguage.english, .japanese, .spanish] {
             let trKey = LyricsTranslator.cacheKey(trackId: "track-1", targetLanguage: language, lines: lines1)
             cache.save(trackId: trKey, lines: [LyricLine(id: 0, timestamp: 1.0, text: "Translated \(language.rawValue)")])
@@ -1009,7 +994,6 @@ final class LyricsCacheTests: XCTestCase {
         let lines2 = [LyricLine(id: 0, timestamp: 2.0, text: "Two")]
         let newest = Date().addingTimeInterval(60)
 
-        // Older versions saved translations as `<key>.json`; newest mtimes make them evict songs if counted as songs.
         var legacyKeys: [String] = []
         for language in [TranslationLanguage.english, .japanese] {
             let trKey = LyricsTranslator.cacheKey(trackId: "track-1", targetLanguage: language, lines: lines1)
@@ -1044,7 +1028,6 @@ final class LyricsCacheTests: XCTestCase {
         }
     }
 
-    /// Holds the first custom-lyrics read open until the test releases it, and counts reads.
     private final class HeldCustomRead: @unchecked Sendable {
         private let lock = NSLock()
         private var count = 0
@@ -1114,7 +1097,6 @@ final class LyricsCacheTests: XCTestCase {
         try customStore.save(CustomLyricsRecord(trackId: track.id, title: track.title, artist: track.artist, savedAt: Date(), lines: oldLines))
         state.setLyricSourceChoice(.custom, for: track.id)
 
-        // The read loads "Old custom" and is held; the save lands while it is open.
         appDelegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 0))
         while held.calls == 0 {
             await Task.yield()

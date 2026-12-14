@@ -17,8 +17,6 @@ final class LyricsAccuracyTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    // MARK: - LyricsMatcher
-
     func testNormalizeFoldsDiacriticsAndNFKC() {
         XCTAssertEqual(LyricsMatcher.normalize("Café"), LyricsMatcher.normalize("Cafe"))
         XCTAssertEqual(LyricsMatcher.normalize("Ｈｅｌｌｏ　Ｗｏｒｌｄ"), "helloworld")
@@ -27,16 +25,13 @@ final class LyricsAccuracyTests: XCTestCase {
     }
 
     func testShortArtistGuardRequiresFourCharsForSubstringMatch() {
-        // 1-3 char artists still match on exact or token-split
         XCTAssertTrue(LyricsMatcher.artistMatches(candidateArtists: ["V"], expectedArtist: "V"))
         XCTAssertTrue(LyricsMatcher.artistMatches(candidateArtists: ["IU, SUGA"], expectedArtist: "IU"))
         XCTAssertTrue(LyricsMatcher.artistMatches(candidateArtists: ["Ado feat. Hatsune Miku"], expectedArtist: "Ado"))
 
-        // 3-char artist must NOT match unrelated longer artist via substring
         XCTAssertFalse(LyricsMatcher.artistMatches(candidateArtists: ["Shadow"], expectedArtist: "Ado"))
         XCTAssertFalse(LyricsMatcher.artistMatches(candidateArtists: ["Vance"], expectedArtist: "V"))
 
-        // >= 4 char artists still allow substring match
         XCTAssertTrue(LyricsMatcher.artistMatches(candidateArtists: ["Taylor Swift"], expectedArtist: "Taylor"))
     }
 
@@ -138,8 +133,6 @@ final class LyricsAccuracyTests: XCTestCase {
         XCTAssertEqual(LyricsMatcher.stripTitleDecorations("Song (Remastered 2024) - Live"), "Song")
         XCTAssertEqual(LyricsMatcher.primaryArtist(of: "Artist A feat. Artist B & Artist C"), "Artist A")
     }
-
-    // MARK: - LyricsFetcher
 
     private final class RequestRecorder: @unchecked Sendable {
         private let lock = NSLock()
@@ -279,7 +272,6 @@ final class LyricsAccuracyTests: XCTestCase {
                 let json = #"{"yrc":{"lyric":"[1000,2000](1000,500,0)Dawn"},"lrc":{"lyric":"[00:01.00]Dawn"}}"#
                 return (Data(json.utf8), response)
             }
-            // Simulate slower LRCLIB responses that should be cancelled once NetEase YRC wins
             lrclibState.markStarted()
             do {
                 try await Task.sleep(nanoseconds: 30_000_000_000)
@@ -358,8 +350,6 @@ final class LyricsAccuracyTests: XCTestCase {
         XCTAssertEqual(songIDRecorder.snapshot(), ["10", "20"])
     }
 
-    // MARK: - Romanizer & ForcedAlignmentText
-
     func testKoreanPalatalizationAspirationAndLiaisonSyllables() {
         XCTAssertEqual(KoreanRomanizer.romanizeLine("같이"), "gachi")
         XCTAssertEqual(KoreanRomanizer.romanizeLine("굳이"), "guji")
@@ -427,8 +417,6 @@ final class LyricsAccuracyTests: XCTestCase {
         XCTAssertEqual(ForcedAlignmentText.backingDisplays(in: tokens), ["yeah", "oh"])
     }
 
-    // MARK: - Aligner Accuracy & Active Frontier
-
     func testZeroPadNormalizationLeavesLeftPrefixStrictlyZero() async throws {
         final class CapturingModel: CTCAcousticModel, @unchecked Sendable {
             let windowSampleCount = 100
@@ -444,7 +432,6 @@ final class LyricsAccuracyTests: XCTestCase {
 
         let model = CapturingModel()
         let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 1.0, text: "hello")], model: model)
-        // 40 active samples (non-zero mean) in a 100-sample window -> 60 left-padded zeros
         let samples = (0..<40).map { Float($0 + 1) }
         _ = try await aligner.transcribe(
             AudioSyncManager.AudioChunkRequest(
@@ -476,13 +463,11 @@ final class LyricsAccuracyTests: XCTestCase {
         for frame in 0..<frameCount {
             logProbs[frame * vocabSize + CTCForcedAlignment.blank] = -0.5
         }
-        // Place tokens [4, 5, 6, 7] at frames 3, 8, 14, 19
         let tokens = [4, 5, 6, 7]
         let peakFrames = [3, 8, 14, 19]
         for (token, frame) in zip(tokens, peakFrames) {
             logProbs[frame * vocabSize + token] = -0.05
         }
-        // Also place a distractor letter outside token sequence at frame 11 for wildcard
         logProbs[11 * vocabSize + 10] = -0.1
 
         let spans = CTCForcedAlignment.align(
@@ -496,7 +481,6 @@ final class LyricsAccuracyTests: XCTestCase {
         XCTAssertEqual(spans?.map(\.firstFrame), peakFrames)
         XCTAssertEqual(spans?.map(\.lastFrame), peakFrames)
 
-        // Direct wildcard necessity check: frame 2 has no legal blank/token emission, only wildcard token 10.
         var strictLogProbs = [Float](repeating: -.infinity, count: 5 * vocabSize)
         for frame in [0, 1, 3, 4] {
             strictLogProbs[frame * vocabSize + CTCForcedAlignment.blank] = -0.5
@@ -549,10 +533,7 @@ final class LyricsAccuracyTests: XCTestCase {
         XCTAssertTrue(ranked.isEmpty)
     }
 
-    // MARK: - Review Fixes Regression Tests
-
     func testAudioChromaCompetesPeaksAcrossTranspositionsAndPreservesBoundaryFrames() throws {
-        // C-only template (40 frames) against a target with an exact C copy at lag 10 and C# copy at lag 60.
         let templateFrames = 10
         let targetFrames = 80
         var template = [Float](repeating: 0, count: templateFrames * AudioChromaProfile.pitchClasses)
@@ -572,7 +553,6 @@ final class LyricsAccuracyTests: XCTestCase {
         XCTAssertEqual(match.separatePeak, 1.0, accuracy: 1e-4)
         XCTAssertLessThan(match.similarity - match.separatePeak, 0.04)
 
-        // 48 kHz decimated span of 48001 samples followed by contiguous chunk must not leave a 1-frame gap.
         var profile = AudioChromaProfile()
         let firstChunk = [Float](repeating: 0.2, count: 48001)
         let firstDuration = 48001.0 / 48000.0
@@ -622,7 +602,6 @@ final class LyricsAccuracyTests: XCTestCase {
         let lines = await fetcher.lookupLyrics(for: track)
         XCTAssertEqual(lines?.first?.text, "Clear")
 
-        // Candidate 10 returns valid LRC, candidate 20 returns malformed JSON -> candidate 10 LRC is preserved.
         let track2 = TrackInfo(
             id: "spotify:track:lrc-then-malformed",
             title: "Star",

@@ -180,7 +180,6 @@ final class EditorCustomTimingTests: XCTestCase {
 
     @MainActor
     func testAutoFinalLineEndStaysAutoThroughCachedSelectionAndDiskReopen() async throws {
-        // The final row derives an Auto end from a later timestamp in an earlier row.
         let state = state(lines: [
             LyricLine(id: 0, timestamp: 10, text: "Later"),
             LyricLine(id: 1, timestamp: 4, text: "Earlier"),
@@ -207,7 +206,6 @@ final class EditorCustomTimingTests: XCTestCase {
         XCTAssertEqual(reopened.session.lines.count, 2)
         XCTAssertNil(reopened.session.lines.last?.endTimestamp)
 
-        // Files saved before end-index metadata existed still infer an explicit final duration.
         try store.save(CustomLyricsRecord(
             trackId: track.id, title: track.title, artist: track.artist,
             savedAt: Date(), lines: pending.lines, explicitEndLineIndices: nil
@@ -262,7 +260,6 @@ final class EditorCustomTimingTests: XCTestCase {
         let switchTask = try XCTUnwrap(model.customRecordLoad)
         XCTAssertEqual(model.selectedSource, .automatic)
 
-        // Editing before the async read finishes cancels the source switch and restores the picker.
         let added = model.addLine(after: nil)
         model.updateLineText(at: added, to: "User line")
         releaseRead.leave()
@@ -291,14 +288,12 @@ final class EditorCustomTimingTests: XCTestCase {
         })
         await model.customRecordLoad?.value
 
-        // Dirty draft A so switching playback to B retains A in the editor.
         model.updateLineText(at: 0, to: "Edited A")
         let trackB = TrackInfo(id: "other-playing", title: "Track B", artist: "Artist", album: "", duration: 90, artworkURL: nil)
         state.setTrack(trackB, lyrics: [LyricLine(id: 0, timestamp: 1, text: "Track B")])
         try await Task.sleep(nanoseconds: 40_000_000)
         XCTAssertEqual(model.activeTrack?.id, track.id)
 
-        // User confirms switching retained draft A to Automatic: cache read must run off main actor.
         model.selectSource(.automatic)
         let task = try XCTUnwrap(model.customRecordLoad)
         await task.value
@@ -325,7 +320,6 @@ final class EditorCustomTimingTests: XCTestCase {
         })
         await model.customRecordLoad?.value
 
-        // Save A as Custom (appliedSource == .custom), then switch playback to B so A is retained.
         let pending = try XCTUnwrap(model.prepareCustomSave())
         XCTAssertTrue(model.commitCustomSave(pending))
         XCTAssertEqual(model.selectedSource, .custom)
@@ -334,7 +328,6 @@ final class EditorCustomTimingTests: XCTestCase {
         state.setTrack(trackB, lyrics: [LyricLine(id: 0, timestamp: 1, text: "B")])
         try await Task.sleep(nanoseconds: 40_000_000)
 
-        // Issue two back-to-back source requests on retained A before either finishes, then edit the draft.
         model.selectSource(.defaultSource)
         model.selectSource(.automatic)
         let switchTask = try XCTUnwrap(model.customRecordLoad)
@@ -343,8 +336,6 @@ final class EditorCustomTimingTests: XCTestCase {
         releaseRead.leave()
         await switchTask.value
 
-        // Switch must cancel, restore the last *applied* source (.custom, not uncommitted .defaultSource),
-        // and preserve both the original Custom row and the newly added row.
         XCTAssertEqual(model.selectedSource, .custom)
         XCTAssertEqual(model.session.lines.map(\.text), ["Custom A Edited", "New Row"])
         XCTAssertTrue(try XCTUnwrap(model.statusMessage).contains("without switching"))
@@ -352,7 +343,6 @@ final class EditorCustomTimingTests: XCTestCase {
 
     @MainActor
     func testFailedCustomDeletionPreservesCachedRecordAndSource() async throws {
-        // Removing an already-absent file succeeds cleanly.
         try store.remove(trackId: "nonexistent-track-id")
 
         let state = state(lines: [LyricLine(id: 0, timestamp: 2, text: "Saved Custom")])

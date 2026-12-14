@@ -1,15 +1,3 @@
-"""Builds LyricsAligner.mlpackage, the Core ML model the Lyrics Alignment sync engine loads.
-
-Converts the MMS forced-aligner (MahmoudAshraf/mms-300m-1130-forced-aligner, CTC over 31 romanized
-letters) for a fixed 24 s window of 16 kHz mono audio, with 8-bit weights (about 300 MB).
-The caller normalizes each window to zero mean and unit variance; doing it in the model overflows fp16.
-
-usage:
-  python3 -m venv .venv && .venv/bin/pip install torch transformers coremltools
-  .venv/bin/python scripts/convert-lyrics-aligner.py <out-dir>
-Tested with torch 2.15, transformers 5.24 and coremltools 9.0.
-Publish the zipped package as the `lyrics-aligner-model-N` pre-release and update `LyricsAlignerModel.downloadSHA256`.
-"""
 import sys
 
 import coremltools as ct

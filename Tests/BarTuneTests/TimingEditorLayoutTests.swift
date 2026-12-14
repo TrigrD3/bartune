@@ -2,9 +2,6 @@
 import SwiftUI
 import XCTest
 
-/// Pins the #395 layout fixes by hosting the real views: the stamping bar must
-/// stay a single line at the default and the minimum window widths, and the
-/// real word row's timestamp field must fit the widest formatted time.
 final class TimingEditorLayoutTests: XCTestCase {
     @MainActor
     private func makeEditor() -> (LyricTimingEditorView, LyricTimingEditorModel) {
@@ -22,7 +19,6 @@ final class TimingEditorLayoutTests: XCTestCase {
         return (LyricTimingEditorView(state: state, model: model), model)
     }
 
-    /// Lays the real view out at `width` and reports its rendered size.
     @MainActor
     private func hostedSize(_ view: some View, width: CGFloat) -> NSSize {
         let hosting = NSHostingView(rootView: view.frame(width: width))
@@ -30,8 +26,6 @@ final class TimingEditorLayoutTests: XCTestCase {
         return hosting.fittingSize
     }
 
-    /// Lays the real bar out at `width` and reports the rendered widths of its
-    /// four bordered controls (each renders as a `_FocusRingView`).
     @MainActor
     private func controlWidths(_ view: some View, width: CGFloat) -> [CGFloat] {
         let hosting = NSHostingView(rootView: view.frame(width: width))
@@ -69,8 +63,6 @@ final class TimingEditorLayoutTests: XCTestCase {
     @MainActor
     func testStampingBarStaysSingleLineAtDefaultAndMinimumWidths() {
         let (editor, model) = makeEditor()
-        // A word pass with a long word makes the status pill far wider than the
-        // space left at 700 pt, the situation that squeezed the buttons in #395.
         model.session = LyricTimingSession(lines: [
             LyricLine(
                 id: 0,
@@ -154,8 +146,6 @@ final class TimingEditorLayoutTests: XCTestCase {
             Self.firstEditableTextField(in: hosting),
             "The word row must host a text field for its timestamp (#395)"
         )
-        // The QA VM measured 64 pt clipping "0:16.85" while 68 pt fit it, so
-        // the rounded-border chrome is at most 68 − the text width.
         let chrome = 68 - textWidth("0:16.85")
         XCTAssertGreaterThanOrEqual(
             field.frame.width,

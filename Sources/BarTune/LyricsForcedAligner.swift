@@ -2,14 +2,10 @@ import Accelerate
 import CoreML
 import Foundation
 
-/// CTC Viterbi forced alignment: finds the most likely frames for a known token sequence.
 enum CTCForcedAlignment {
     static let blank = 0
-    /// Subtracted from the wildcard's best letter score so matching lyric tokens (including held vowels) win.
     private static let wildcardPenalty: Float = 0.5
-    /// Caps wildcard emissions so the path cannot trade strong lyric peaks for the filler.
     private static let maxWildcardScore: Float = -2.0
-    /// The first letter in the vocabulary; `<pad>`, `</s>` and `<unk>` before it are never sung.
     private static let firstLetter = 4
     private static let blankState = -1
     private static let wildcardState = -2
@@ -17,14 +13,9 @@ enum CTCForcedAlignment {
     struct TokenSpan: Equatable {
         let firstFrame: Int
         let lastFrame: Int
-        /// Summed log-probability of the token over its frames.
         let logProbability: Float
     }
 
-    /// `logProbs` is row-major `[frame][vocab]`. `allowedFrames`, when given, limits each token to a frame range.
-    /// `wildcardPositions` inserts an optional self-looping filler ("star") state before the given token
-    /// indices (in `0...tokens.count`, e.g. line boundaries), scored at the frame's best letter minus a
-    /// small penalty and capped. Returns nil when the tokens cannot fit.
     static func align(
         logProbs: [Float],
         vocabSize: Int,
@@ -114,7 +105,6 @@ enum CTCForcedAlignment {
             }
         }
 
-        // Tighten blank/wildcard [allowedLow...allowedHigh] bounds from adjacent token states.
         var minLow: Int32 = 0
         for state in 0..<stateCount {
             if meta[state].kind >= 0 {
@@ -137,7 +127,6 @@ enum CTCForcedAlignment {
 
         var score = [Float](repeating: impossible, count: stateCount)
         var next = [Float](repeating: impossible, count: stateCount)
-        // Signed offset from `state` to its chosen predecessor in the previous frame (`prev = state + step`).
         var steps = [Int8](repeating: 0, count: frameCount * stateCount)
 
         let hasTrailingWildcard = Int(meta[stateCount - 1].kind) == wildcardState
@@ -296,17 +285,9 @@ enum CTCForcedAlignment {
     }
 }
 
-/// Lyric words and the readings the aligner's acoustic model spells them with: romanized for the
-/// MMS model, in their own script for a model that carries its vocabulary.
-///
-/// The letters a model can spell, and the token index of each, are an `AlignerAlphabet`.
 struct AlignerAlphabet: Equatable, Sendable {
-    /// Every letter the model can spell mapped to its token index; `<blank>` owns row 0 and the
-    /// letters rows 1 and above.
     let ids: [Character: Int]
-    /// The width of a log-probability row: one column per letter, plus the blank slot.
     let size: Int
-    /// True when the letters are a model's own vocabulary tokens rather than the MMS letters.
     let isModelVocabulary: Bool
 
     static let mms = AlignerAlphabet(
@@ -315,11 +296,6 @@ struct AlignerAlphabet: Equatable, Sendable {
         isModelVocabulary: false
     )
 
-    /// A model's vocabulary as an alphabet: every single-token letter except `<blank>`, the
-    /// separator and the multi-token specials (`<unk>`, `<pad>`, `</s>`) maps to its token index.
-    /// Nil when the metadata is missing, holds no `<blank>`, or would place a letter on the blank
-    /// row or below it: Viterbi reads `<blank>` from row 0, so such a vocabulary would silently
-    /// misalign every word and falls back to nil instead.
     static func model(vocabularyJSON: String?, separator: String?) -> AlignerAlphabet? {
         guard let json = vocabularyJSON?.data(using: .utf8),
               let vocabulary = try? JSONDecoder().decode([String: Int].self, from: json),
@@ -354,21 +330,15 @@ enum ForcedAlignmentText {
         let display: String
         let reading: String
         let tokenIndex: Int
-        /// The model token IDs that spell `reading`, in order.
         let tokenIDs: [Int]
-        /// A backing vocal stripped from the lyric sits between this word and the previous one.
         var followsBackingVocal = false
-        /// True when this word belongs to a repeated inline backing echo kept in CTC to prevent
-        /// the lead words from latching onto the later echo.
         var isBackingEcho = false
     }
 
-    /// The MMS forced-aligner's letters (`<blank>` is 0; `<pad>`, `</s>`, `<unk>` are unused).
     static let vocabulary: [Character: Int] = Dictionary(
         uniqueKeysWithValues: Array("aienoutsrmkldghybpwcvjzf'qx")
         .enumerated().map { ($1, $0 + 4) }
     )
-    /// The blank, the three unused specials and the letters.
     static let vocabularySize = 4 + vocabulary.count
 
     private static let structuralTag = NSRegularExpression.literal(
@@ -384,7 +354,6 @@ enum ForcedAlignmentText {
 
     private static let symbolReadings: [Character: String] = ["&": "and", "%": "percent", "+": "plus"]
 
-    /// A symbol-only display token can still be spoken by the forced alignment model.
     static func displaySymbols(in text: String) -> String {
         String(text.filter { symbolReadings[$0] != nil })
     }
@@ -414,7 +383,6 @@ enum ForcedAlignmentText {
         return groups
     }
 
-    /// Same token boundaries as the original display, with inline backing vocals removed from readings.
     static func leadDisplays(in displays: [String]) -> [String] {
         guard displays.contains(where: { $0.contains("(") || $0.contains("（") }) else { return displays }
         let groups = parentheticalGroups(in: displays)
@@ -433,7 +401,6 @@ enum ForcedAlignmentText {
         return hasLead ? outside : displays
     }
 
-    /// Returns the extracted backing-vocal spans stripped by `leadDisplays(in:)`.
     static func backingDisplays(in displays: [String]) -> [String] {
         guard displays.contains(where: { $0.contains("(") || $0.contains("（") }) else { return [] }
         let groups = parentheticalGroups(in: displays)
@@ -482,8 +449,6 @@ enum ForcedAlignmentText {
         let echoTokenIndices: Set<Int>
     }
 
-    /// Same token boundaries as the original display, stripping unrelated inline backing vocals
-    /// while keeping parenthetical groups that repeat a contiguous phrase of the lead vocal.
     static func alignmentDisplays(in displays: [String]) -> AlignmentDisplays {
         guard displays.contains(where: { $0.contains("(") || $0.contains("（") }) else {
             return AlignmentDisplays(displays: displays, echoTokenIndices: [])
@@ -573,7 +538,6 @@ enum ForcedAlignmentText {
         return AlignmentDisplays(displays: filtered, echoTokenIndices: echoTokens)
     }
 
-    /// True when `inner` consists entirely of contiguous phrase(s) from `outside` (e.g. a full or partial echo).
     private static func isRepeatedLeadEcho(inner: [String], outside: [String]) -> Bool {
         guard !inner.isEmpty, !outside.isEmpty else { return false }
         let minSlice = outside.count == 1 ? 1 : 2
@@ -595,10 +559,6 @@ enum ForcedAlignmentText {
         return reachable[inner.count]
     }
 
-    /// Lyric tokens of one line (as `LyricsAudioAligner.tokenizeLine` splits it) with their readings.
-    /// Tokens with no model reading, such as decorative punctuation, are left out. A model that
-    /// carries its vocabulary spells the words with its own letters; the MMS model gets romanized
-    /// readings.
     static func words(for text: String, script: Script, alphabet: AlignerAlphabet = .mms) -> [Word] {
         guard !isStructuralTag(text) else { return [] }
         let tokens = LyricsAudioAligner.tokenizeLine(text)
@@ -608,7 +568,6 @@ enum ForcedAlignmentText {
         let spoken = leadIndices.map { lead[$0] }
         let lineScript = resolveLineScript(for: spoken.joined(separator: " "), trackScript: script)
         let readings: [String] = if alphabet.isModelVocabulary {
-            // The model reads the words in their own script; no romanization.
             spoken
         } else {
             switch lineScript {
@@ -681,8 +640,6 @@ enum ForcedAlignmentText {
         "Z": "zi",
     ]
 
-    /// Splits a hyphenated uppercase initialism (e.g. `T-A-K-E,`) into per-letter display chunks and
-    /// spoken letter readings, ignoring compounds (`T-shirt`), stutters (`C-C-COLD`), and exclamations (`O-O-H`).
     private static func spelledInitialismPieces(in text: String) -> [(display: String, reading: String)]? {
         guard text.contains("-") else { return nil }
         let chars = Array(text)
@@ -728,7 +685,6 @@ enum ForcedAlignmentText {
         }
         if reading.utf8.contains(where: { (48...57).contains($0) }) {
             let numericMatches = numericToken.matches(in: reading, range: NSRange(reading.startIndex..., in: reading))
-            // Edit in reverse order so the next match's UTF-16 offsets still refer to the same text.
             for match in numericMatches.reversed() {
                 guard let range = Range(match.range, in: reading) else { continue }
                 reading.replaceSubrange(range, with: numberReading(reading[range]))
@@ -742,7 +698,6 @@ enum ForcedAlignmentText {
 
     private static func numberReading(_ text: Substring) -> String {
         if text == "24/7" { return "twenty four seven" }
-        // Comma grouping makes the cardinal reading explicit, even for four-digit values.
         if text.contains(",") {
             guard let number = Int(text.replacingOccurrences(of: ",", with: "")) else { return String(text) }
             return cardinal(number)
@@ -790,8 +745,6 @@ enum ForcedAlignmentText {
         "ı": "i",
     ]
 
-    /// ICU's Any-Latin transform, which romanizes the scripts without a romanizer of their own
-    /// (Cyrillic, Greek, Arabic, Hebrew, Thai) so the MMS model can still read them.
     private static let anyLatin = StringTransform("Any-Latin")
 
     static func foldedLatin(_ text: String) -> String {
@@ -808,10 +761,6 @@ enum ForcedAlignmentText {
         return (latinized.applyingTransform(.stripDiacritics, reverse: false) ?? latinized).lowercased()
     }
 
-    /// The model's letters in `reading`. The MMS alphabet maps non-decomposing Latin, strips
-    /// diacritics and passes scripts without a romanizer through ICU's Any-Latin; a model that
-    /// carries its vocabulary keeps its own letters. Both optionally collapse 3+ consecutive
-    /// identical letters to 2 (e.g. `"oooooh"` → `"ooh"`).
     private static func letters(
         of reading: String,
         script: Script = .latin,
@@ -821,8 +770,6 @@ enum ForcedAlignmentText {
         let source = alphabet.isModelVocabulary
             ? nativeReading(of: reading, script: script, alphabet: alphabet)
             : foldedLatin(reading)
-        // A jamo sequence re-clusters into multi-scalar Characters, so the vocabulary lookup and
-        // the collapsing run per scalar rather than per Character.
         var out = ""
         out.reserveCapacity(source.count)
         var lastScalar: Unicode.Scalar?
@@ -840,15 +787,9 @@ enum ForcedAlignmentText {
         return out
     }
 
-    /// Spells `word` with the letters of a model's own vocabulary: Hangul syllables decompose to
-    /// the jamo the model reads, kana and the model's Han characters pass through, and a Han or
-    /// kana character the model does not know falls back to its reading — kana for a Japanese
-    /// line, pinyin otherwise. Characters outside the vocabulary are left for the caller to drop.
     private static func nativeReading(of word: String, script: Script, alphabet: AlignerAlphabet) -> String {
         var out = ""
         out.reserveCapacity(word.count)
-        // Precompose so a combining mark joins its base letter (か + ゙ becomes が) instead of
-        // being dropped as a scalar of its own the vocabulary does not know.
         let word = word.precomposedStringWithCanonicalMapping
         for scalar in word.unicodeScalars {
             out += nativeReading(of: scalar, script: script, alphabet: alphabet)
@@ -858,9 +799,7 @@ enum ForcedAlignmentText {
 
     private static func nativeReading(of scalar: Unicode.Scalar, script: Script, alphabet: AlignerAlphabet) -> String {
         let character = Character(scalar)
-        // The vocabulary is all lowercase; a letter the model knows keeps its diacritics.
         if let letter = nativeLetter(character, alphabet: alphabet) { return String(letter) }
-        // Hangul syllables decompose to the jamo tokens the model reads.
         if (0xAC00...0xD7A3).contains(scalar.value) {
             let jamo = Array(String(character).decomposedStringWithCanonicalMapping.unicodeScalars)
             if jamo.allSatisfy({ nativeLetter(Character($0), alphabet: alphabet) != nil }) {
@@ -868,7 +807,6 @@ enum ForcedAlignmentText {
             }
             return KoreanRomanizer.romanizeLine(String(character))
         }
-        // Halfwidth and compatibility forms fold to letters the model reads.
         let compatible = String(character).decomposedStringWithCompatibilityMapping
         if compatible != String(character) {
             let parts = compatible.unicodeScalars.compactMap { nativeLetter(Character($0), alphabet: alphabet) }
@@ -876,14 +814,12 @@ enum ForcedAlignmentText {
                 return String(parts)
             }
         }
-        // A Han or kana character the model does not know: its reading, kana for a Japanese line.
         if ChineseRomanizer.containsHan(String(character)) || JapaneseRomanizer.containsKana(String(character)) {
             if script == .japanese, let kana = JapaneseRomanizer.kanaReading(of: String(character)) { return kana }
             let pinyin = ChineseRomanizer.romanizeLine(String(character))
             if pinyin != String(character) { return pinyin }
             return JapaneseRomanizer.romanizeLine(String(character))
         }
-        // Diacritics fold to a base letter the model reads.
         if let folded = String(character).applyingTransform(.stripDiacritics, reverse: false)?.lowercased(),
            folded.unicodeScalars.count == 1, let letter = folded.first, alphabet.ids[letter] != nil {
             return String(letter)
@@ -891,7 +827,6 @@ enum ForcedAlignmentText {
         return ""
     }
 
-    /// `character` or its lowercase when the model's vocabulary holds that letter.
     private static func nativeLetter(_ character: Character, alphabet: AlignerAlphabet) -> Character? {
         if alphabet.ids[character] != nil { return character }
         let lowered = String(character).lowercased()
@@ -901,14 +836,9 @@ enum ForcedAlignmentText {
 
     struct Syllable: Equatable {
         let display: String
-        /// How many letters of the word's reading this syllable spans.
         let letterCount: Int
     }
 
-    /// `word` split into sung syllables whose letters spell its reading in order: one per Hangul block,
-    /// one per hanzi in a Chinese song, per-mora for pure-kana Japanese, vowel groups for Latin text.
-    /// Empty for a one-syllable word, for Japanese kanji (a kanji's reading spans several morae),
-    /// or when the pieces don't spell the reading.
     static func syllables(
         of word: Word,
         script: Script,
@@ -948,7 +878,6 @@ enum ForcedAlignmentText {
         for span in spans {
             let pieceLetters = letters(of: span.reading, script: script, collapseElongations: isLatinSpan, alphabet: alphabet)
             if pieceLetters.isEmpty {
-                // Letterless pieces (punctuation) ride along with a neighbouring syllable.
                 if syllables.isEmpty { pendingDisplay += span.display } else { syllables[syllables.count - 1].display += span.display }
             } else {
                 syllables.append((pendingDisplay + span.display, pieceLetters))
@@ -959,8 +888,6 @@ enum ForcedAlignmentText {
         return syllables.map { Syllable(display: $0.display, letterCount: $0.letters.unicodeScalars.count) }
     }
 
-    /// One span per sung unit of `text` for a model's own vocabulary: a Hangul block, a kana mora,
-    /// a Han character, or a Latin vowel group, each read with the model's own letters.
     private static func nativeSyllableSpans(
         of text: String,
         script: Script,
@@ -969,12 +896,10 @@ enum ForcedAlignmentText {
     ) -> (spans: [(display: String, reading: String)], isLatin: Bool) {
         let characters = Array(text)
         if characters.contains(where: isHangulSyllable) {
-            // One span per character: a Hangul block reads as its jamo, anything else keeps its own letters.
             return (characters.map { (String($0), nativeReading(of: String($0), script: script, alphabet: alphabet)) }, false)
         }
         if characters.contains(where: { ChineseRomanizer.containsHan(String($0)) }) {
             guard script == .chinese else { return ([], false) }
-            // One span per Han character.
             return (characters.map { (String($0), nativeReading(of: String($0), script: script, alphabet: alphabet)) }, false)
         }
         if JapaneseRomanizer.containsKana(text) {
@@ -990,14 +915,9 @@ enum ForcedAlignmentText {
     }
 }
 
-/// Splits a Latin-script word at its vowel groups (`to·night`, `se·la·ma·nya`), which is where sung
-/// notes change. A rule of thumb, not a dictionary: it works for any Latin language but splits some
-/// English words differently from a dictionary (`fo·re·ver`).
 enum LatinSyllabifier {
     enum Rules: Equatable {
         case standard
-        /// Indonesian and Malay: every vowel is sounded (no silent e, `su·a·ra`, `di·a`) except in the
-        /// diphthongs ai, au, oi and ei, "y" is a consonant, and "ng" is one consonant (`de·ngar`).
         case indonesian
 
         static func detect(in lines: [LyricLine]) -> Rules {
@@ -1006,7 +926,6 @@ enum LatinSyllabifier {
         }
     }
 
-    /// Consonant pairs that start a syllable together, so a split goes before them (`mo·ther`, `hun·dred`).
     private static let onsets: Set<String> = [
         "ch", "sh", "th", "ph", "wh", "kh", "ny", "sy",
         "bl", "br", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "pl", "pr", "tr",
@@ -1022,7 +941,6 @@ enum LatinSyllabifier {
         func isVowel(_ index: Int) -> Bool {
             guard let base = bases[index] else { return false }
             if "aeiou".contains(base) { return true }
-            // "y" is a vowel after a consonant (my, lyrics) and a consonant otherwise (you, beyond).
             guard rules == .standard, base == "y", index > 0, let previous = bases[index - 1] else { return false }
             return !"aeiouy".contains(previous)
         }
@@ -1034,7 +952,6 @@ enum LatinSyllabifier {
             return indonesianDiphthongs.contains(String([first, second]))
         }
 
-        // Each nucleus is a run of vowels: (first index, index after its last vowel).
         var nuclei: [(start: Int, end: Int)] = []
         for index in characters.indices where isVowel(index) {
             if let last = nuclei.last, extends(last, with: index) {
@@ -1057,12 +974,10 @@ enum LatinSyllabifier {
             } else if let last = pair(right.start - 2), onsets.contains(last) || (rules == .indonesian && last == "ng") {
                 right.start - 2
             } else if gap > 2, pair(left.end) == "ng" {
-                // "ng" before another consonant closes the syllable (mang·gil, ang·ka).
                 left.end + 2
             } else {
                 left.end + 1
             }
-            // "ck" stays with the syllable before it (pick·ing).
             if cut < right.start, bases[cut - 1] == "c", bases[cut] == "k" { cut += 1 }
             cuts.append(cut)
         }
@@ -1070,8 +985,6 @@ enum LatinSyllabifier {
         return zip(bounds, bounds.dropFirst()).map { String(characters[$0..<$1]) }
     }
 
-    /// English's silent final e (love, smile, loved, times), but not a sounded "-le" (lit·tle),
-    /// "-ted"/"-ded" (wan·ted) or "-ses"-like (ro·ses) ending.
     private static func isSilentFinalE(_ nucleus: (start: Int, end: Int), bases: [Character?]) -> Bool {
         guard nucleus.end - nucleus.start == 1, bases[nucleus.start] == "e", nucleus.start > 0,
               let before = bases[nucleus.start - 1]
@@ -1088,20 +1001,13 @@ enum LatinSyllabifier {
     }
 }
 
-/// A CTC acoustic model that scores one fixed-length window of 16 kHz mono audio.
 protocol CTCAcousticModel: AnyObject, Sendable {
     var windowSampleCount: Int { get }
     var frameCount: Int { get }
     var vocabSize: Int { get }
-    /// The letters this model spells words with: the MMS alphabet, or a model's own vocabulary
-    /// when it carries one.
     var alphabet: AlignerAlphabet { get }
-    /// Row-major `[frame][vocab]` log-probabilities for a zero-mean, unit-variance window.
     func logProbabilities(window: [Float]) throws -> [Float]
-    /// Seconds of blank between letters that are still part of singing, for models that emit each letter
-    /// as a short spike instead of holding it through the vowel.
     var spikeAllowance: Double { get }
-    /// Seconds to add to every frame time, for a model whose letters peak a steady amount after they are sung.
     var onsetShift: Double { get }
 }
 
@@ -1111,18 +1017,10 @@ extension CTCAcousticModel {
     var alphabet: AlignerAlphabet { .mms }
 }
 
-/// Aligns the known lyrics to captured audio instead of transcribing it. Each chunk is scored in a window
-/// that ends with it; a line is aligned once audio covering its search window has been scored: its LRC time
-/// ± `lineWindow`, narrowed to 3 × MAD (at least 1 s) of the locked offsets once four or more exist.
-/// An engine that reports which lyric lines it had the audio for, and which of them it aligned confidently.
 protocol LineAttemptReporting: AnyObject, Sendable {
-    /// Lyrics attempted against captured audio, including lines with no reliable match. Anchors are excluded.
     var attemptedLineIDs: Set<Int> { get }
-    /// Aligned lines whose words the model heard clearly enough to lock.
     var confidentLineIDs: Set<Int> { get }
-    /// Aligned lines just below that, locked only when the vocal envelope rises at their start.
     var nearlyConfidentLineIDs: Set<Int> { get }
-    /// Releases a provisional offset after a sustained run of attempted lines with no new locks.
     func discardStaleOffset(lockedLineIDs: Set<Int>) -> Bool
     func needsAudio(from start: Double, to end: Double) -> Bool
 }
@@ -1137,16 +1035,13 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     private struct PreparedLine {
         let id: Int
         let start: Double
-        /// The next row provides context even when a held vocal extends past it.
         let contextEnd: Double
         let searchEnd: Double
         let words: [ForcedAlignmentText.Word]
         let normalizedWords: [String]
         let wordIntervals: [ClosedRange<Double>]?
         let priorWordIntervals: [ClosedRange<Double>]?
-        /// Each word's syllables, empty for a word of one.
         let syllables: [[ForcedAlignmentText.Syllable]]
-        /// Track-time limits from the nearest lines already aligned before and after this one.
         var lowerBound = -Double.infinity
         var upperBound = Double.infinity
     }
@@ -1157,10 +1052,8 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         let readyAt: Double
         let earliestOnset: Double
         let latestOnset: Double
-        /// The search edges before neighboring anchors constrain the CTC path.
         let rawStart: Double
         let rawEnd: Double
-        /// Estimated track-time shift for word priors; nil while testing a coarse offset.
         let wordOffset: Double?
     }
 
@@ -1171,7 +1064,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         var confidenceSum = 0.0
         var lineConfidences: [Int: Double] = [:]
         var leadEnds: [Int: Double] = [:]
-        /// Lines whose retry stretched back over earlier singing: left unaligned without holding back later lines.
         var stretchedLines: Set<Int> = []
     }
 
@@ -1189,10 +1081,8 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     private let anchoredIndices: Set<Int>
     private var confident = Set<Int>()
     private var nearlyConfident = Set<Int>()
-    /// Word intervals relative to the locked line's aligned start, keyed by `lines` index.
     private var lockedRelativeWordIntervals: [Int: [ClosedRange<Double>]] = [:]
 
-    // The current run of contiguous audio; a seek or rate change starts a new one.
     private var skippedInRun = Set<Int>()
     private var doneAtRunStart = Set<Int>()
     private var runStartTime = 0.0
@@ -1207,11 +1097,8 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     private var heldBackFrameCount = 0
     private var prunedFrames = 0
     private var committedFrames = 0
-    /// The last window kept back its newest `holdBack` frames, or its prediction failed.
     private var holdsFrames = false
-    /// End of the last aligned word in this run; later lines can't start before it.
     private var alignedUntilFrame = 0
-    /// Onset minus LRC time of each anchor and confident line, across runs.
     private var lineOffsets: [Int: Double] = [:]
     private let maxOffsetDeviation = 1.25
     static let maxBracketWindow = 24.0
@@ -1220,24 +1107,17 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     private static let maxWeakBlankGap = 0.6
     private static let maxUnconfidentBlankGap = 0.75
     private static let maxStrayTrimOffsetDeviation = 0.6
-    /// Below this the rest of the line is near chance, and its words land no closer than an even sweep.
     private static let minStrayTrimConfidence = 0.035
 
     static func maxLineSpan(wordCount: Int) -> Double {
         max(6, Double(wordCount) * 1.7)
     }
 
-    /// A line whose words average at least this confidence is locked. Tuned on JamendoLyrics (English):
-    /// 93% of such lines start within 300 ms of the sung onset, against 70% of all aligned lines.
     static let lockConfidence = 0.15
-    /// A line from this confidence up is locked when its start sits on a vocal onset (`VocalEnvelope.onsetRise`).
     static let onsetLockConfidence = 0.08
 
     static let sampleRate = 16000
 
-    /// `anchors` are lines aligned on an earlier play (line ID -> sung span in track time): they are not
-    /// aligned again, and bound the lines between them.
-    /// `priorLines` are unlocked lines aligned on an earlier play: their word intervals guide replay without locking.
     init(
         lines: [LyricLine],
         model: CTCAcousticModel,
@@ -1265,7 +1145,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             let duration = line.duration ?? 0
             let nextTime = next?.timestamp ?? (line.timestamp + max(5, duration))
             let hasLongGap = !endsAtBlank && next.map { $0.timestamp - line.timestamp > instrumentalGap } == true
-            // A distant row adds little context. Allow a plausible declared duration for the line before it.
             let estimatedDuration = max(8, Double(words.count) * 1.2, duration <= instrumentalGap ? duration : 0)
             let contextEnd = hasLongGap ? min(nextTime, line.timestamp + estimatedDuration) : nextTime
             let wordIntervals = Self.wordIntervals(in: line, matching: words)
@@ -1338,7 +1217,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         if let displayGroups = LyricsAudioAligner.tokenGroups(of: line) {
             groups = words.map { displayGroups[$0.tokenIndex] }
         } else {
-            // Some providers omit surrounding whitespace on individual timed words.
             let displays = LyricsAudioAligner.tokenizeLine(line.text).map(\.display)
             let coversAllDisplayTokens = line.words.count == displays.count
             let expected = coversAllDisplayTokens ? displays : words.map(\.display)
@@ -1395,16 +1273,13 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         lock.lock()
         defer { lock.unlock() }
         guard anchoredIndices.isEmpty, !lineOffsets.isEmpty else { return false }
-        // Include locks the manager promoted using vocal onsets as well as acoustic offset evidence.
         let locks = confident.union(done.filter { lockedLineIDs.contains(lines[$0].id) })
         guard locks.count <= 4, let lastLock = locks.max() else { return false }
-        // Count distinct misses after the latest lock. Nearly confident lines still support the offset.
         let misses = done.lazy.filter {
             $0 > lastLock && !self.doneAtRunStart.contains($0) && !self.nearlyConfident.contains($0)
         }
         guard misses.prefix(8).count == 8 else { return false }
 
-        // Look for a new offset on the remaining rows. A later run can retry the discarded rows.
         skippedInRun.formUnion(done)
         done.removeAll()
         doneAtRunStart.removeAll()
@@ -1450,12 +1325,10 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             heldBackFrameCount = 0
             holdsFrames = false
         } else {
-            // Prior prediction failed; rescore the retained window without holding back.
             try score([], holdingBack: false)
         }
         let words = alignReadyLines(throughEnd: true)
         if continuesAfterGap {
-            // A miss whose onset may come after the gap retries against the next capture span.
             let coveredEnd = trackTime(ofRunFrame: committedFrames)
             let matchedIDs = Set(words.compactMap(\.sourceLineId))
             let halfWindow = effectiveHalfWindow(using: lineOffsets)
@@ -1514,8 +1387,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             + Double(request.samples.count) / Double(Self.sampleRate) * request.playbackRate
     }
 
-    /// Scores the window ending with `samples` and keeps the frames not yet kept, except the newest
-    /// `holdBack`, which wait for the next window so they have audio on both sides (unless no window follows).
     private func score(_ samples: [Float], holdingBack: Bool) throws {
         let windowSize = model.windowSampleCount
         history.append(contentsOf: samples)
@@ -1528,11 +1399,8 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             }
         }
         runSamples += samples.count
-        // The window stays pending until its prediction succeeds, so `finishRun` can score it again.
         holdsFrames = true
 
-        // Clear the retained tail before calling the model so that a failed prediction
-        // cannot leak heldBackFrames from an earlier prediction into finishRun().
         heldBackFrames.removeAll(keepingCapacity: true)
         heldBackFrameCount = 0
 
@@ -1614,8 +1482,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         }
     }
 
-    /// `throughEnd`: the run's audio ends here (the track's last chunk), so every line still ahead is aligned
-    /// with what was heard.
     private func alignReadyLines(throughEnd: Bool = false) -> [RecognizedAudioWord] {
         var words: [RecognizedAudioWord] = []
         var previousDoneCount: Int
@@ -1662,15 +1528,12 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         for index in lines.indices where !done.contains(index) && !skippedInRun.contains(index) {
             let window = searchWindow(for: index, halfWindowOverride: halfWindow)
             guard window.latestOnset >= coveredStart else {
-                // A late vocal may still be captured, even when its raw onset was missed.
                 if canProbe, lines[index].start + 2 * lineWindow >= coveredStart {
                     missedRawOnsets.append(index)
                 }
                 continue
             }
             guard window.readyAt <= coveredEnd || (throughEnd && window.earliestOnset < coveredEnd) else { break }
-            // A seek may start after the next anchor, or finish before the previous anchor,
-            // or overlap by less than two frames (where `align` cannot produce a valid span).
             let effectiveLow = max(0, runFrame(atTrackTime: window.start))
             let effectiveHigh = min(committedFrames - 1, runFrame(atTrackTime: window.end))
             guard max(coveredStart, window.start) < min(coveredEnd, window.end),
@@ -1679,8 +1542,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             batch.append(index)
             if endsBeforeInstrumentalBreak(index) { break }
         }
-        // Do not commit a batch while its trailing line (whether a context row or a row bounded by an
-        // upcoming anchor) still has uncovered audio in its effective search window.
         while let last = batch.last,
               !throughEnd,
               searchWindow(for: last, halfWindowOverride: halfWindow).end > coveredEnd {
@@ -1704,13 +1565,10 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
 
     private func keptLineCount(in batch: [Int], throughEnd: Bool) -> Int {
         guard let last = batch.last else { return 0 }
-        // The newest ready line is context unless the batch ends at a known boundary.
         let lastIsBounded = throughEnd || last == lines.count - 1 || done.contains(last + 1) || endsBeforeInstrumentalBreak(last)
         return batch.count - (lastIsBounded ? 0 : 1)
     }
 
-    /// Tries the two adjacent timing ranges against the frames already scored for the raw batch.
-    /// Returns an empty result while a plausible later window still needs audio.
     private func commitCoarseMatch(
         in batch: [Int], keeping keep: Int, baseline: Alignment?, missedRawOnsets: [Int], throughEnd: Bool
     ) -> [RecognizedAudioWord]? {
@@ -1727,12 +1585,10 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             guard candidateKeep > 0 else { continue }
             let minimumLines = min(2, candidates.count)
             let minimumKept = min(2, candidateKeep)
-            // Count rejected and uncovered lines as zero so a smaller probe cannot win by skipping weak lines.
             let comparisonCount = Double(max(keep, candidateKeep))
             let baselineConfidence = (baseline?.confidenceSum ?? 0) / comparisonCount
             guard baselineConfidence + confidenceGain <= 1 else { continue }
             let windows = candidates.map { searchWindow(for: $0, coarseShift: shift) }
-            // The onset must be captured, even if the padding before it is clipped.
             let eligible = windows.drop { $0.latestOnset < coveredStart }
             let covered = eligible.prefix { window in
                 let effectiveLow = max(alignedUntilFrame, runFrame(atTrackTime: window.start))
@@ -1753,8 +1609,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                   !match.confidentOffsets.isEmpty,
                   match.confidentOffsets.count >= baselineLocks
             else { continue }
-            // A lone clipped row needs a clearly heard first word; later syllables can otherwise
-            // pull a CTC path across a long blank stretch and manufacture an early onset.
             if throughEnd, probeKeep == 1, covered.contains(where: { $0.end > coveredEnd }),
                (match.words.first?.confidence ?? 0) < 0.01 { continue }
             let confidence = match.confidenceSum / comparisonCount
@@ -1770,12 +1624,10 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         guard let winner else {
             return !throughEnd && baselineLocks == 0 && waitingForAudio ? [] : nil
         }
-        // Earlier lines missed by capture stay eligible on a later run, and the uncovered tail stays pending.
         skippedInRun.formUnion(winner.missed)
         return commitBatch(winner.alignment, keeping: winner.kept)
     }
 
-    /// Aligns `batch` together and evaluates the words of its first `keep` lines.
     private func align(
         _ batch: [Int],
         keeping keep: Int,
@@ -1880,7 +1732,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                 return gapFrames > 0 ? max(best, Double(gapFrames) * frameSeconds - allowance) : best
             }
             let start = trackTime(ofRunFrame: lowFrame + spans[cursor].firstFrame)
-            // The shift corrects late letter peaks; where the singing stops is not late.
             var finish = trackTime(ofRunFrame: lowFrame + spans[end].lastFrame + 1) - model.onsetShift * runRate
             if allowance > 0 {
                 let nextOnset = end + 1 < spans.count ? trackTime(ofRunFrame: lowFrame + spans[end + 1].firstFrame) : .infinity
@@ -1908,7 +1759,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         )
         if restrictedByWordPriors {
             if alignment.words.isEmpty {
-                // A provider's times can spell the lyrics correctly yet miss the actual vocal entirely.
                 return align(
                     batch, keeping: keep, coarseShift: coarseShift, usesWordPriors: false,
                     frameBounds: frameBounds, suppressEchoForLines: suppressEchoForLines
@@ -1926,7 +1776,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             let acceptedIDs = Set(alignment.words.compactMap(\.sourceLineId))
             let hasRejectedEcho = keptLines.contains { echoLines.contains($0) && !acceptedIDs.contains(lines[$0].id) }
             if hasRejectedEcho {
-                // When an inline echo wasn't sung separately, retrying lead-only lets the lead lock cleanly.
                 alignment = retryRejectedLines(
                     in: alignment,
                     keeping: keptLines,
@@ -1971,7 +1820,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                 neighborOffsets[line] = first.startTime - lines[line].start
             }
         }
-        // Each rejected run can search the full line windows between its accepted neighbors.
         for run in rejectedRuns {
             var low = alignedUntilFrame
             var high = committedFrames - 1
@@ -1996,8 +1844,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                       suppressEchoForLines: suppressEchoForLines
                   )
             else { continue }
-            // Alone between its neighbours, a run can stretch back over earlier singing:
-            // drop a line that starts well before the offsets its accepted neighbours agree on.
             for line in run {
                 let id = lines[line].id
                 guard let first = retry.words.first(where: { $0.sourceLineId == id }),
@@ -2032,7 +1878,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
 
     private static let minUncrowdConfidence = 0.03
 
-    /// Re-aligns lines pushed past a preceding line's overlapping backing echo from that line's lead end.
     private func uncrowdEchoSuffixes(
         in alignment: Alignment,
         keeping kept: ArraySlice<Int>,
@@ -2237,7 +2082,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             done.formUnion(kept)
             return commit(alignment)
         }
-        // A rejected line can force later words off their real peaks. Leave that suffix for the next batch.
         done.formUnion(kept[...firstRejected])
         let prefix = kept[..<firstRejected]
         let prefixIDs = Set(prefix.map { lines[$0].id })
@@ -2250,7 +2094,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         return commit(accepted)
     }
 
-    /// Each syllable starts where the first of its letters was aligned.
     private func syllables(
         _ pieces: [ForcedAlignmentText.Syllable],
         spans: ArraySlice<CTCForcedAlignment.TokenSpan>,
@@ -2329,7 +2172,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         let line = lines[index]
         let (offset, priorCount) = offsetEstimate(around: index, using: lineOffsets)
         let halfWindow = halfWindowOverride ?? (coarseShift == nil ? effectiveHalfWindow(using: lineOffsets) : lineWindow)
-        // Keep the LRC window within reach until two earlier lines support the shift.
         let startShift = coarseShift ?? (priorCount < 2 ? min(0, offset) : offset)
         let endShift = coarseShift ?? (priorCount < 2 ? max(0, offset) : offset)
         let paddedStart = line.start + startShift - halfWindow
@@ -2337,7 +2179,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         var rawEnd = line.searchEnd + endShift + halfWindow
         let shiftedOnset = line.start + offset
         var earliestOnset = min(line.start, shiftedOnset)
-        // Later anchors can widen the search on replay; an earlier match can establish a missed onset.
         var latestOnset = coarseShift.map { line.start + $0 } ?? max(0, priorCount < 2 ? max(line.start, shiftedOnset) : shiftedOnset)
         var readyAt = min(line.contextEnd + endShift + halfWindow, line.upperBound)
 
@@ -2440,7 +2281,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             guard let first = trimmedWords.first, let last = trimmedWords.last else { continue }
             let end = last.startTime + last.duration
             let meanConfidence = trimmedWords.reduce(0) { $0 + $1.confidence } / Double(trimmedWords.count)
-            // A CTC path can bridge silence without losing token confidence.
             guard meanConfidence >= 0.01,
                   end - first.startTime <= Self.maxLineSpan(wordCount: trimmedWords.count)
             else { continue }
@@ -2449,7 +2289,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             let pinned = runFrame(atTrackTime: first.startTime) <= range.lowerBound + 1
                 || runFrame(atTrackTime: end) >= range.upperBound
             if pinned, meanConfidence < Self.onsetLockConfidence { continue }
-            // A few high-confidence words can lift the mean of a coarse match made mostly of guesses.
             if isCoarseProbe, trimmedWords.count > 1,
                trimmedWords.lazy.filter({ $0.confidence >= 0.10 }).count <= trimmedWords.count / 2 { continue }
 
@@ -2457,7 +2296,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             let supportsLock = !trimmedPrefix
                 && meanConfidence >= Self.onsetLockConfidence
                 && Self.hasAcousticSupport(in: trimmedWords.map(\.confidence))
-            // In a short line one strong word can lift the mean over a weak guess; neighbours must vouch for it.
             let isCarriedByOneWord = trimmedWords.count < 4
                 && trimmedWords.contains { $0.confidence < Self.onsetLockConfidence }
             let neighborsVouch = !isCarriedByOneWord
@@ -2491,13 +2329,11 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         var accepted = Alignment()
         for candidate in candidates {
             if candidate.isWeakAfterTrim {
-                // Only anchors around the line can vouch for a weak line that lost its first word.
                 guard offsets.count >= 4,
                       let local = Self.coherentNeighborOffset(
                           around: candidate.line, in: lines.indices, using: offsets, deviation: maxOffsetDeviation
                       )
                 else { continue }
-                // The rest of the line starts after the line itself, by about the missing word.
                 guard (0...Self.maxStrayTrimOffsetDeviation).contains(candidate.offset - local) else { continue }
             } else if candidate.isConfident {
                 accepted.confidentOffsets[candidate.line] = candidate.offset
@@ -2525,7 +2361,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
                 accepted.nearlyConfident.insert(candidate.line)
             }
             accepted.words.append(contentsOf: candidate.emittedWords)
-            // A stray-trimmed line must not tip which candidate alignment wins.
             if !candidate.isWeakAfterTrim { accepted.confidenceSum += candidate.meanConfidence }
             accepted.lineConfidences[candidate.line] = candidate.meanConfidence
             accepted.leadEnds[candidate.line] = candidate.leadEnd
@@ -2543,7 +2378,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
             }
         }
         guard let cut = weakBreaks.last else { return (words, false) }
-        // Strong words on every side of the weak gaps place the line; the gaps are pauses in the singing.
         let bounds = [-1] + weakBreaks + [words.count - 1]
         let stretchesAreStrong = zip(bounds, bounds.dropFirst()).allSatisfy { low, high in
             let stretch = words[(low + 1)...high]
@@ -2551,7 +2385,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         }
         if stretchesAreStrong { return (words, false) }
         let isHeldBack = words[...cut].allSatisfy { $0.confidence < onsetLockConfidence }
-        // A weak last word that drifted past a gap is held from the word before it, at most one gap longer.
         if weakBreaks == [words.count - 2], words.count >= 3, !isHeldBack,
            let last = words.last, last.confidence < onsetLockConfidence {
             let start = words[cut].endTime
@@ -2568,7 +2401,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
         let suffix = Array(words[(cut + 1)...])
         guard !suffix.isEmpty else { return nil }
         let suffixMean = suffix.reduce(0) { $0 + $1.confidence } / Double(suffix.count)
-        // Line matching would take a later copy of the stray word as the line's start.
         let stray = LyricsAudioAligner.normalizeToken(words[0].text)
         let strayRepeats = suffix.contains { LyricsAudioAligner.tokensMatch(LyricsAudioAligner.normalizeToken($0.text), stray) }
         guard suffixMean >= onsetLockConfidence || (cut == 0 && !strayRepeats && suffixMean >= minStrayTrimConfidence)
@@ -2591,7 +2423,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
 
     static func hasAcousticSupport(in confidences: [Double]) -> Bool {
         guard confidences.count >= 4 else { return true }
-        // Include the middle word in the prefix so it cannot mask a weak suffix.
         let middle = (confidences.count + 1) / 2
         let first = confidences[..<middle].reduce(0, +) / Double(middle)
         let second = confidences[middle...].reduce(0, +) / Double(confidences.count - middle)
@@ -2599,7 +2430,6 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
     }
 }
 
-/// The Core ML conversion of the MMS forced-aligner, run on the Neural Engine.
 final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
     enum OutputError: Error {
         case invalidOutput
@@ -2613,15 +2443,11 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
     let frameCount: Int
     let vocabSize: Int
     private let sourceVocabSize: Int
-    /// The letters this model spells words with; its own vocabulary when it carries one.
     let alphabet: AlignerAlphabet
     let spikeAllowance: Double
     let onsetShift: Double
-    /// For a model with its own vocabulary: the model token indices grouped behind each aligner token.
     private let tokenMap: [[Int]]?
 
-    /// `url` is a compiled `.mlmodelc`. Returns nil when the model can't load or has an unexpected shape.
-    /// The CPU path returns NaN for the MMS model; the Neural Engine path matches PyTorch.
     init?(compiledModelURL url: URL, computeUnits: MLComputeUnits = .cpuAndNeuralEngine) {
         let config = MLModelConfiguration()
         config.computeUnits = computeUnits
@@ -2640,7 +2466,6 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         windowSampleCount = sampleCount
         frameCount = output[1].intValue
         sourceVocabSize = output[2].intValue
-        // `MLModel.compileModel` writes no metadata.json, so the settings come from the loaded model.
         let metadata = model.modelDescription.metadata[.creatorDefinedKey] as? [String: String] ?? [:]
         let vocabularyJSON = metadata["bartune.vocab"]
         let separator = metadata["bartune.separator"]
@@ -2657,10 +2482,6 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         onsetShift = metadata["bartune.onsetShift"].flatMap(Double.init) ?? 0
     }
 
-    /// For a model with its own vocabulary (a JSON token → index object): the model tokens grouped behind
-    /// each alphabet letter (blank + separator, and every token whose letter is that letter). A
-    /// model-vocabulary alphabet takes each single-token letter as its own; the MMS alphabet folds
-    /// tokens onto its letters instead.
     static func tokenMapping(
         vocabularyJSON: String?,
         separator: String?,
@@ -2676,8 +2497,6 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
             map[CTCForcedAlignment.blank].append(separatorIndex)
         }
         for (token, id) in vocab where token != "<blank>" && token != separator {
-            // A model-vocabulary alphabet takes each single-token letter as its own; the MMS
-            // alphabet folds tokens onto its letters instead.
             let folded = alphabet.isModelVocabulary ? token : ForcedAlignmentText.foldedLatin(token)
             guard folded.count == 1, let letter = folded.first else { continue }
             let index = alphabet.isModelVocabulary ? alphabet.ids[letter] : ForcedAlignmentText.vocabulary[letter]
@@ -2690,7 +2509,6 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         return map
     }
 
-    /// Re-expresses each frame in the aligner's letters; grouped model tokens combine by log-sum-exp.
     static func mappedToAlignerTokens(
         _ values: [Float], frameCount: Int, sourceWidth: Int, tokenMap: [[Int]]
     ) -> [Float] {
@@ -2754,10 +2572,8 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         return values
     }
 
-    /// Copies `window` into the model's `[1, samples]` input and zero-fills the rest.
     static func writeWindow(_ window: [Float], into input: MLMultiArray) {
         let sampleCount = input.shape[1].intValue
-        // Use the accessor's strides: Core ML may switch the array to a new backing buffer with different strides.
         input.withUnsafeMutableBufferPointer(ofType: Float.self) { buffer, strides in
             for index in 0..<sampleCount {
                 buffer[index * strides[1]] = index < window.count ? window[index] : 0
@@ -2765,12 +2581,9 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         }
     }
 
-    /// The first `frameCount` × `vocabSize` log-probs of a `[1, frames, vocab]` output, row-major.
     static func flattenedLogProbabilities(_ output: MLMultiArray, frameCount: Int, vocabSize: Int) -> [Float] {
-        // Rows can be padded, so elements are read through the strides, not the flat subscript.
         let frameStride = output.strides[1].intValue, vocabStride = output.strides[2].intValue
         var values = [Float](repeating: 0, count: frameCount * vocabSize)
-        // Raw bytes, not withUnsafeBufferPointer(ofType:): Float16's MLShapedArrayScalar conformance needs macOS 15.
         func copy<Scalar>(_: Scalar.Type, _ convert: (Scalar) -> Float) {
             output.withUnsafeBytes { raw in
                 let base = raw.assumingMemoryBound(to: Scalar.self)
@@ -2799,7 +2612,6 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
         case .float32:
             copy(Float.self) { $0 }
         #if arch(arm64)
-        // Float16 is unavailable on Intel macOS; x86_64 builds take the default path.
         case .float16:
             var converted = false
             if vocabStride == 1, frameStride >= vocabSize {
@@ -2807,7 +2619,6 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
                     guard let srcBase = source.baseAddress else { return kvImageNullPointerArgument }
                     return values.withUnsafeMutableBufferPointer { dst -> vImage_Error in
                         guard let dstBase = dst.baseAddress else { return kvImageNullPointerArgument }
-                        // vImage only reads the source; its buffer type takes a mutable pointer.
                         var srcBuffer = vImage_Buffer(
                             data: UnsafeMutableRawPointer(mutating: srcBase),
                             height: vImagePixelCount(frameCount),
@@ -2842,7 +2653,6 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
 
 typealias AcousticModelCache = CompiledModelCache<CTCAcousticModel>
 
-/// Reuses loaded Core ML models across tracks and coalesces concurrent loads of the same model.
 final class CompiledModelCache<Model>: @unchecked Sendable {
     private struct Key: Hashable {
         let url: URL
@@ -2891,7 +2701,6 @@ final class CompiledModelCache<Model>: @unchecked Sendable {
             inFlight[key] = nil
             if currentKey == key { cached = model }
         }
-        // Callers already waiting on this load receive its result even after invalidation.
         pending.model = model
         pending.finished = true
         condition.broadcast()
@@ -2908,7 +2717,6 @@ final class CompiledModelCache<Model>: @unchecked Sendable {
     }
 }
 
-/// The downloadable alignment models trained on sung lyrics; either or both can be installed, and the user picks one.
 enum AlignerModelVariant: String, CaseIterable, Identifiable, Sendable {
     case neuralEngine
     case gpu
@@ -2917,7 +2725,6 @@ enum AlignerModelVariant: String, CaseIterable, Identifiable, Sendable {
     static let displayName = "BarTune Music Aligner"
     static let credit = "Based on w2v-BERT 2.0 music lyrics CTC by mrfakename (MIT), fine-tuned from Meta's w2v-BERT 2.0 (MIT)."
     static let noticeFileName = "BarTune-Music-Aligner-NOTICE.txt"
-    /// Installed beside the models: the MIT license asks that its notice travel with every copy.
     static let notice = """
     BarTune Music Aligner is a Core ML conversion of "w2v-bert-2.0-music-lyrics-ctc" by mrfakename
     (https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc), fine-tuned from mrfakename's
@@ -2942,7 +2749,6 @@ enum AlignerModelVariant: String, CaseIterable, Identifiable, Sendable {
     CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
     IN THE SOFTWARE.
     """
-    /// Published as a pre-release so the app updater never treats it as an app release.
     private static let releaseURLString = "https://github.com/TrigrD3/bartune/releases/download/lyrics-aligner-model-2/"
 
     var id: String { rawValue }
@@ -2971,7 +2777,6 @@ enum AlignerModelVariant: String, CaseIterable, Identifiable, Sendable {
     var packageName: String { fileStem + ".mlpackage" }
     var compiledName: String { fileStem + ".mlmodelc" }
 
-    /// Each model was converted for one processor; the Neural Engine runs the GPU model's attention 6x slower.
     var computeUnits: MLComputeUnits {
         switch self {
         case .neuralEngine: .cpuAndNeuralEngine
@@ -2994,19 +2799,15 @@ enum AlignerModelVariant: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The model the user chose, the Neural Engine one unless they picked another.
     static func preferred(in userDefaults: UserDefaults = .standard) -> AlignerModelVariant {
         userDefaults.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? .neuralEngine
     }
 }
 
-/// Where the Core ML alignment model lives, and how a sync session loads it. `packageName`/`compiledName` are the
-/// legacy MMS model, which keeps working until a model from `AlignerModelVariant` is installed.
 enum LyricsAlignerModel {
     static let packageName = "LyricsAligner.mlpackage"
     static let compiledName = "LyricsAligner.mlmodelc"
     private static let sharedModelCache = AcousticModelCache()
-    // Keep first-use compilation from publishing an older model after a replacement.
     private static let modelFilesLock = NSLock()
 
     static func releaseCachedModel() {
@@ -3069,8 +2870,6 @@ enum LyricsAlignerModel {
         try FileManager.default.moveItem(at: temporary, to: destination)
     }
 
-    /// Verifies and unpacks a zipped Core ML package, optionally compiling it before replacing the installed artifacts.
-    /// When `compile` runs and `keepPackage` is false, only the compiled `.mlmodelc` is kept on disk.
     static func install(
         archive: URL,
         expectedSHA256: String,
@@ -3171,21 +2970,16 @@ enum LyricsAlignerModel {
         FileManager.default.fileExists(atPath: directory.appendingPathComponent(variant.compiledName).path)
     }
 
-    /// The installed variant a sync session uses: the preferred one, else the other; nil when only the legacy model
-    /// (or none) is installed.
     static func activeVariant(preferring preferred: AlignerModelVariant, in directory: URL = directory) -> AlignerModelVariant? {
         ([preferred] + AlignerModelVariant.allCases.filter { $0 != preferred }).first { isInstalled($0, in: directory) }
     }
 
     static let legacyModelID = "mms"
 
-    /// Names the model `launch` loads, as saved with each audio sync: the active variant's raw value, else
-    /// `legacyModelID`; nil when no model is installed.
     static func activeModelID(preferring preferred: AlignerModelVariant = .preferred(), in directory: URL = directory) -> String? {
         activeVariant(preferring: preferred, in: directory)?.rawValue ?? (isLegacyInstalled(in: directory) ? legacyModelID : nil)
     }
 
-    /// Returns the compiled model, compiling a legacy `.mlpackage` once and then deleting it; call with `modelFilesLock` held.
     static func prepareCompiledModel(
         in directory: URL,
         fileManager: FileManager = .default,
@@ -3203,7 +2997,6 @@ enum LyricsAlignerModel {
         return compiled
     }
 
-    /// Removes the variant, and the model notice with the last one.
     static func remove(_ variant: AlignerModelVariant, from directory: URL = directory, fileManager: FileManager = .default) throws {
         let isLast = AlignerModelVariant.allCases.allSatisfy { $0 == variant || !isInstalled($0, in: directory) }
         try removeArtifacts(
@@ -3244,9 +3037,6 @@ enum LyricsAlignerModel {
         }
     }
 
-    /// Returns an aligner for `lines` on the installed variant `activeVariant` picks, else the legacy model (compiling
-    /// its `.mlpackage` once and removing it), reusing the loaded `CoreMLAcousticModel` across tracks until released;
-    /// nil when no model is installed or it fails to load.
     static func launch(
         lines: [LyricLine],
         anchors: [Int: ClosedRange<Double>] = [:],

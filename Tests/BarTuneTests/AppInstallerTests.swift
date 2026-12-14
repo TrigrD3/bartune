@@ -42,7 +42,6 @@ final class AppInstallerTests: XCTestCase {
         XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.2")
     }
 
-    /// A signed older DMG re-posted under a newer release tag must not downgrade the app.
     func testInstallRejectsDiskImageWhoseAppIsNotTheOfferedVersion() throws {
         let root = makeInstallerTestDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -69,7 +68,6 @@ final class AppInstallerTests: XCTestCase {
             bundleIdentifier: bundleID,
             caskroomDirectories: [],
             runCommand: { _, arguments in
-                // Leave a partial copy behind, as an interrupted ditto would.
                 try FileManager.default.createDirectory(
                     at: URL(fileURLWithPath: arguments[1]),
                     withIntermediateDirectories: true
@@ -233,7 +231,6 @@ func makeTestAppBundle(in folder: URL, identifier: String, version: String, mini
     return app
 }
 
-/// Builds a DMG laid out like build.sh --dmg: BarTune.app plus an Applications symlink.
 func makeTestDiskImage(in root: URL, identifier: String, version: String, minimumSystem: String? = nil) throws -> URL {
     let staging = root.appendingPathComponent("dmg-staging-\(UUID().uuidString)", isDirectory: true)
     try makeTestAppBundle(in: staging, identifier: identifier, version: version, minimumSystem: minimumSystem)

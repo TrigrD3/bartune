@@ -50,20 +50,15 @@ final class EditorPlaybackCommandTests: XCTestCase {
         seeks.removeAll()
         model.checkLoop(at: 10.2, now: now)
         XCTAssertEqual(seeks, [10])
-        // While the first seek is still unacknowledged on the old playback anchor, further timer ticks
-        // must not enqueue duplicate seeks even after the 25 ms/50 ms cooldown elapses.
         model.checkLoop(at: 10.2, now: now.addingTimeInterval(0.05))
         XCTAssertEqual(seeks, [10])
-        // A pre-seek poll whose anchor is still out of range must not falsely acknowledge the seek either.
         state.updatePlayback(isPlaying: true, position: 10.25, playbackRate: 4)
         model.checkLoop(at: 10.25, now: now.addingTimeInterval(0.08))
         XCTAssertEqual(seeks, [10])
-        // Once the player acknowledges the seek back inside range, the next pass repeats after the short cooldown.
         state.updatePlayback(isPlaying: true, position: 10.02, playbackRate: 4)
         model.checkLoop(at: 10.02, now: now.addingTimeInterval(0.09))
         model.checkLoop(at: 10.2, now: now.addingTimeInterval(0.11))
         XCTAssertEqual(seeks, [10, 10])
-        // If a seek is never acknowledged, a bounded retry fires after 1.0 s.
         model.checkLoop(at: 10.2, now: now.addingTimeInterval(1.05))
         XCTAssertEqual(seeks, [10, 10])
         model.checkLoop(at: 10.2, now: now.addingTimeInterval(1.15))
@@ -77,8 +72,6 @@ final class EditorPlaybackCommandTests: XCTestCase {
         model.stampSelectedLineEndNow()
         XCTAssertEqual(try XCTUnwrap(model.session.lines.first?.endTimestamp), 11.4, accuracy: 0.001)
 
-        // Switching playback to another track while keeping a dirty draft freezes the playhead and disables Stamp End,
-        // both immediately when state.currentTrack changes and after pendingNewTrack is published.
         model.updateLineText(at: 0, to: "Edited")
         let other = TrackInfo(id: "other", title: "Other", artist: "", album: "", duration: 180, artworkURL: nil)
         state.setTrack(other, lyrics: [])
@@ -103,7 +96,7 @@ final class EditorPlaybackCommandTests: XCTestCase {
         model.previewScrub(to: 50)
         let other = TrackInfo(id: "other", title: "Other", artist: "", album: "", duration: 180, artworkURL: nil)
         state.setTrack(other, lyrics: [])
-        model.endScrub(commit: true) // Before the track switch reaches the editor's subscriber.
+        model.endScrub(commit: true)
         XCTAssertEqual(model.currentEditorPlaybackPosition(), 11)
         await deliverPlaybackUpdates()
         XCTAssertEqual(model.pendingNewTrack?.id, other.id)

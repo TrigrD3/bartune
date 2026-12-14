@@ -70,8 +70,6 @@ final class AudioSyncDiagnosticsTests: XCTestCase {
         )
     }
 
-    // MARK: - Copy Diagnostics feedback
-
     private static let staleType = NSPasteboard.PasteboardType("org.bartune.tests.stale")
 
     private func makeTestPasteboard() -> NSPasteboard {
@@ -105,7 +103,6 @@ final class AudioSyncDiagnosticsTests: XCTestCase {
         model.copyReport(statusLabel: "Listening", report: "report", to: makeTestPasteboard())
         XCTAssertTrue(model.reportIsCopied)
 
-        // The watch ends 100 ms before the reset deadline, clear of poll jitter.
         await assertStaysTrue(for: duration - .milliseconds(100)) { model.reportIsCopied }
         let reverted = await waitUntil(timeout: duration * 4) { !model.reportIsCopied }
         XCTAssertTrue(reverted, "The Copied label must revert after \(duration)")
@@ -120,9 +117,6 @@ final class AudioSyncDiagnosticsTests: XCTestCase {
 
         model.copyReport(statusLabel: "Listening", report: "second", to: makeTestPasteboard())
 
-        // The 200 ms watch starts ~150 ms into the first window, so it spans the
-        // first click's 300 ms deadline with margin on both sides; a stale reset
-        // from the first click would clear the label here.
         await assertStaysTrue(for: duration - .milliseconds(100)) { model.reportIsCopied }
         let reverted = await waitUntil(timeout: duration * 4) { !model.reportIsCopied }
         XCTAssertTrue(reverted)

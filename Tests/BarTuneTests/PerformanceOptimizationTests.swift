@@ -17,7 +17,7 @@ final class PerformanceOptimizationTests: XCTestCase {
         state.visibilityState.objectWillChange.sink { _ in visibilityEmissions += 1 }.store(in: &cancellables)
 
         state.cursorLocalX = 40.0
-        state.cursorLocalX = 40.1 // Sub-0.25pt jitter should be ignored.
+        state.cursorLocalX = 40.1
         state.cursorLocalX = 40.2
         XCTAssertEqual(hoverEmissions, 1)
         XCTAssertEqual(visibilityEmissions, 0)
@@ -27,7 +27,7 @@ final class PerformanceOptimizationTests: XCTestCase {
         XCTAssertEqual(visibilityEmissions, 0)
 
         state.setOverlayHidden(true)
-        state.setOverlayHidden(true) // Duplicate value should not re-emit.
+        state.setOverlayHidden(true)
         XCTAssertEqual(visibilityEmissions, 1)
     }
 
@@ -116,7 +116,6 @@ final class PerformanceOptimizationTests: XCTestCase {
         XCTAssertNotNil(monitor.poll(runningBundleIds: [chrome.bundleId]))
         XCTAssertEqual(probeCount, 1)
 
-        // When tab1 pauses (returns nil), the fallback listTabs scan must skip tab1 instead of probing it twice.
         isTab1Playing = false
         probeCount = 0
         XCTAssertNil(monitor.poll(runningBundleIds: [chrome.bundleId]))

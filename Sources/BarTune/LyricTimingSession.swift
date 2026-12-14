@@ -4,7 +4,6 @@ struct EditableWord: Identifiable, Equatable, Sendable {
     let id: UUID
     var text: String
     var timestamp: Double?
-    /// Exact duration imported from source word timing; cleared once the word is retimed.
     var preservedDuration: Double?
     var vocalRole: VocalRole?
 
@@ -60,7 +59,6 @@ enum StampingMode: Equatable, Sendable {
     case words(lineIndex: Int)
 }
 
-/// Pure editing and tap-stamping model for the Lyric Timing Editor.
 struct LyricTimingSession: Equatable, Sendable {
     private enum StampUndoAction: Equatable, Sendable {
         case lineTimestamp(lineId: UUID, previousTimestamp: Double?, previousNextLineIndex: Int)
@@ -129,11 +127,6 @@ struct LyricTimingSession: Equatable, Sendable {
         self.lines = editableLines
     }
 
-    // MARK: - Word Splitting
-
-    /// Splits a line into words for the word-stamping pass: by whitespace when spaces are present,
-    /// or per character for CJK text that has no spaces. Spaced words retain their trailing space
-    /// (except the last) so joined word text reproduces the line text cleanly.
     static func splitWords(for text: String) -> [String] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
@@ -225,10 +218,6 @@ struct LyricTimingSession: Equatable, Sendable {
         return endsWord || JapaneseRomanizer.containsJapaneseOrCJK(source) ? " " : ""
     }
 
-    /// Display spans for word-level timeline/karaoke rendering, keeping merged Japanese readings
-    /// intact (so consumed kana tokens never fall back to raw text) and preserving exact source
-    /// word/syllable boundaries (including standalone whitespace tokens) for both romanized and
-    /// unromanized lines.
     static func displayWordSpans(
         for words: [EditableWord],
         japanese: Bool = true,
@@ -293,8 +282,6 @@ struct LyricTimingSession: Equatable, Sendable {
         }
     }
 
-    // MARK: - Line Text & Structure Editing
-
     mutating func replaceWithPlainText(_ plainText: String) {
         let parsed = plainText
             .components(separatedBy: .newlines)
@@ -304,7 +291,6 @@ struct LyricTimingSession: Equatable, Sendable {
         restoreLines(parsed)
     }
 
-    /// Replaces the draft lines with a previously captured snapshot and ends any active stamping pass.
     mutating func restoreLines(_ restoredLines: [EditableLine]) {
         lines = restoredLines
         stampingMode = .off
@@ -374,8 +360,6 @@ struct LyricTimingSession: Equatable, Sendable {
             nextWordIndex = 0
         }
     }
-
-    // MARK: - Tap-to-Time Stamping
 
     mutating func beginLinePass(from index: Int = 0) {
         nextLineIndex = max(0, min(index, lines.count))
@@ -494,8 +478,6 @@ struct LyricTimingSession: Equatable, Sendable {
         return false
     }
 
-    // MARK: - Fine-Tuning (Nudging & Direct Entry)
-
     mutating func nudgeLine(at index: Int, by delta: Double) {
         guard lines.indices.contains(index) else { return }
         let oldTimestamp = lines[index].timestamp ?? 0.0
@@ -560,8 +542,6 @@ struct LyricTimingSession: Equatable, Sendable {
         lines[lineIndex].words[wordIndex].preservedDuration = nil
     }
 
-    /// Moves a word's start timestamp without clearing any imported `preservedDuration` (used when
-    /// dragging a word block on the timeline so short words followed by rests keep their exact length).
     mutating func translateWord(lineIndex: Int, wordIndex: Int, to seconds: Double) {
         guard lines.indices.contains(lineIndex),
               lines[lineIndex].words.indices.contains(wordIndex)
@@ -573,8 +553,6 @@ struct LyricTimingSession: Equatable, Sendable {
         guard seconds.isFinite else { return 0.0 }
         return max(0.0, (seconds * 1000.0).rounded() / 1000.0)
     }
-
-    // MARK: - Out-of-Order Warnings
 
     func outOfOrderLineMessages() -> [Int: String] {
         var warnings: [Int: String] = [:]
@@ -637,9 +615,6 @@ struct LyricTimingSession: Equatable, Sendable {
         return lines.indices.contains { !outOfOrderWordIndices(inLine: $0).isEmpty }
     }
 
-    // MARK: - Duration Derivation & Export
-
-    /// 1-based line numbers of non-empty lines that still have no start timestamp.
     var unstampedLineNumbers: [Int] {
         lines.enumerated().compactMap { index, line in
             let hasText = !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -647,7 +622,6 @@ struct LyricTimingSession: Equatable, Sendable {
         }
     }
 
-    /// 0-based indices (within `buildLyricLines()`) whose end timestamp was explicitly set.
     var explicitEndLineIndices: Set<Int> {
         var indices: Set<Int> = []
         var builtIndex = 0
@@ -660,7 +634,6 @@ struct LyricTimingSession: Equatable, Sendable {
         return indices
     }
 
-    /// Precomputes the next stamped word's timestamp for each word index in one O(W) reverse pass.
     static func nextWordStarts(for words: [EditableWord]) -> [Double?] {
         var result = [Double?](repeating: nil, count: words.count)
         var nextTimestamp: Double?
@@ -673,8 +646,6 @@ struct LyricTimingSession: Equatable, Sendable {
         return result
     }
 
-    /// Precomputes the next strictly later start timestamp for every distinct line timestamp in O(N log N),
-    /// keeping timeline drawing and hit-testing O(1) per line while matching playback order on out-of-order rows.
     static func nextLaterStartLookup(for lines: [EditableLine]) -> [Double: Double] {
         let sortedUnique = Array(Set(lines.compactMap(\.timestamp))).sorted()
         guard sortedUnique.count >= 2 else { return [:] }
@@ -691,8 +662,6 @@ struct LyricTimingSession: Equatable, Sendable {
         return grouped.mapValues { nextLaterStartLookup(for: $0) }
     }
 
-    /// Single source of truth for resolving a line's end timestamp across preview, loop, timeline, and export.
-    /// Pass `fallbackDuration: nil` on export so unbounded final lines remain unbounded (matching overlay fallback).
     static func derivedLineEnd(
         for line: EditableLine,
         nextLaterStart: Double?,
@@ -780,8 +749,6 @@ struct LyricTimingSession: Equatable, Sendable {
             )
         }
     }
-
-    // MARK: - Time Formatting & Parsing
 
     static func formatTime(_ seconds: Double?) -> String {
         guard let seconds, seconds.isFinite else { return "—" }

@@ -2,20 +2,14 @@ import AppKit
 import Combine
 import Foundation
 
-/// Whether the visualizer is listening to the player, and why not when it can't.
 enum VisualizerAudioStatus: Equatable, Sendable {
-    /// Animated, paused, or nothing to listen to.
     case off
-    /// Listening, no sound heard yet.
     case waiting
     case live
-    /// Listened for a while during playback and heard only silence: muted, or System Audio Recording is off.
     case noAudio
-    /// macOS refused System Audio Recording.
     case denied
     case unavailable(String)
 
-    /// A problem Settings keeps showing after listening stops, until the user changes something.
     var needsAttention: Bool {
         switch self {
         case .noAudio, .denied, .unavailable: return true
@@ -24,21 +18,17 @@ enum VisualizerAudioStatus: Equatable, Sendable {
     }
 }
 
-/// The callbacks a visualizer capture reports through; all run off the main thread.
 struct VisualizerCaptureHandlers: Sendable {
     let onFrames: @Sendable ([VisualizerFrame]) -> Void
-    /// Called once a pipeline first hears sound.
     let onFirstAudible: @Sendable () -> Void
     let onFailure: @Sendable (Error) -> Void
 }
 
-/// A source of analyzed player audio for the visualizer.
 protocol VisualizerCapturing: AnyObject {
     @MainActor func start(targetBundleIds: Set<String>, handlers: VisualizerCaptureHandlers) async throws
     @MainActor func stop()
 }
 
-/// Listens to the player through the shared process tap and analyzes it on the tap's IO queue.
 final class ProcessTapVisualizerCapture: VisualizerCapturing {
     private let hub: ProcessTapHub
     private let clientID = ProcessTapHub.makeClientID()
@@ -67,7 +57,6 @@ final class ProcessTapVisualizerCapture: VisualizerCapturing {
     }
 }
 
-/// The visualizer's consumer of one tap pipeline: mixes to mono at the tap's own rate and analyzes it.
 final class VisualizerMeterSink: ProcessTapBufferSink, @unchecked Sendable {
     private let analyzer: VisualizerLevelAnalyzer
     private let handlers: VisualizerCaptureHandlers
@@ -97,7 +86,6 @@ final class VisualizerMeterSink: ProcessTapBufferSink, @unchecked Sendable {
     }
 }
 
-/// What decides whether the visualizer or menu bar pet listens to the player.
 struct VisualizerCaptureConditions: Equatable {
     var motion: VisualizerMotion
     var showsVisualizer: Bool
@@ -106,10 +94,8 @@ struct VisualizerCaptureConditions: Equatable {
     var lyricsShown: Bool
     var isPlaying: Bool
     var reduceMotion: Bool
-    /// The current track's player, as Audio Sync taps it.
     var playerTargets: Set<String>
 
-    /// The players to listen to; empty when neither the visualizer nor the pet has use for the audio.
     var captureTargets: Set<String> {
         let visualizerNeedsAudio = showsVisualizer && animates && lyricsShown
         guard motion == .reactsToMusic, visualizerNeedsAudio || showsPet, isPlaying, !reduceMotion else { return [] }
@@ -117,9 +103,6 @@ struct VisualizerCaptureConditions: Equatable {
     }
 }
 
-/// Starts and stops the visualizer's listening as playback and settings change, and keeps
-/// `LyricsState.visualizerAudioStatus` current. Captures run one at a time: a start finishes before the next
-/// stop, so a late start can never outlive the capture that replaced it.
 @MainActor
 final class VisualizerAudioFeed {
     private let state: LyricsState
@@ -132,10 +115,8 @@ final class VisualizerAudioFeed {
 
     private var desiredTargets: Set<String> = []
     private var appliedTargets: Set<String> = []
-    /// Targets whose last start failed; not retried until the targets change.
     private var failedTargets: Set<String>?
     private var reconcileTask: Task<Void, Never>?
-    /// Bumped on every start and stop, so callbacks and the silence check from an earlier capture do nothing.
     private var generation: UInt64 = 0
 
     init(
@@ -187,7 +168,6 @@ final class VisualizerAudioFeed {
         evaluate()
     }
 
-    /// Re-reads the conditions and starts, moves or stops listening to match.
     func evaluate() {
         let targets = conditions.captureTargets
         if targets != desiredTargets {
@@ -200,7 +180,6 @@ final class VisualizerAudioFeed {
         reconcileWhenIdle()
     }
 
-    /// Stops listening and stops following playback and settings.
     func stop() {
         cancellables.removeAll()
         desiredTargets = []
@@ -216,18 +195,15 @@ final class VisualizerAudioFeed {
         }
     }
 
-    /// Returns once listening matches the latest conditions, so tests need not poll.
     func settled() async {
         await reconcileTask?.value
     }
 
-    /// Every write to a published property redraws the overlay, so writes that change nothing are skipped.
     private func setStatus(_ status: VisualizerAudioStatus) {
         guard state.visualizerAudioStatus != status else { return }
         state.visualizerAudioStatus = status
     }
 
-    /// Every pass either returns or records the started or failed targets, so the loop never spins in place.
     private func reconcile() async {
         while desiredTargets != appliedTargets, desiredTargets != failedTargets {
             stopCapture()
@@ -241,7 +217,6 @@ final class VisualizerAudioFeed {
         }
     }
 
-    /// Starts listening to `targets`; false when the capture could not start.
     private func startCapture(_ targets: Set<String>) async -> Bool {
         generation &+= 1
         let current = generation
@@ -302,7 +277,6 @@ final class VisualizerAudioFeed {
         }
     }
 
-    /// Falls back to the Animated loop when a capture hears nothing for `noAudioTimeout`.
     private func armNoAudioWatchdog(generation current: UInt64) {
         let timeout = noAudioTimeout
         let sleep = sleep

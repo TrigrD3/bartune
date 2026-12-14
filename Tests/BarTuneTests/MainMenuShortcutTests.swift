@@ -2,10 +2,8 @@ import AppKit
 @testable import BarTune
 import XCTest
 
-/// BarTune never shows its menu bar, so its windows get ⌘, ⌘Q ⌘W ⌘M only through hidden main-menu items.
 @MainActor
 final class MainMenuShortcutTests: XCTestCase {
-    /// Stands in for the key window and app delegate at the end of the nil-target responder chain.
     private final class WindowActionRecorder: NSObject, NSApplicationDelegate {
         private(set) var received: [String] = []
         @objc func openSettings() {
@@ -56,7 +54,6 @@ final class MainMenuShortcutTests: XCTestCase {
         app.mainMenu = AppDelegate.makeMainMenu()
         let mainMenu = try XCTUnwrap(app.mainMenu)
 
-        // ⌘Q is left out: NSApplication itself answers terminate: and would end the test run.
         let shortcuts: [(key: String, keyCode: UInt16, action: String)] = [
             (",", 43, "openSettings"),
             ("w", 13, "performClose:"),

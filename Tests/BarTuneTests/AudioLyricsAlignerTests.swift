@@ -46,7 +46,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         let lines = [
             LyricLine(id: 0, timestamp: 10.0, text: "We are the champions"),
         ]
-        // Recognize "We" and "champions" — "are" and "the" should be interpolated smoothly in between.
         let recognized = [
             RecognizedAudioWord(text: "we", startTime: 10.5, duration: 0.3, confidence: 0.9),
             RecognizedAudioWord(text: "champions", startTime: 12.0, duration: 0.8, confidence: 0.95),
@@ -63,7 +62,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(aligned.timestamp, 10.5, accuracy: 0.01)
         XCTAssertEqual(aligned.words[0].timestamp, 10.5, accuracy: 0.01)
         XCTAssertEqual(aligned.words[3].timestamp, 12.0, accuracy: 0.01)
-        // Interpolated words must remain strictly monotonic between anchor 0 and anchor 3.
         XCTAssertGreaterThan(aligned.words[1].timestamp, aligned.words[0].timestamp)
         XCTAssertGreaterThan(aligned.words[2].timestamp, aligned.words[1].timestamp)
         XCTAssertLessThan(aligned.words[2].timestamp, aligned.words[3].timestamp)
@@ -75,7 +73,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 15.0, text: "Second line now"),
             LyricLine(id: 2, timestamp: 30.0, text: "Future unsung line"),
         ]
-        // Actual audio is shifted +2.0s later than fetched LRC.
         let recognized = [
             RecognizedAudioWord(text: "first", startTime: 12.0, duration: 0.3, confidence: 0.9),
             RecognizedAudioWord(text: "line", startTime: 12.4, duration: 0.3, confidence: 0.9),
@@ -89,11 +86,9 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(result.matchedLineCount, 2)
         XCTAssertNotNil(result.medianOffset)
         XCTAssertEqual(result.medianOffset ?? 0, 2.0, accuracy: 0.05)
-        // Future unsung line should also be shifted by the +2.0s median offset.
         XCTAssertEqual(result.lines[2].timestamp, 32.0, accuracy: 0.05)
     }
 
-    /// Heard words from SiM's "The Rumbling", where "things" was stretched past the next line's first "I".
     func testLineStartingInsideTheStretchedLastWordOfTheLineBeforeStillAligns() throws {
         let lines = [
             LyricLine(id: 0, timestamp: 20.68, text: "All I ever wanted to do was do right things"),
@@ -113,7 +108,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
 
         XCTAssertEqual(result.matchedLineIDs, [0, 1])
         XCTAssertEqual(result.lines[1].timestamp, 24.09, accuracy: 0.01)
-        // The first line gives up its overlapping tail instead of the second line losing its match.
         let first = result.lines[0]
         let firstEnd = first.timestamp + (first.duration ?? 0)
         XCTAssertEqual(firstEnd, 24.09, accuracy: 0.01)
@@ -143,8 +137,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
     }
 
     func testLateLyricBlockPullsEarlierAcrossUnmatchedPreviousDurationAndHeldTail() {
-        // Case 1: Unmatched previous line has duration running right up to the next line's late timestamp (20.0),
-        // while the next line's vocal actually begins 2.6 s earlier at 17.4 s.
         let linesAfterUnmatched = [
             LyricLine(id: 0, timestamp: 10.0, duration: 10.0, text: "Unmatched intro line"),
             LyricLine(id: 1, timestamp: 20.0, text: "Coming down to show you"),
@@ -162,8 +154,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         let prevEnd = result1.lines[0].timestamp + (result1.lines[0].duration ?? 0)
         XCTAssertEqual(prevEnd, 17.4, accuracy: 0.01)
 
-        // Case 2: Matched previous line's held tail runs to 19.6 s while the next late line (20.0 s) starts at 18.6 s
-        // and also has later words past 19.6 s; aligner must pick the fuller 4-word match at 18.6 s, not a 2-word suffix.
         let linesAfterMatched = [
             LyricLine(id: 0, timestamp: 15.0, text: "Hold note"),
             LyricLine(id: 1, timestamp: 20.0, text: "Start early then continue"),
@@ -184,8 +174,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
     }
 
     func testEarlyEndingOriginalTimestampsExtendToActualVocalEndWithoutCrossLineBleed() throws {
-        // Case 1: Original line has a too-short explicit duration (1.5 s) while next lyric is at 18.0 s
-        // and the actual vocal continues through 16.2 s.
         let shortDurationLines = [
             LyricLine(id: 0, timestamp: 10.0, duration: 1.5, text: "Hold this long phrase out"),
             LyricLine(id: 1, timestamp: 18.0, text: "Next line"),
@@ -202,9 +190,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(res1.lines[0].timestamp + (res1.lines[0].duration ?? 0), 16.2, accuracy: 0.01)
         XCTAssertEqual(try XCTUnwrap(res1.lines[0].words.last).timestamp, 15.4, accuracy: 0.01)
 
-        // Case 2: Next non-empty line's fetched timestamp (12.5 s) is early while line 0 actually finishes at 14.8 s
-        // and line 1 actually starts at 15.2 s (sharing repeated words). Line 0 must not be clipped at 12.5 s
-        // and must not steal line 1's repeated words.
         let earlyNextLines = [
             LyricLine(id: 0, timestamp: 10.0, text: "Never gonna give you up"),
             LyricLine(id: 1, timestamp: 12.5, text: "Never gonna let you down"),
@@ -227,8 +212,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(res2.lines[0].words.last).timestamp, 14.0, accuracy: 0.01)
         XCTAssertEqual(res2.lines[1].timestamp, 15.2, accuracy: 0.01)
 
-        // Case 3: Early blank marker right after line 0 must not clip line 0, and if line 2 pulls earlier
-        // than line 0's tail, line 0 and the intervening blank marker stay strictly monotonic.
         let earlyBlankLines = [
             LyricLine(id: 0, timestamp: 10.0, text: "Hold note"),
             LyricLine(id: 1, timestamp: 11.5, text: ""),
@@ -249,8 +232,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertGreaterThan(res3.lines[1].timestamp, res3.lines[0].timestamp)
         XCTAssertLessThan(res3.lines[1].timestamp, res3.lines[2].timestamp)
 
-        // Case 4: Moving a blank marker during boundary reconciliation must clear `previousBlankTimestamp`
-        // so a later unmatched line (18.0 s) is not pushed past the blank's old clamped timestamp (20.0 s).
         let postBlankLines = [
             LyricLine(id: 0, timestamp: 10.0, duration: 10.0, text: "intro"),
             LyricLine(id: 1, timestamp: 13.0, text: ""),
@@ -266,8 +247,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(res4.lines[2].timestamp, 15.0, accuracy: 0.01)
         XCTAssertEqual(res4.lines[3].timestamp, 18.0, accuracy: 0.01)
 
-        // Case 5: Remapping a cached record when a fetched source inserts a leading blank line updates
-        // line IDs, heard-word `sourceLineId`s, and locked/attempted IDs so cached words still match.
         let cachedRecord = AudioSyncedLyricsRecord(
             trackId: "spotify:track:remap",
             engine: .lyricsAlignment,
@@ -303,8 +282,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         )
         XCTAssertEqual(alignedRemapped.matchedLineIDs, [1])
 
-        // Case 6: Removing a leading blank row on refetch rebuilds remapped lines with unique IDs
-        // (no duplicate ID 0 that would trap Dictionary(uniqueKeysWithValues:)).
         let withLeadingBlank = AudioSyncedLyricsRecord(
             trackId: "spotify:track:remap-drop-blank",
             engine: .lyricsAlignment,
@@ -330,8 +307,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(Set(droppedBlankRemapped.lines.map(\.id)).count, droppedBlankRemapped.lines.count)
         XCTAssertEqual(droppedBlankRemapped.lockedLineIDs, [0, 1])
 
-        // Case 7: Leading blank marker (5.0 s) before an early first vocal line (4.2 s) relaxes across the blank
-        // and pulls the leading blank before 4.2 s.
         let leadingBlankLines = [
             LyricLine(id: 0, timestamp: 5.0, text: ""),
             LyricLine(id: 1, timestamp: 6.0, text: "Hello world"),
@@ -345,8 +320,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(leadingRes.lines[1].timestamp, 4.2, accuracy: 0.01)
         XCTAssertLessThan(leadingRes.lines[0].timestamp, leadingRes.lines[1].timestamp)
 
-        // Case 8: `reconcilePrecedingBoundary` pushes a stale blank sitting below a shifted preceding line
-        // up to `prevEnd` instead of crushing the preceding line's duration to 0.
         var shiftedLines = [
             LyricLine(
                 id: 0,
@@ -514,7 +487,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(listeningBadge?.isSynced, false)
         XCTAssertEqual(listeningBadge?.isAnimating, true)
 
-        // A first play reads Listening even once lines align; only a play filling in a saved sync reads Syncing.
         let firstPlay = AudioSyncStatus.syncing(engine: .lyricsAlignment, alignedLines: 3, totalLines: 10)
         XCTAssertEqual(firstPlay.overlayBadge?.text, "Listening")
         XCTAssertEqual(firstPlay.label, "Listening (3/10 lines)…")
@@ -530,7 +502,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
     func testSettledLineIDsOnlyReopensLinesNearNewlyLockedAnchors() {
         let lines = (0..<10).map { LyricLine(id: $0, timestamp: Double($0) * 5 + 5, text: "Line \($0)") }
 
-        // Prior anchors existed: locking line 5 only reopens unlocked neighbors within ±3 (lines 3 and 7).
         let scoped = AudioSyncedLyricsRecord(
             trackId: "track:scoped",
             engine: .lyricsAlignment,
@@ -546,7 +517,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         )
         XCTAssertEqual(scoped.settledLineIDs, [0, 1, 9])
 
-        // First play that established initial anchors (lockedAtPlayStart == 0) still reopens everything.
         let initialPass = AudioSyncedLyricsRecord(
             trackId: "track:initial",
             engine: .lyricsAlignment,
@@ -562,7 +532,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         )
         XCTAssertTrue(initialPass.settledLineIDs.isEmpty)
 
-        // Legacy records without `newlyLockedLineIDs` keep the original whole-track check.
         let legacyGrew = AudioSyncedLyricsRecord(
             trackId: "track:legacy",
             engine: .lyricsAlignment,
@@ -604,9 +573,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(LyricsLanguageDetector.detectSpeechLocale(for: enLines).identifier, "en-US")
     }
 
-    // MARK: - #139: Japanese recognizer output arrives as characters or whole phrases
-
-    /// Per-character tokens for synthesized Japanese speech.
     private let japaneseCharacterTokens: [(String, Double, Double)] = [
         ("見", 0.00, 0.18), ("つ", 0.18, 0.31), ("け", 0.31, 0.39), ("出", 0.39, 0.52), ("して", 0.52, 0.86),
         ("く", 0.86, 0.92), ("れた", 0.92, 1.19), ("忘", 2.38, 2.51), ("れる", 2.51, 2.92), ("こと", 2.92, 3.18),
@@ -730,7 +696,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             LyricLine(id: 0, timestamp: 10.0, text: "First line here"),
             LyricLine(id: 1, timestamp: 30.0, text: "Future unsung line"),
         ]
-        // Only a single line matches +6.0s away — must NOT shift the entire song.
         let recognized = [
             RecognizedAudioWord(text: "first", startTime: 16.0, duration: 0.3, confidence: 0.9),
             RecognizedAudioWord(text: "line", startTime: 16.4, duration: 0.3, confidence: 0.9),
@@ -834,7 +799,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 14.50, text: "I helped you out of a broken place"),
             LyricLine(id: 2, timestamp: 19.87, text: "You gave me comfort"),
         ]
-        // Stray early hallucination at 3.67s + "you" sung during line 2 at 15.39s.
         let recognized = [
             RecognizedAudioWord(text: "we", startTime: 3.67, duration: 0.25, confidence: 0.8),
             RecognizedAudioWord(text: "found", startTime: 4.10, duration: 0.25, confidence: 0.8),
@@ -851,15 +815,12 @@ final class AudioLyricsAlignerTests: XCTestCase {
         ]
 
         let result = LyricsAudioAligner.align(lines: lines, recognizedWords: recognized)
-        // Line 0 must NOT be pulled back to 3.67s.
         XCTAssertGreaterThan(result.lines[0].timestamp, 8.0)
-        // Line 2 must NOT steal "you" from line 1 at 15.39s or overlap line 1.
         XCTAssertGreaterThan(result.lines[2].timestamp, 19.0)
         XCTAssertGreaterThan(result.lines[2].timestamp, result.lines[1].timestamp + 1.0)
     }
 
     func testHeldLastWordDoesNotHideTheNextLinesFirstWord() {
-        // "you" is held up to the moment "now" is sung: its end touches the next line's first word.
         let lines = [
             LyricLine(id: 0, timestamp: 86.0, text: "love you"),
             LyricLine(id: 1, timestamp: 92.0, text: "now your out all night"),
@@ -880,7 +841,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
     }
 
     func testWordBeforeThePreviousLinesEndDoesNotHideALaterEligibleOne() {
-        // "now" is heard at 11.9 s, inside the held "you", and again at 12.2 s; only the second may start line 1.
         let lines = [
             LyricLine(id: 0, timestamp: 10.0, text: "love you"),
             LyricLine(id: 1, timestamp: 12.0, text: "now"),
@@ -898,7 +858,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
     }
 
     func testAlignEnforcesMonotonicOrderAcrossFallbackLinesAndConsumedWordBoundaries() {
-        // Line 0 matches at 11.2s, while unmatched line 1 has raw timestamp 11.0s.
         let fallbackLines = [
             LyricLine(id: 0, timestamp: 10.0, text: "alpha beta"),
             LyricLine(id: 1, timestamp: 11.0, text: "unmatched second line"),
@@ -910,7 +869,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         let fallbackResult = LyricsAudioAligner.align(lines: fallbackLines, recognizedWords: fallbackRecognized)
         XCTAssertGreaterThan(fallbackResult.lines[1].timestamp, fallbackResult.lines[0].timestamp)
 
-        // Boundary word at 12.2s must not be consumed by both line 0 and line 1.
         let boundaryLines = [
             LyricLine(id: 0, timestamp: 10.0, text: "alpha beta"),
             LyricLine(id: 1, timestamp: 12.0, text: "beta gamma"),
@@ -952,7 +910,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 5.0, text: "Second matched line"),
         ]
 
-        // Transcript-only mode omits unmatched lines; 2 matched lines of a 40-line song must NOT be reliable.
         let partialTranscript = AudioSyncedLyricsRecord(
             trackId: "spotify:track:partial-transcript-2-of-40",
             engine: .lyricsAlignment,
@@ -964,7 +921,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         )
         XCTAssertFalse(partialTranscript.isReliable)
 
-        // Complete transcript covering all source lines remains reliable.
         let completeTranscript = AudioSyncedLyricsRecord(
             trackId: "spotify:track:complete-transcript",
             engine: .lyricsAlignment,
@@ -976,7 +932,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         )
         XCTAssertTrue(completeTranscript.isReliable)
 
-        // Legacy cache (sourceLineCount == nil) with fewer lines than raw source must be rejected when validated.
         let legacyPartial = AudioSyncedLyricsRecord(
             trackId: "spotify:track:legacy-partial",
             engine: .lyricsAlignment,
@@ -1012,7 +967,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertGreaterThan(result.lines[2].timestamp, result.lines[1].timestamp)
         XCTAssertGreaterThan(result.lines[3].timestamp, result.lines[2].timestamp)
 
-        // Binary search in LyricsState must select line 0 at 11.25s instead of the blank line.
         let ud = InMemoryUserDefaults()
 
         let state = LyricsState(userDefaults: ud)
@@ -1035,7 +989,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             LyricLine(id: 0, timestamp: 10.0, text: "We are the champions"),
         ]
 
-        // Tight gap: 0.04s between "we" end (10.20) and "champions" start (10.24) for 2 missing words.
         let tightRecognized = [
             RecognizedAudioWord(text: "we", startTime: 10.0, duration: 0.2, confidence: 0.9),
             RecognizedAudioWord(text: "champions", startTime: 10.24, duration: 0.5, confidence: 0.95),
@@ -1046,11 +999,9 @@ final class AudioLyricsAlignerTests: XCTestCase {
         for idx in 0..<(tightWords.count - 1) {
             XCTAssertLessThanOrEqual(tightWords[idx].timestamp, tightWords[idx + 1].timestamp + 0.0001)
         }
-        // Interpolated words must not extend past the following word's start.
         XCTAssertLessThanOrEqual(tightWords[1].timestamp + (tightWords[1].duration ?? 0), tightWords[2].timestamp + 0.0001)
         XCTAssertLessThanOrEqual(tightWords[2].timestamp + (tightWords[2].duration ?? 0), tightWords[3].timestamp + 0.0001)
 
-        // Overlapping anchors: "we" ends at 10.35 while "champions" starts at 10.20.
         let overlappingRecognized = [
             RecognizedAudioWord(text: "we", startTime: 10.0, duration: 0.35, confidence: 0.9),
             RecognizedAudioWord(text: "champions", startTime: 10.20, duration: 0.5, confidence: 0.95),
@@ -1062,12 +1013,10 @@ final class AudioLyricsAlignerTests: XCTestCase {
             XCTAssertLessThanOrEqual(overlapWords[idx].timestamp, overlapWords[idx + 1].timestamp + 0.0001)
         }
         XCTAssertLessThanOrEqual(overlapWords[2].timestamp + (overlapWords[2].duration ?? 0), overlapWords[3].timestamp + 0.0001)
-        // The first anchor's recognized duration must be capped by the next word's start.
         XCTAssertLessThanOrEqual(overlapWords[0].timestamp + (overlapWords[0].duration ?? 0), overlapWords[1].timestamp + 0.0001)
     }
 
     func testCachedRecordReliabilityRejectsOutOfOrderBlankLines() {
-        // Caches written before blank lines were clamped can hold a blank marker behind the previous lyric.
         let record = AudioSyncedLyricsRecord(
             trackId: "spotify:track:legacy-blank-order",
             engine: .lyricsAlignment,
@@ -1100,7 +1049,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(result.matchedLineCount, 2)
         XCTAssertGreaterThan(result.lines[1].timestamp, result.lines[0].timestamp)
         XCTAssertGreaterThan(result.lines[2].timestamp, result.lines[1].timestamp)
-        // The blank marker keeps order without imposing full lyric spacing on the next recognized line.
         XCTAssertEqual(result.lines[2].timestamp, 10.45, accuracy: 0.001)
     }
 
@@ -1154,7 +1102,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             )
         )
 
-        // Simulate raw lyrics evicted from disk cache while offline.
         state.romanizeJapanese = true
         state.setTrack(track, lyrics: [])
         XCTAssertFalse(state.hasLyrics)
@@ -1172,14 +1119,12 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertFalse(state.currentText.isEmpty)
         XCTAssertNotEqual(state.currentText, cachedLines[0].text)
 
-        // When engine is .off, offline cache recovery must not run.
         state.audioSyncEngine = .off
         state.setTrack(track, lyrics: [])
         manager.handleTrackLoaded(track: track, rawLines: [])
         XCTAssertEqual(state.audioSyncStatus, .idle)
         XCTAssertFalse(state.hasLyrics)
 
-        // Unreliable surviving cache (e.g. partial transcript) must be evicted rather than applied offline.
         state.audioSyncEngine = .lyricsAlignment
         cache.save(
             AudioSyncedLyricsRecord(
@@ -1201,8 +1146,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
     }
 
     func testLyricTokenWordsAreMatchedAsTheyAreWithoutJoiningAdjacentLines() {
-        // Lyrics Alignment returns each lyric token at its own time; joined into one katakana run,
-        // "モラリティ" and "ダーリン" would no longer match either line.
         let lines = [
             LyricLine(id: 0, timestamp: 24.0, text: "モラリティ"),
             LyricLine(id: 1, timestamp: 25.5, text: "ダーリンベイビーダーリン"),
@@ -1256,7 +1199,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             WordTimestamp(timestamp: 0, text: "b"),
         ])))
 
-        // An anchored line's words come back with their syllables, so realigning keeps them.
         let heard = AudioSyncManager.recognizedWords(of: aligned)
         XCTAssertEqual(heard.map(\.text), ["Beautiful", "day"])
         XCTAssertEqual(heard[0].syllables?.map(\.startTime), [10.0, 10.6, 11.0])
@@ -1270,8 +1212,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 20.0, text: "beta two"),
             LyricLine(id: 2, timestamp: 30.0, text: "gamma three"),
         ]
-        // First two lines establish a +2.0 s median offset; line 2's forced-alignment onset at 27.5 s
-        // lies inside its unshifted forced-alignment window and must not be discarded by the +2.0 s shift.
         let recognized = [
             RecognizedAudioWord(text: "alpha", startTime: 12.0, duration: 0.3, confidence: 0.9, sourceLineId: 0),
             RecognizedAudioWord(text: "one", startTime: 12.4, duration: 0.3, confidence: 0.9, sourceLineId: 0),
@@ -1744,7 +1684,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         let result = LyricsAudioAligner.align(lines: lines, recognizedWords: heard, regroupsCJKWords: false)
 
         XCTAssertEqual(result.medianOffset, -2)
-        // The last word starts outside the shifted search window but still matches before trimming.
         XCTAssertEqual(result.matchedWordCount, 7)
         XCTAssertEqual(try XCTUnwrap(result.lines[2].words.last).timestamp, 25.7, accuracy: 0.001)
     }
@@ -1812,8 +1751,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 12.0, text: "yes"),
             LyricLine(id: 2, timestamp: 20.0, text: "closing phrase"),
         ]
-        // Legacy cached words carry no sourceLineId; lines 0 and 2 anchor median offset at 0.0 s so
-        // line 0's untagged cap stays at 12.4 s and must not steal untagged "yes" at 12.8 s from line 1.
         let recognized = [
             RecognizedAudioWord(text: "say", startTime: 10.0, duration: 0.3, confidence: 0.9),
             RecognizedAudioWord(text: "yes", startTime: 12.8, duration: 0.3, confidence: 0.9),
@@ -1832,9 +1769,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             LyricLine(id: 1, timestamp: 12.0, text: "now"),
             LyricLine(id: 2, timestamp: 20.0, text: "closing phrase"),
         ]
-        // Line 0 matches legacy untagged "yes" at 12.2 s (within its 12.4 s cap), advancing
-        // lastConsumedWordStart past 12.2 s. Line 1's valid owned onset at 11.6 s must still win
-        // and trim line 0's tail cleanly while preserving start order (10.0 < 11.6).
         let recognized = [
             RecognizedAudioWord(text: "say", startTime: 10.0, duration: 0.3, confidence: 0.9),
             RecognizedAudioWord(text: "now", startTime: 11.6, duration: 0.3, confidence: 0.9, sourceLineId: 1),
@@ -1857,8 +1791,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             LyricLine(id: 2, timestamp: 14.0, text: "yes"),
             LyricLine(id: 3, timestamp: 20.0, text: "closing phrase"),
         ]
-        // Untagged "yes" at 13.2 s sits past the 11.0 s blank marker (11.4 s cap), so line 0 must not
-        // steal it and line 2 keeps its own onset.
         let recognized = [
             RecognizedAudioWord(text: "say", startTime: 10.0, duration: 0.3, confidence: 0.9),
             RecognizedAudioWord(text: "yes", startTime: 13.2, duration: 0.3, confidence: 0.9),
@@ -1921,7 +1853,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         let lines = [LyricLine(id: 0, timestamp: 1.0, text: "Synced line")]
 
-        // Seed an orphaned record directly on disk with an old modification date.
         let orphanURL = cache.fileURL(forCacheKey: AudioSyncedLyricsCache.cacheKey(forTrackId: "orphan-track"))
         let orphanData = try JSONEncoder().encode(
             AudioSyncedLyricsRecord(
@@ -1955,7 +1886,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
             ofItemAtPath: trackAURL.path
         )
 
-        // Loading a fresh record (< 1 hour old) must not rewrite its modification date.
         cache.save(
             AudioSyncedLyricsRecord(
                 trackId: "track-b",
@@ -1976,11 +1906,9 @@ final class AudioLyricsAlignerTests: XCTestCase {
         )
         XCTAssertEqual(afterFreshLoad.timeIntervalSince1970, freshDate.timeIntervalSince1970, accuracy: 1.0)
 
-        // Orphaned record was oldest and should already have been pruned when track-b was saved.
         XCTAssertFalse(FileManager.default.fileExists(atPath: orphanURL.path))
         XCTAssertEqual(cache.stats().count, 2)
 
-        // Make track-a stale (> 1 hour) and load it so its mtime refreshes and track-b becomes oldest.
         try FileManager.default.setAttributes(
             [.modificationDate: Date().addingTimeInterval(-7200)],
             ofItemAtPath: trackAURL.path
@@ -2013,7 +1941,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         ])
         XCTAssertFalse(LyricsAudioAligner.hasCorruptedWordTiming(clean, nextLineTimestamp: 12.0))
 
-        // Identical durations spanning most of the line (3 of 4 words).
         let identicalFill = LyricLine(id: 1, timestamp: 12.0, duration: 3.88, text: "I won't let go", words: [
             WordTimestamp(timestamp: 12.0, duration: 0.97, text: "I "),
             WordTimestamp(timestamp: 12.97, duration: 0.97, text: "won't "),
@@ -2022,7 +1949,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         ])
         XCTAssertTrue(LyricsAudioAligner.hasCorruptedWordTiming(identicalFill, nextLineTimestamp: 16.5))
 
-        // Only 2 consecutive matching words out of 5 does not span most of the line.
         let minorityPair = LyricLine(id: 2, timestamp: 17.0, duration: 2.0, text: "One two three four five", words: [
             WordTimestamp(timestamp: 17.0, duration: 0.30, text: "One "),
             WordTimestamp(timestamp: 17.3, duration: 0.30, text: "two "),
@@ -2032,7 +1958,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         ])
         XCTAssertFalse(LyricsAudioAligner.hasCorruptedWordTiming(minorityPair, nextLineTimestamp: 19.5))
 
-        // Intra-line gap >= 2.5 s is flagged; < 2.5 s is allowed.
         let shortGap = LyricLine(id: 3, timestamp: 20.0, duration: 3.1, text: "Daily reminder", words: [
             WordTimestamp(timestamp: 20.0, duration: 0.4, text: "Daily "),
             WordTimestamp(timestamp: 22.8, duration: 0.3, text: "reminder"),
@@ -2045,10 +1970,8 @@ final class AudioLyricsAlignerTests: XCTestCase {
         ])
         XCTAssertTrue(LyricsAudioAligner.hasCorruptedWordTiming(longGap, nextLineTimestamp: 25.0))
 
-        // Words running past next line's start.
         XCTAssertTrue(LyricsAudioAligner.hasCorruptedWordTiming(clean, nextLineTimestamp: 11.4))
 
-        // Non-monotonic word timestamps.
         let backward = LyricLine(id: 5, timestamp: 30.0, duration: 1.0, text: "Out order", words: [
             WordTimestamp(timestamp: 30.5, duration: 0.3, text: "Out "),
             WordTimestamp(timestamp: 30.2, duration: 0.4, text: "order"),
@@ -2142,8 +2065,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
                 WordTimestamp(timestamp: start + 0.5, duration: 0.9, text: "\(idx)"),
             ])
         }
-        // First 4 locked lines agree on a -0.35 s offset (> 0.20 s track offset threshold);
-        // line 4 is unlocked and unmatched, so it shifts by medianOffset too.
         let aligned = (0..<4).map { idx in
             let start = 10.0 + Double(idx) * 5.0 - 0.35
             return LyricLine(id: idx, timestamp: start, duration: 1.2, text: "Line \(idx)", words: [
@@ -2177,8 +2098,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
                 WordTimestamp(timestamp: 11.5, duration: 0.5, text: "delta"),
             ]),
         ]
-        // Audio aligns unlocked line 0 at 8.0 s and locks line 1 at 9.0 s; keeping source line 0
-        // at 10.0 s would push locked line 1 to 10.15 s via minAllowed.
         let alignedConflicting = [
             LyricLine(id: 0, timestamp: 8.0, duration: 0.8, text: "Alpha beta", words: [
                 WordTimestamp(timestamp: 8.0, duration: 0.4, text: "Alpha "),
@@ -2200,7 +2119,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(resultConflicting[0], alignedConflicting[0])
         XCTAssertEqual(resultConflicting[1].timestamp, 9.0, accuracy: 0.001)
 
-        // Without a conflicting locked boundary, line 0 keeps its provider timing.
         let alignedNonConflicting = [
             alignedConflicting[0],
             source[1],
@@ -2253,7 +2171,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(result[0].words.first, source[0].words.first)
         XCTAssertEqual(result[1], aligned[1])
 
-        // When the successor does not overlap, preserved provider timing stays untouched.
         let nonOverlapping = [aligned[0], source[1]]
         let unchanged = LyricsAudioAligner.preservingTrustworthyProviderTimings(
             in: nonOverlapping,
@@ -2288,8 +2205,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         let lines = [
             LyricLine(id: 0, timestamp: 99.79, text: "I'm better off alone (I'm better off alone)"),
         ]
-        // Lead "I'm" wasn't recognized; lead "better off alone" sits at 99.59..101.13 s,
-        // while the repeated backing echo "(I'm better off alone)" sits at 101.23..102.21 s.
         let heard = [
             RecognizedAudioWord(text: "better", startTime: 99.59, duration: 0.54, confidence: 0.08, sourceLineId: 0),
             RecognizedAudioWord(text: "off", startTime: 100.23, duration: 0.22, confidence: 0.03, sourceLineId: 0),
@@ -2320,21 +2235,18 @@ final class AudioLyricsAlignerTests: XCTestCase {
             }
         }
 
-        // Two neighbouring lines pushed late by an echo can't vouch for each other against the rest.
         let pushed = LyricsAudioAligner.align(lines: lines, recognizedWords: heard(offsets: [4: 1.2, 5: 1.25]), regroupsCJKWords: false)
         XCTAssertEqual(pushed.matchedLineIDs, [0, 1, 2, 3, 6, 7, 8])
         XCTAssertEqual(pushed.lines[4].timestamp, 26, accuracy: 0.001)
         XCTAssertEqual(pushed.lines[5].timestamp, 30, accuracy: 0.001)
         XCTAssertTrue(pushed.lines[4].words.isEmpty)
 
-        // A line the model clearly heard keeps its timing even when it moves away from its neighbours.
         let heardClearly = LyricsAudioAligner.align(
             lines: lines, recognizedWords: heard(offsets: [4: 1.2], confidence: 0.5), regroupsCJKWords: false
         )
         XCTAssertEqual(heardClearly.matchedLineIDs, Array(0..<9))
         XCTAssertEqual(heardClearly.lines[4].timestamp, 27.2, accuracy: 0.001)
 
-        // A shift every line shares is the provider's offset, not an outlier.
         let shifted = LyricsAudioAligner.align(
             lines: lines,
             recognizedWords: heard(offsets: Dictionary(uniqueKeysWithValues: lines.map { ($0.id, 1.2) }), confidence: 0.5),
@@ -2343,7 +2255,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertEqual(shifted.matchedLineIDs, Array(0..<9))
         XCTAssertEqual(shifted.lines[4].timestamp, 27.2, accuracy: 0.001)
 
-        // Away from any backing echo, nothing explains a weak match straying, so it keeps its timing.
         let noEcho = LyricsAudioAligner.align(lines: lines, recognizedWords: heard(offsets: [7: 1.2]), regroupsCJKWords: false)
         XCTAssertEqual(noEcho.matchedLineIDs, Array(0..<9))
         XCTAssertEqual(noEcho.lines[7].timestamp, 39.2, accuracy: 0.001)
@@ -2356,7 +2267,6 @@ final class AudioLyricsAlignerTests: XCTestCase {
                 WordTimestamp(timestamp: start + span / 2, duration: span / 2, text: "b"),
             ])
         }
-        // Each aligned line sings ten characters in two seconds.
         let lines = [
             aligned(0, at: 10, text: "ten chars.", span: 2),
             aligned(1, at: 14, text: "ten chars.", span: 2),
@@ -2420,7 +2330,6 @@ extension AudioLyricsAlignerTests {
 
     func testAnchoringUnlockedGuessesReturnsStrayGuessToCorroboratedStart() {
         let sources = (0..<5).map { LyricLine(id: $0, timestamp: Double(10 + 2 * $0), text: "Line \($0) words", timingCorroborated: true) }
-        // Four locked lines set a +0.1 s track offset; unlocked line 2 is guessed 0.5 s early.
         let guesses = [10.1, 12.1, 13.5, 16.1, 18.1].enumerated().map { guessLine($0.offset, at: $0.element) }
 
         let anchored = LyricsAudioAligner.anchoringUnlockedGuesses(
@@ -2436,7 +2345,6 @@ extension AudioLyricsAlignerTests {
     func testAnchoringUnlockedGuessesTrimsPredecessorTailOverTheMovedStart() {
         let sources = (0..<5).map { LyricLine(id: $0, timestamp: Double(10 + 2 * $0), text: "Line \($0) words", timingCorroborated: true) }
         var guesses = [10.1, 12.1, 15.5, 16.1, 18.1].enumerated().map { guessLine($0.offset, at: $0.element) }
-        // Locked line 1 holds its last word to 15 s; unlocked line 2 returns to 14.1 s, inside that hold.
         guesses[1] = LyricLine(id: 1, timestamp: 12.1, text: "Line 1 words", words: [
             WordTimestamp(timestamp: 12.1, duration: 0.3, text: "Line "),
             WordTimestamp(timestamp: 12.5, duration: 2.5, text: "words")
@@ -2454,7 +2362,6 @@ extension AudioLyricsAlignerTests {
 
     func testAnchoringUnlockedGuessesIgnoresAnOffsetOnlyUnlockedGuessesShare() {
         let sources = (0..<5).map { LyricLine(id: $0, timestamp: Double(10 + 2 * $0), text: "Line \($0) words", timingCorroborated: true) }
-        // Most unlocked guesses share one 0.5 s early error: it is not a track offset.
         let guesses = [9.5, 11.5, 13.5, 16.0, 18.0].enumerated().map { guessLine($0.offset, at: $0.element) }
 
         let anchored = LyricsAudioAligner.anchoringUnlockedGuesses(

@@ -1,7 +1,6 @@
 import Accelerate
 import Foundation
 
-/// Octave-independent pitch energy on a shared 20 Hz track-time grid.
 struct AudioChromaProfile: Sendable {
     struct Segment: Sendable {
         fileprivate let startFrame: Int
@@ -24,7 +23,6 @@ struct AudioChromaProfile: Sendable {
     static let frameSeconds = 0.05
     static let pitchClasses = 12
     fileprivate static let peakNeighborhoodFrames = 3
-    /// Twenty minutes of chroma frames, about 1.1 MB.
     static let maxFrames = 24000
 
     private(set) var segments: [Segment] = []
@@ -90,7 +88,6 @@ struct AudioChromaProfile: Sendable {
         let startFrame = max(firstFrame, endFrame - Self.maxFrames)
         guard startFrame < endFrame else { return }
 
-        // Keep roughly the same window duration and frequency resolution at other sample rates.
         let log2Size = vDSP_Length(max(5, log2(effectiveSampleRate * 2048 / 16000).rounded()))
         let size = 1 << Int(log2Size)
         guard let resources = Self.fftResources(for: log2Size) else { return }
@@ -126,8 +123,6 @@ struct AudioChromaProfile: Sendable {
                                 let centerTime = Double(frame) * Self.frameSeconds
                                 let center = Int(((centerTime - startTime) * effectiveSampleRate / rate).rounded())
                                 let sampleStart = center - half
-                                // Real FFT input packs even and odd samples in separate buffers. Zero-pad
-                                // the chunk edges so the 50 ms grid can stay contiguous across chunks.
                                 if sampleStart >= 0 && sampleStart + size <= decimatedSamples.count {
                                     vDSP_vmul(srcBase + sampleStart, 2, wEven, 1, even, 1, nHalf)
                                     vDSP_vmul(srcBase + sampleStart + 1, 2, wOdd, 1, odd, 1, nHalf)
@@ -148,7 +143,7 @@ struct AudioChromaProfile: Sendable {
                                 }
                                 vDSP_fft_zrip(fft, &split, 1, log2Size, FFTDirection(FFT_FORWARD))
                                 vDSP_zvmags(&split, 1, &power, 1, nHalf)
-                                power[0] = 0 // Packed DC and Nyquist are outside the chroma band.
+                                power[0] = 0
                                 Self.foldPitchPeaks(
                                     power, bins: firstBin...lastBin, binWidth: binWidth,
                                     into: &frames, at: (frame - startFrame) * Self.pitchClasses
@@ -171,8 +166,6 @@ struct AudioChromaProfile: Sendable {
             let left = power[bin - 1]
             let center = power[bin]
             let right = power[bin + 1]
-            // Assign each peak once. Interpolation keeps low notes and off-bin pitches from
-            // spreading their Hann main lobe across several neighboring pitch classes.
             guard center.isFinite, center > left, center >= right, center > 0 else { continue }
             let fraction = Double(0.5 * (right - left) / (2 * center - left - right))
             let frequency = (Double(bin) + fraction) * binWidth
@@ -188,7 +181,6 @@ struct AudioChromaProfile: Sendable {
         }
     }
 
-    /// Keeps the first capture of overlapping grid frames and joins touching segments.
     mutating func merge(_ other: Self) {
         for segment in other.segments {
             insert(segment)
@@ -238,7 +230,6 @@ struct AudioChromaProfile: Sendable {
         }
     }
 
-    /// Frames in the half-open range, only when one segment covers the entire slice.
     func slice(from start: Double, to end: Double) -> (frames: [Float], startTime: Double)? {
         guard start.isFinite, end.isFinite, end > start,
               let segment = segments.first(where: { start >= $0.start - 1e-8 && end <= $0.end + 1e-8 })
@@ -255,7 +246,6 @@ struct AudioChromaProfile: Sendable {
         Int((time / frameSeconds - 1e-8).rounded(.up))
     }
 
-    /// Cosine over a window of L2-normalized frames. Silent frames contribute zero energy.
     static func cosineSimilarity(template: [Float], target: [Float], lagFrames: Int) -> Double {
         guard !template.isEmpty, template.count.isMultiple(of: pitchClasses),
               target.count.isMultiple(of: pitchClasses), lagFrames >= 0,
@@ -278,8 +268,6 @@ struct AudioChromaProfile: Sendable {
         }
     }
 
-    /// Searches only lags for which the whole template fits in the target. Lag is relative to the
-    /// first target frame. The median uses all searched lags, including the peak.
     static func bestMatch(
         template: [Float],
         in target: [Float],
@@ -362,7 +350,6 @@ struct AudioChromaProfile: Sendable {
         let peak = combinedScores[peakIndex]
         let sortedScores = combinedScores.sorted()
         let median = (sortedScores[(combinedScores.count - 1) / 2] + sortedScores[combinedScores.count / 2]) / 2
-        // Nearby lags are part of the same peak (three frames are 150 ms).
         let separatePeak = combinedScores.indices.lazy
             .filter { abs($0 - peakIndex) > peakNeighborhoodFrames }
             .map { combinedScores[$0] }
@@ -557,7 +544,6 @@ enum ChorusSelfSimilarity {
         return Result(lines: updated, recoveredLineIDs: recovered)
     }
 
-    /// Keep the target's spelling and punctuation while transferring each timed part, including syllables.
     private static func shiftedWords(from template: LyricLine, to text: String, start: Double) -> [WordTimestamp] {
         let shift = start - template.timestamp
         var cursor = text.startIndex

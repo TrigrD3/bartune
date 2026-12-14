@@ -54,10 +54,6 @@ const KEYWORD_RULES = [
   },
 ];
 
-/**
- * Parses the Severity field from a GitHub Issue Form body (e.g. "### Severity\n\nHigh — ...").
- * Returns 'critical' | 'high' | 'medium' | 'low' | null.
- */
 export function parseDropdownSeverity(body) {
   if (!body || typeof body !== 'string') {
     return null;
@@ -79,10 +75,6 @@ export function parseDropdownSeverity(body) {
   return levelMatch ? levelMatch[1].toLowerCase() : null;
 }
 
-/**
- * Infers severity from issue title and body using ordered keyword heuristics.
- * Returns 'critical' | 'high' | 'medium' | 'low' | null.
- */
 export function inferKeywordSeverity(title, body) {
   const combined = `${title || ''}\n${body || ''}`;
   for (const rule of KEYWORD_RULES) {
@@ -93,29 +85,12 @@ export function inferKeywordSeverity(title, body) {
   return null;
 }
 
-/**
- * Resolves the target severity label and any stale severity labels to remove.
- *
- * @param {object} params
- * @param {string} params.title - Issue title
- * @param {string} params.body - Issue body
- * @param {string[]} params.labels - Current label names on the issue
- * @returns {{
- *   level: string | null,
- *   targetLabel: string | null,
- *   source: 'dropdown' | 'existing' | 'skipped' | 'keywords' | 'default-bug' | 'default',
- *   shouldAdd: boolean,
- *   labelsToRemove: string[],
- *   changed: boolean,
- * }}
- */
 export function resolveIssueSeverity({ title = '', body = '', labels = [] }) {
   const normalizedLabels = labels.map((l) => l.toLowerCase());
   const existingSeverityLabels = labels.filter((l) =>
     ALL_SEVERITY_LABEL_NAMES.includes(l.toLowerCase()),
   );
 
-  // 1. Explicit Severity dropdown in the issue form always takes precedence.
   const dropdownLevel = parseDropdownSeverity(body);
   if (dropdownLevel) {
     const targetLabel = SEVERITY_LABELS[dropdownLevel].label;
@@ -135,7 +110,6 @@ export function resolveIssueSeverity({ title = '', body = '', labels = [] }) {
     };
   }
 
-  // 2. Preserve any existing severity label (e.g., set manually by a maintainer).
   if (existingSeverityLabels.length > 0) {
     return {
       level: null,
@@ -147,7 +121,6 @@ export function resolveIssueSeverity({ title = '', body = '', labels = [] }) {
     };
   }
 
-  // 3. Skip non-bug issues (enhancements, docs, questions) unless explicitly tagged as bugs.
   const isBug = normalizedLabels.includes('bug');
   const isNonBug = normalizedLabels.some((l) => NON_BUG_SKIP_LABELS.has(l));
   if (isNonBug && !isBug) {
@@ -161,7 +134,6 @@ export function resolveIssueSeverity({ title = '', body = '', labels = [] }) {
     };
   }
 
-  // 4. Fallback to deterministic keyword heuristics, then a sensible default.
   const keywordLevel = inferKeywordSeverity(title, body);
   if (keywordLevel) {
     return {

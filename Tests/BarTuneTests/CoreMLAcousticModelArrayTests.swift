@@ -7,7 +7,6 @@ final class CoreMLAcousticModelArrayTests: XCTestCase {
     private let vocab = 4
     private let padding: Float = -999
 
-    /// Distinct at every (frame, token), and exact in Float16, so a wrong stride or index shows.
     private func value(frame: Int, token: Int) -> Float {
         Float(frame * 10 + token) + 0.5
     }
@@ -16,7 +15,6 @@ final class CoreMLAcousticModelArrayTests: XCTestCase {
         (0..<frames).flatMap { frame in (0..<vocab).map { value(frame: frame, token: $0) } }
     }
 
-    /// A `[1, frames, vocab]` output laid out by `strides`; slots outside the elements hold `padding`.
     private func output<Scalar>(
         _ dataType: MLMultiArrayDataType, strides: [Int], storage: Int, _ convert: (Float) -> Scalar
     ) throws -> MLMultiArray {
@@ -105,8 +103,6 @@ final class CoreMLAcousticModelArrayTests: XCTestCase {
         XCTAssertEqual(contents(of: array), [1, 2, 0, 0, 0])
     }
 
-    /// Runs `writeWindow` on a `[1, 5]` input laid over `storage` slots (prefilled with 7) and returns all of them.
-    /// The test owns the storage, so reading it afterwards is safe even if Core ML moved the array elsewhere.
     private func storage(afterWriting window: [Float], strides: [Int], storage count: Int) throws -> [Float] {
         let buffer = UnsafeMutablePointer<Float>.allocate(capacity: count)
         defer { buffer.deallocate() }
@@ -120,7 +116,6 @@ final class CoreMLAcousticModelArrayTests: XCTestCase {
     }
 
     func testWriteWindowTruncatesAWindowLongerThanTheInput() throws {
-        // Two guard slots after the input's 5 samples catch a write past its end.
         XCTAssertEqual(try storage(afterWriting: [1, 2, 3, 4, 5, 6, 7], strides: [5, 1], storage: 7), [1, 2, 3, 4, 5, 7, 7])
     }
 

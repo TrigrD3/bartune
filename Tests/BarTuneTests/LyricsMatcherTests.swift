@@ -85,7 +85,6 @@ final class LyricsMatcherTests: XCTestCase {
             artworkURL: nil
         )
 
-        // NetEase: Dusk has exact 200s duration, Dawn is 201s. Must pick Dawn.
         let netEaseCandidates: [NetEaseSongCandidate] = [
             NetEaseSongCandidate(id: 101, name: "Dusk", artists: ["Iris"], durationMs: 200_000),
             NetEaseSongCandidate(id: 102, name: "Dawn", artists: ["Iris"], durationMs: 201_000),
@@ -93,7 +92,6 @@ final class LyricsMatcherTests: XCTestCase {
         let selectedNetEase = LyricsMatcher.selectBestNetEaseSong(netEaseCandidates, for: track)
         XCTAssertEqual(selectedNetEase?.id, 102)
 
-        // LRCLIB search via LyricsFetcher after NetEase and LRCLIB exact miss.
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BarTuneMatcherTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }

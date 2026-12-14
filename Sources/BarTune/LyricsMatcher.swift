@@ -23,7 +23,6 @@ enum LyricsMatcher {
 
     private static let instrumentalRegex = unwantedASCIIKeywordRegexes.first { $0.keyword == "instrumental" }?.regex
     private static let singAlongRegex = NSRegularExpression.literal(
-        // オフボーカル sits outside the ASCII word boundaries: Japanese titles run it straight into letters.
         pattern: "(?:(?<![A-Za-z0-9])(?:karaoke|off[ -]?vocal|sing[ -]?along)(?![A-Za-z0-9])|オフボーカル)",
         options: .caseInsensitive
     )
@@ -113,7 +112,6 @@ enum LyricsMatcher {
         return false
     }
 
-    /// Instrumental versions get no lyrics; karaoke, off-vocal and sing-along versions keep the original's for singing along.
     static func isInstrumentalVersion(title: String, lrclibInstrumental: Bool = false) -> Bool {
         let text = title.precomposedStringWithCompatibilityMapping
         let range = NSRange(location: 0, length: (text as NSString).length)
@@ -277,7 +275,6 @@ enum LyricsMatcher {
             return song.durationMs.map { abs($0 / 1000.0 - track.duration) } ?? 3.0
         }
 
-        // 1. Prefer candidates with matching artist and title within 6s duration tolerance.
         let artistMatched = nonVariant
             .filter { song in
                 let durDiff = (hasValidDuration ? song.durationMs.map { abs($0 / 1000.0 - track.duration) } : nil) ?? 0
@@ -297,7 +294,6 @@ enum LyricsMatcher {
             ranked.append(song)
         }
 
-        // 2. Cross-script romanized matching (e.g. "夜に駆ける" vs "Yoru ni Kakeru", "澤野弘之" vs "Sawano Hiroyuki").
         let romanizedMatched = nonVariant
             .filter { song in
                 guard !seenIds.contains(song.id) else { return false }
@@ -319,7 +315,6 @@ enum LyricsMatcher {
             ranked.append(song)
         }
 
-        // 3. Legacy cross-script fallback: non-ASCII artist name, exact normalized title, and duration within 1.5s.
         let expectedNormTitle = normalize(track.title)
         if !expectedNormTitle.isEmpty, hasValidDuration {
             let crossScript = nonVariant
@@ -390,11 +385,9 @@ enum LyricsMatcher {
                 return (record, parsed, AnnotatedLyrics.isAnnotated(parsed))
             }
             .min { lhs, rhs in
-                // Prefer plain lyrics over annotated fan uploads.
                 if lhs.isAnnotated != rhs.isAnnotated { return !lhs.isAnnotated }
                 let d1 = hasValidDuration ? (lhs.record.duration.map { abs($0 - track.duration) } ?? 3.0) : 0.0
                 let d2 = hasValidDuration ? (rhs.record.duration.map { abs($0 - track.duration) } ?? 3.0) : 0.0
-                // Prefer word-level enhanced LRC over line-only LRC when both are plain and duration is within 2.0s.
                 if !lhs.isAnnotated && !rhs.isAnnotated {
                     let lhsEnhanced = !lhs.lines.allSatisfy(\.words.isEmpty)
                     let rhsEnhanced = !rhs.lines.allSatisfy(\.words.isEmpty)
@@ -409,8 +402,6 @@ enum LyricsMatcher {
     }
 }
 
-/// Fan uploads that annotate each line, e.g. `煩(わずら)い / 와즈라이 / 번역`: the original lyric,
-/// then " / "-separated pronunciation or translation in another script.
 enum AnnotatedLyrics {
     private static let separator = " / "
 
@@ -421,7 +412,6 @@ enum AnnotatedLyrics {
         return annotated * 2 >= nonEmpty.count
     }
 
-    /// The lyric segment is Japanese/CJK/Korean and some later segment is not.
     private static func isAnnotated(_ text: String) -> Bool {
         let segments = text.components(separatedBy: separator)
         guard segments.count >= 2 else { return false }
@@ -438,7 +428,6 @@ enum AnnotatedLyrics {
         pattern: "([\\p{Han}々〆ヶ?？])[(（][\\p{Hiragana}\\p{Katakana}ー]+[)）]"
     )
 
-    /// Keeps each line's first segment and drops kana readings in brackets after kanji (`頭(あたま)` → `頭`).
     static func clean(_ lines: [LyricLine]) -> [LyricLine] {
         lines.map { line in
             let lyric = isAnnotated(line.text)

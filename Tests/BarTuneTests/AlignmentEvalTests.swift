@@ -2,15 +2,7 @@ import AVFoundation
 @testable import BarTune
 import XCTest
 
-/// Scores Lyrics Alignment against JamendoLyrics word annotations: how far from each sung word start
-/// the overlay's sweep enters that word, and how far from each aligned line's sung end its sweep
-/// finishes (negative: the sweep rushes ahead of a held last note). Opt-in, since it needs the dataset and the installed model:
-///
-///     scripts/fetch-jamendolyrics.sh <dir> English
-///     BARTUNE_EVAL_DIR=<dir> swift test --filter AlignmentEvalTests
 final class AlignmentEvalTests: XCTestCase {
-    /// LRCLIB lines are rarely on the sung onset: the annotated starts are shifted by this, plus a
-    /// per-line jitter of up to `lrcJitter` either way, to stand in for them.
     private static let lrcOffset = 0.3
     private static let lrcJitter = 0.25
     private static let chunkSeconds = 12.0
@@ -21,7 +13,6 @@ final class AlignmentEvalTests: XCTestCase {
         let lines: [String]
         let lineStarts: [Double]
         let lineEnds: [Double]
-        /// Annotated start and end of each word of each line.
         let wordStarts: [[Double]]
         let wordEnds: [[Double]]
         let mid: [Float]
@@ -29,7 +20,6 @@ final class AlignmentEvalTests: XCTestCase {
         var duration: Double { Double(mid.count) / Double(AlignmentEvalTests.sampleRate) }
     }
 
-    /// The lines shown from `availableAt` (track seconds) on.
     private struct Snapshot {
         let availableAt: Double
         let lines: [LyricLine]
@@ -84,7 +74,6 @@ final class AlignmentEvalTests: XCTestCase {
             let song = try Self.loadSong(stem, from: dir)
             let (lrcLines, corruptedIDs) = Self.providerLines(for: song, mode: mode)
 
-            // Play the song again, carrying locked lines over, until a play could lock nothing more.
             var locked: [Int: LyricLine] = [:]
             var attempted = Set<Int>()
             var plays: [Play] = []
@@ -171,22 +160,15 @@ final class AlignmentEvalTests: XCTestCase {
         print("EVAL   locked      \(totals.locked.summary)")
     }
 
-    // MARK: - Session
-
-    /// Plays past which the eval stops replaying a song that keeps locking lines.
     private static let maxPlays = 5
 
     private struct Play {
         let snapshots: [Snapshot]
-        /// Lines locked on this play.
         let locked: [Int: LyricLine]
         let attempted: Set<Int>
         let matchedIDs: Set<Int>
     }
 
-    /// Plays `song` through the engine as `AudioSyncManager` does: whole chunks, then the rest of the audio
-    /// as the final chunk, every word heard so far refined and aligned after each one, lines `locked` on
-    /// earlier plays kept as they are, and confident lines locked (`currentAlignment` and `applyLyricsAlignment`).
     private static func liveSession(_ song: Song, lrcLines: [LyricLine], locked: [Int: LyricLine]) async throws -> Play {
         let launched = await LyricsAlignerModel.launch(lines: lrcLines, anchors: locked.compactMapValues(AudioSyncManager.sungSpan))
         let engine = try XCTUnwrap(launched, "The Lyrics Alignment model isn't installed (Settings → Audio Sync)")
@@ -270,16 +252,12 @@ final class AlignmentEvalTests: XCTestCase {
         )
     }
 
-    // MARK: - Scoring
-
     private enum ProviderMode {
         case lineLevel
         case wordTimedCorrupted
         case wordTimedExact
     }
 
-    /// For each annotated word, when the sweep first moves into it minus when it is sung; the lines
-    /// on screen are those of the latest snapshot available by the time the word is sung.
     @MainActor
     private static func errors(_ song: Song, snapshots: [Snapshot], where includeLine: (Int) -> Bool = { _ in true }) -> Errors {
         var errors = Errors()
@@ -297,7 +275,6 @@ final class AlignmentEvalTests: XCTestCase {
         return errors
     }
 
-    /// For each line aligned on replay, when its sweep finishes minus when its last word is sung out.
     @MainActor
     private static func lineEndErrors(_ song: Song, lines: [LyricLine], lineIDs: Set<Int>) -> Errors {
         var errors = Errors()
@@ -307,8 +284,6 @@ final class AlignmentEvalTests: XCTestCase {
         return errors
     }
 
-    /// When the sweep of `lines[line]` first passes `fraction` of its text, or the next line's start
-    /// if it never does while the line is on screen.
     @MainActor
     private static func sweepEntry(line index: Int, fraction: Double, in lines: [LyricLine], songEnd: Double) -> Double {
         let line = lines[index]
@@ -322,8 +297,6 @@ final class AlignmentEvalTests: XCTestCase {
         }
         return next
     }
-
-    // MARK: - Dataset
 
     private static func providerLines(for song: Song, mode: ProviderMode) -> (lines: [LyricLine], corruptedIDs: Set<Int>) {
         switch mode {
@@ -438,7 +411,6 @@ final class AlignmentEvalTests: XCTestCase {
         var previous = -Double.infinity
         return song.lines.enumerated().map { index, text in
             let jittered = song.lineStarts[index] + lrcOffset + (random.next() * 2 - 1) * lrcJitter
-            // LRC has centisecond times, in order.
             let timestamp = max(previous + 0.05, (jittered * 100).rounded() / 100)
             previous = timestamp
             return LyricLine(id: index, timestamp: max(0, timestamp), text: text)
@@ -483,7 +455,6 @@ final class AlignmentEvalTests: XCTestCase {
         )
     }
 
-    /// Rows after the header of a JamendoLyrics annotation CSV, whose lyrics have no commas or quotes.
     private static func csvRows(_ url: URL) throws -> [[String]] {
         try String(contentsOf: url, encoding: .utf8)
             .split(whereSeparator: \.isNewline)
@@ -496,7 +467,6 @@ final class AlignmentEvalTests: XCTestCase {
         case unexpectedAudio(String)
     }
 
-    /// The same jitter on every run (FNV-1a seed, xorshift steps).
     private struct SeededRandom {
         private var state: UInt64
 
@@ -504,7 +474,6 @@ final class AlignmentEvalTests: XCTestCase {
             state = seed.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
         }
 
-        /// Uniform in 0..<1.
         mutating func next() -> Double {
             state ^= state << 13
             state ^= state >> 7

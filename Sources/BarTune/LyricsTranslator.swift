@@ -31,7 +31,6 @@ enum TranslationLanguage: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum LyricsTranslationParser {
-    /// Extracts the joined translated text from Google Translate's `translate_a/single` JSON payload.
     static func parseTranslatedText(from data: Data) -> String? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [Any],
               let sentences = root.first as? [Any]
@@ -46,14 +45,11 @@ enum LyricsTranslationParser {
         return output.isEmpty ? nil : output
     }
 
-    /// Maps translated lines back onto the original `LyricLine` timestamps while keeping empty/instrumental lines intact.
     static func applyTranslatedLines(_ translatedTexts: [String], to original: [LyricLine]) -> [LyricLine] {
         guard translatedTexts.count == original.count else { return original }
         return zip(original, translatedTexts).map { line, translated in
             let cleaned = translated.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else { return line }
-            // Translated word boundaries differ from source word timestamps, so clear word-level timing
-            // and let KaraokeLineView sweep smoothly across the translated line duration.
             return LyricLine(
                 id: line.id,
                 timestamp: line.timestamp,
@@ -69,13 +65,10 @@ enum LyricsTranslationParser {
 
 actor LyricsTranslator {
     typealias DataLoader = @Sendable (URLRequest) async throws -> (Data, URLResponse)
-    /// Translates a batch on the Mac; `nil` (or a throw) means unavailable, so the batch goes to Google Translate.
     typealias OnDeviceTranslator = @Sendable ([String], TranslationLanguage) async throws -> [String]?
 
-    /// Which route (on-device or Google) translated each batch.
     private static let logger = Logger(subsystem: "com.arya.BarTune", category: "translation")
 
-    /// Apple's Translation framework on macOS 26+, only for language pairs already downloaded to the Mac.
     static let appleOnDeviceTranslator: OnDeviceTranslator = { texts, target in
         #if canImport(Translation) && compiler(>=6.2)
             if #available(macOS 26.0, *) {
@@ -85,12 +78,8 @@ actor LyricsTranslator {
         return nil
     }
 
-    /// Confidence a batch's language detection must reach for its language to pick an on-device pair.
     private static let onDeviceDetectionConfidenceFloor: Double = 0.5
 
-    /// Chooses the on-device source language for a batch; `nil` sends the batch to Google Translate.
-    /// The detection must clear the confidence floor and its language code must differ from the
-    /// target's, so a zh-Hant passage with a zh-CN target stays on Google.
     static func onDeviceSource(for texts: [String], target: TranslationLanguage) -> Locale.Language? {
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(texts.joined(separator: "\n"))
@@ -99,7 +88,6 @@ actor LyricsTranslator {
         else { return nil }
         let source = Locale.Language(identifier: hypothesis.key.rawValue)
         let targetLanguage = Locale.Language(identifier: target.rawValue)
-        // Same-language batches keep today's Google behaviour rather than returning the source unchanged.
         guard source.languageCode != targetLanguage.languageCode else { return nil }
         Self.logger.debug(
             "On-device translation source \(source.languageCode?.identifier ?? "?", privacy: .public) for target \(target.rawValue, privacy: .public)"
@@ -109,7 +97,6 @@ actor LyricsTranslator {
 
     private let diskCache: LyricsDiskCache
     private let dataLoader: DataLoader
-    /// Readable outside the actor so a test can check the app wires on-device translation.
     nonisolated let onDeviceTranslator: OnDeviceTranslator?
     private var memoryCache: LRUMemoryCache<[LyricLine]>
     private var inFlight: [String: Task<[LyricLine], Never>] = [:]
@@ -132,7 +119,6 @@ actor LyricsTranslator {
         memoryCache.removeAll()
     }
 
-    /// Drops a track's translations, or a single translation row's key; `nil` clears everything.
     func invalidateMemoryCache(trackId: String?) {
         guard let trackId else {
             memoryCache.removeAll()
@@ -141,14 +127,12 @@ actor LyricsTranslator {
         memoryCache.removeAll { $0 == trackId || $0.hasPrefix("\(trackId):tr:") }
     }
 
-    /// Keys on line IDs and source text, not timing, so realigned lines reuse the translation but edited text does not.
     static func cacheKey(trackId: String, targetLanguage: TranslationLanguage, lines: [LyricLine]) -> String {
         let source = lines.map { "\($0.id)\u{1F}\($0.text)" }.joined(separator: "\u{1E}")
         let digest = SHA256.hash(data: Data(source.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         return "\(trackId):tr:\(targetLanguage.rawValue):\(digest)"
     }
 
-    /// Extracts the owning song `trackId` from a translation cache key (`<trackId>:tr:<lang>:<16-hex>`).
     static func sourceTrackId(fromCacheKey key: String) -> String? {
         for language in TranslationLanguage.allCases {
             let marker = ":tr:\(language.rawValue):"
@@ -188,7 +172,6 @@ actor LyricsTranslator {
             inFlight[cacheKey] = task
         }
 
-        // The shared worker is cancelled once every caller waiting on it has been cancelled.
         let waiterId = nextWaiterId
         nextWaiterId += 1
         activeWaiters[cacheKey, default: []].insert(waiterId)
@@ -230,7 +213,6 @@ actor LyricsTranslator {
             return disk
         }
 
-        // Batch lines in chunks of 25 to stay well within URL query limits, with bounded concurrency.
         let chunkSize = 25
         let chunks: [(index: Int, lines: [LyricLine])] = stride(from: 0, to: lines.count, by: chunkSize)
             .enumerated()
@@ -240,8 +222,6 @@ actor LyricsTranslator {
             }
         var translatedByChunk = [[LyricLine]?](repeating: nil, count: chunks.count)
         var allBatchesSucceeded = true
-        // The system translation service handles on-device sessions one at a time (measured),
-        // so concurrency only helps the Google-only path; wired on-device runs batches in order.
         let maxConcurrency = onDeviceTranslator == nil ? 4 : 1
 
         func assembledResult() -> [LyricLine] {

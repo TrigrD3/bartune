@@ -74,6 +74,8 @@ jobs:
         run: swiftlint lint --baseline .swiftlint-baseline.json --reporter github-actions-logging
       - name: Mutation script tests
         run: python3 -m unittest -v scripts/test_mutation_check.py
+      - name: Comment check tests
+        run: python3 -m unittest -v scripts/test_check_no_comments.py
 
   test:
     needs: changes

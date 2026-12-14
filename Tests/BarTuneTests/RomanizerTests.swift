@@ -102,7 +102,6 @@ final class JapaneseWordRomanizerTests: XCTestCase {
             JapaneseRomanizer.romanizeWordSpans(words).prefix(5).map { $0.text.lowercased() },
             ["i", "don't", "have", "no", "friends,"]
         )
-        // Japanese punctuation is not a Latin word boundary.
         XCTAssertFalse(JapaneseRomanizer.romanizeWords(["空", "、", "海"]).joined().contains(" "))
     }
 
@@ -114,11 +113,9 @@ final class JapaneseWordRomanizerTests: XCTestCase {
         )
         XCTAssertEqual(JapaneseRomanizer.romanizeWords(["海", "へ", "行く"], forAlignment: true), ["umi", "e", "iku"])
 
-        // Non-particle へ inside words must keep its consonant.
         XCTAssertEqual(JapaneseRomanizer.romanizeWords(["部屋", "へ"], forAlignment: true), ["heya", "e"])
         XCTAssertEqual(JapaneseRomanizer.romanizeWords(["平和", "を"], forAlignment: true), ["heiwa", "o"])
 
-        // Display romanization preserves the existing を -> wo and へ -> he convention.
         XCTAssertEqual(JapaneseRomanizer.romanizeWords(["空", "へ"]), ["sora", "he"])
         XCTAssertEqual(
             JapaneseRomanizer.romanizeWords(["君", "を", "愛し", "てる"]),
@@ -136,13 +133,9 @@ final class JapaneseWordRomanizerTests: XCTestCase {
     }
 
     func testKanaReadingDecodesToTheCommonerKana() {
-        // preferredKanaForRomaji pins the commoner forms: を/ぉ share "o" with お, ぢ shares "ji"
-        // with じ and づ shares "zu" with ず, and the rarer forms have higher code points.
         XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "お"), "お")
         XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "じ"), "じ")
         XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "ず"), "ず")
-        // A single kana beats a compound reading of the same romaji ("wa" is also うぁ), and a
-        // regular kana beats the small kana sharing its romaji (ぁ/ぃ/ぅ/ぇ).
         XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "わ"), "わ", "single わ beats compound うぁ")
         XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "あ"), "あ", "regular あ beats small ぁ")
         XCTAssertEqual(JapaneseRomanizer.kanaReading(of: "い"), "い", "regular い beats small ぃ")

@@ -64,11 +64,6 @@ enum JapaneseRomanizer {
         let sourceRange: ClosedRange<Int>
     }
 
-    /// Romanizes the words of one timed line in context, so readings and small っ that span word
-    /// boundaries come out as they do for the whole line. Returns one string per word; a word whose
-    /// reading was merged into the previous word gets "".
-    /// When `forAlignment` is true, particles `を` and `へ` are mapped to `"o"` and `"e"` to match
-    /// sung pronunciation for acoustic alignment without changing display romanization.
     static func romanizeWords(_ words: [String], forAlignment: Bool = false) -> [String] {
         let text = words.joined()
         guard containsJapaneseOrCJK(text) else { return words }
@@ -79,8 +74,6 @@ enum JapaneseRomanizer {
         return out
     }
 
-    /// Romanizes timed words in context and returns each non-empty romanized span along with the
-    /// inclusive range of source word indices that contributed to it.
     static func romanizeWordSpans(_ words: [String]) -> [RomanizedWordSpan] {
         buildWordSpans(words, forAlignment: false)
     }
@@ -94,7 +87,6 @@ enum JapaneseRomanizer {
         var wordStarts: [Int] = []
         wordStarts.reserveCapacity(words.count)
         for (index, word) in words.enumerated() {
-            // Unspaced, adjacent Latin words merge in the tokenizer and all but the first lose their reading.
             if index > 0, let previous = words[index - 1].last, let next = word.first,
                previous.isASCII, !previous.isWhitespace, next.isASCII, next.isLetter || next.isNumber {
                 text += " "
@@ -138,8 +130,6 @@ enum JapaneseRomanizer {
         )
     }
 
-    /// Romanized tokens and punctuation of `text`, each with its UTF-16 range. A token ending in a
-    /// small っ is merged with the token after it, which supplies the doubled consonant.
     private static func romanizedParts(_ text: String, forAlignment: Bool = false) -> [(location: Int, end: Int, text: String)] {
         let nsText = text as NSString
         let cfText = text as CFString
@@ -172,7 +162,6 @@ enum JapaneseRomanizer {
             let tokenRange = CFStringTokenizerGetCurrentTokenRange(tokenizer)
             guard tokenRange.location != kCFNotFound, tokenRange.length > 0 else { continue }
 
-            // Preserve any gap (punctuation/spaces) between tokens
             if tokenRange.location > cursor {
                 let gap = nsText.substring(with: NSRange(location: cursor, length: tokenRange.location - cursor))
                     .trimmingCharacters(in: .whitespaces)
@@ -189,7 +178,6 @@ enum JapaneseRomanizer {
                    kCFStringTokenizerAttributeLatinTranscription
                ) as? String,
                !latin.isEmpty {
-                // Convert macOS macrons (ō, ū, etc.) to clean readable romaji and normalize particles
                 let cleaned = latin
                     .replacingOccurrences(of: "ō", with: "ou")
                     .replacingOccurrences(of: "ū", with: "uu")
@@ -243,7 +231,6 @@ enum JapaneseRomanizer {
             .replacingOccurrences(of: "」", with: "\"")
     }
 
-    /// Converts macOS tokenizer's `~tsu` (small っ) into a doubled following consonant (e.g., `waka~tsuteru` -> `wakatteru`).
     private static func resolveSokuon(_ input: String) -> String {
         guard input.contains("~tsu") else { return input }
         let chars = Array(input)
@@ -264,8 +251,6 @@ enum JapaneseRomanizer {
         return out
     }
 
-    /// Splits a pure hiragana/katakana string into per-mora `(display, reading)` spans.
-    /// Returns `[]` immediately if any Kanji is present or no kana are found.
     static func kanaMoraSpans(_ text: String) -> [(display: String, reading: String)] {
         guard containsKana(text), !containsKanji(text) else { return [] }
 
@@ -278,7 +263,6 @@ enum JapaneseRomanizer {
             let ch = chars[i]
             let hira = toHiragana(ch)
 
-            // Small っ/ッ (sokuon) doubles the consonant of the following kana.
             if hira == "っ" {
                 if i + 1 < chars.count, isBaseKana(chars[i + 1]) {
                     pendingSokuon.append(ch)
@@ -302,7 +286,6 @@ enum JapaneseRomanizer {
                 continue
             }
 
-            // Prolonged sound mark ー lengthens the preceding mora's vowel.
             if hira == "ー" {
                 if !spans.isEmpty {
                     let prev = spans[spans.count - 1].reading
@@ -415,8 +398,6 @@ enum JapaneseRomanizer {
         "ゔぁ": "va", "ゔぃ": "vi", "ゔぇ": "ve", "ゔぉ": "vo",
     ]
 
-    /// The kana reading of `text`: its romaji decoded back to kana with the mora table inverted,
-    /// for feeding an aligner model that reads kana but not a kanji of the lyrics.
     static func kanaReading(of text: String) -> String? {
         guard containsJapaneseOrCJK(text) else { return nil }
         let romaji = romanizeLine(text)
@@ -434,10 +415,6 @@ enum JapaneseRomanizer {
         return out.isEmpty ? nil : out
     }
 
-    /// The inverted `kanaTable`, longest romaji first so compound readings decode greedily.
-    /// Ambiguous romaji prefer a single kana over a compound one and a regular kana over a small
-    /// one (small kana sit two code points before their regular form); a few commoner forms
-    /// (お, じ, ず) are pinned explicitly.
     private static let kanaByRomaji: [(key: String, value: String)] = {
         var best: [String: String] = [:]
         for (kana, romaji) in kanaTable {
@@ -454,7 +431,6 @@ enum JapaneseRomanizer {
         return resolved.map { ($0.key, $0.value) }.sorted { $0.key.count > $1.key.count }
     }()
 
-    /// The commoner kana for the romaji whose default pick is a rarer form (を/お, ぢ/じ, づ/ず).
     private static let preferredKanaForRomaji: [String: String] = ["o": "お", "ji": "じ", "zu": "ず"]
 }
 
@@ -525,8 +501,6 @@ enum KoreanRomanizer {
         return trimmed.isEmpty ? text : trimmed
     }
 
-    /// Produces per-Hangul-block context-aware `(display, reading)` pairs, preserving liaison,
-    /// nasalization, palatalization, and aspiration boundaries so joining all readings equals `romanizeLine`.
     static func romanizeSyllables(_ text: String) -> [(display: String, reading: String)] {
         let scalars = Array(text.precomposedStringWithCanonicalMapping.unicodeScalars)
         var result: [(display: String, reading: String)] = []
@@ -551,11 +525,9 @@ enum KoreanRomanizer {
                 let nextSyllable = (idx + 1 < scalars.count) ? decodeHangul(scalars[idx + 1]) : nil
                 if syllable.final != 0, let next = nextSyllable {
                     if next.initial == 11, next.medial == 20, [7, 13, 25].contains(syllable.final) {
-                        // Palatalization: ㄷ+이 -> ji, ㅌ+이 -> chi, ㄾ+이 -> l+chi.
                         if syllable.final == 13 { reading.append("l") }
                         carriedOnset = syllable.final == 7 ? "j" : "ch"
                     } else if [6, 15, 27].contains(syllable.final), let aspirated = aspirationFromH[next.initial] {
-                        // Aspiration: final ㅎ/ㄶ/ㅀ + ㄱ/ㄷ/ㅂ/ㅈ -> k/t/p/ch.
                         if syllable.final == 6 {
                             reading.append("n")
                         } else if syllable.final == 15 {
@@ -563,14 +535,11 @@ enum KoreanRomanizer {
                         }
                         carriedOnset = aspirated
                     } else if syllable.final == 7, next.initial == 18, next.medial == 20 {
-                        // Palatalization with aspiration: ㄷ + 히 -> 치 (e.g. 닫히다 -> dachida).
                         carriedOnset = "ch"
                     } else if next.initial == 18, let aspirated = aspirationBeforeH[syllable.final] {
-                        // Aspiration: final ㄱ/ㄷ/ㅂ/ㅈ + initial ㅎ -> k/t/p/ch.
                         reading.append(aspirated.coda)
                         carriedOnset = aspirated.onset
                     } else if next.initial == 11, let liaison = liaisonOnsets[syllable.final] {
-                        // Liaison: batchim moves into the following silent ㅇ onset.
                         reading.append(liaison.codas)
                         carriedOnset = liaison.onset
                     } else if (next.initial == 2 || next.initial == 6) && [17, 18, 26].contains(syllable.final) {
@@ -644,7 +613,6 @@ enum ChineseRomanizer {
         return cleaned.isEmpty ? text : cleaned
     }
 
-    /// Computes context-aware Pinyin for each contiguous Han run in `text` and slices it per Han character.
     static func romanizeSyllables(_ text: String) -> [(display: String, reading: String)] {
         let chars = Array(text)
         var result: [(display: String, reading: String)] = []

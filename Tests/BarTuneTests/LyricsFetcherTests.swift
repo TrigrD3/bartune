@@ -188,7 +188,6 @@ final class LyricsFetcherTests: XCTestCase {
         )
         XCTAssertEqual(diskEntryAfterFailure.lines, plainLines)
 
-        // Once network recovers, a later play should still attempt and complete the YRC upgrade.
         let recoveringFetcher = LyricsFetcher(diskCache: diskCache) { request in
             let url = try XCTUnwrap(request.url)
             if url.host == "music.163.com", url.path == "/api/search/get" {
@@ -291,7 +290,6 @@ final class LyricsFetcherTests: XCTestCase {
     }
 
     func testNetEaseAnswerWithoutYRCCachesLinesWithoutLaterRefetch() async {
-        // NetEase finds the song but has no YRC; LRCLIB's exact lookup may also fail transiently.
         for lrclibExactDown in [false, true] {
             let diskCache = LyricsDiskCache(
                 directory: tempDir.appendingPathComponent(lrclibExactDown ? "exact-down" : "exact-up", isDirectory: true),
@@ -425,7 +423,6 @@ extension LyricsFetcherTests {
 
         let marked = LyricsFetcher.corroboratingTimings(of: lrclib, with: netEase)
 
-        // Same lead text within 0.15 s, backing parentheses ignored; 0.48 s apart is not corroborated.
         XCTAssertEqual(marked.map(\.timingCorroborated), [true, false, true])
         XCTAssertEqual(marked.map(\.timestamp), lrclib.map(\.timestamp))
         XCTAssertEqual(LyricsFetcher.corroboratingTimings(of: lrclib, with: nil), lrclib)
@@ -472,8 +469,6 @@ extension LyricsFetcherTests {
     }
 }
 
-// MARK: - Instrumental versions
-
 extension LyricsFetcherTests {
     private static let vocalOriginalBodies = [
         "/api/search/get": #"{"result":{"songs":[{"id":42,"name":"Dawn","duration":200000,"artists":[{"name":"Iris"}]}]}}"#,
@@ -481,7 +476,6 @@ extension LyricsFetcherTests {
         "/api/search": #"[{"syncedLyrics":"[00:01.00]Hello","trackName":"Dawn","artistName":"Iris","duration":200}]"#,
     ]
 
-    /// Answers each provider path with its body, or 404.
     private func stubbedFetcher(cacheName: String, bodies: [String: String], requests: LockedRequests) -> LyricsFetcher {
         let diskCache = LyricsDiskCache(directory: tempDir.appendingPathComponent(cacheName, isDirectory: true), maxEntries: 10)
         return LyricsFetcher(diskCache: diskCache) { request in
@@ -506,7 +500,6 @@ extension LyricsFetcherTests {
 
             let lookup = await fetcher.lookupLyrics(for: dawnTrack(title: title))
 
-            // Empty, not nil: nil would make AppDelegate retry.
             XCTAssertEqual(lookup, [], title)
             XCTAssertTrue(requests.all().isEmpty, "\(title) must not look lyrics up")
         }
@@ -531,7 +524,6 @@ extension LyricsFetcherTests {
         let fetcher = stubbedFetcher(cacheName: "flagged", bodies: bodies, requests: requests)
         let first = await fetcher.lookupLyrics(for: sampleTrack)
         XCTAssertEqual(first, [], "LRCLIB search and NetEase line lyrics must not replace an instrumental exact match")
-        // Count only the exact-match request, which the lookup awaits; the cancelled search can still land late.
         func exactRequests() -> Int {
             requests.all().filter { $0.url?.path == "/api/get" }.count
         }
