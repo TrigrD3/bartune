@@ -753,6 +753,9 @@ final class LyricsState: ObservableObject {
 
     static let lineTransitionDurationRange: ClosedRange<Double> = 0.15...0.6
 
+    static let lineTransitionDurationDefault = 0.28
+    static let lineTransitionDurationStep = 0.01
+
     @Published var lineTransitionStyle: LineTransitionStyle {
         didSet { userDefaults.set(lineTransitionStyle.rawValue, forKey: Keys.lineTransitionStyle) }
     }
@@ -1105,7 +1108,7 @@ final class LyricsState: ObservableObject {
         self.animateVisualizer = ud.object(forKey: Keys.animateVisualizer) as? Bool ?? true
         self.lineTransitionStyle = ud.string(forKey: Keys.lineTransitionStyle)
             .flatMap(LineTransitionStyle.init(rawValue:)) ?? .subtle
-        let savedDuration = ud.object(forKey: Keys.lineTransitionDuration) as? Double ?? 0.28
+        let savedDuration = ud.object(forKey: Keys.lineTransitionDuration) as? Double ?? Self.lineTransitionDurationDefault
         self.lineTransitionDuration = min(
             Self.lineTransitionDurationRange.upperBound,
             max(Self.lineTransitionDurationRange.lowerBound, savedDuration)

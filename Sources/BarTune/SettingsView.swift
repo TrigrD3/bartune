@@ -713,7 +713,8 @@ struct SettingsView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
-                        Slider(value: $state.lineTransitionDuration, in: LyricsState.lineTransitionDurationRange, step: 0.05)
+                        // mutation-exempt: SwiftUI slider wiring; unit tests do not render SettingsView, expires 2027-06-13, approved by @TrigrD3
+                        Slider(value: $state.lineTransitionDuration, in: LyricsState.lineTransitionDurationRange, step: LyricsState.lineTransitionDurationStep)
                             .accessibilityLabel(SettingsAccessibility.lineTransitionSpeedLabel)
                             .accessibilityValue(SettingsAccessibility.secondsValue(state.lineTransitionDuration))
                     }
