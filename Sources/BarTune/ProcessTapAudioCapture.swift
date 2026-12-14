@@ -537,13 +537,13 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
         }
     }
 
-    func createAggregateDevice(tapUID: String) throws -> AudioObjectID {
-        let aggregateUID = "com.arya.bartune.processtap.\(UUID().uuidString)"
+    /// Tap only, with no sub-device: a sub-device with input streams (a headset) would start its microphone.
+    static func aggregateDeviceDescription(tapUID: String, aggregateUID: String) -> [String: Any] {
         let subTap: [String: Any] = [
             kAudioSubTapUIDKey: tapUID,
             kAudioSubTapDriftCompensationKey: true,
         ]
-        let description: [String: Any] = [
+        return [
             kAudioAggregateDeviceNameKey: "BarTune Process Tap",
             kAudioAggregateDeviceUIDKey: aggregateUID,
             kAudioAggregateDeviceIsPrivateKey: true,
@@ -552,7 +552,11 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
             kAudioAggregateDeviceTapAutoStartKey: false,
             kAudioAggregateDeviceTapListKey: [subTap],
         ]
+    }
 
+    func createAggregateDevice(tapUID: String) throws -> AudioObjectID {
+        let aggregateUID = "com.arya.bartune.processtap.\(UUID().uuidString)"
+        let description = Self.aggregateDeviceDescription(tapUID: tapUID, aggregateUID: aggregateUID)
         var deviceID = AudioObjectID(kAudioObjectUnknown)
         let status = AudioHardwareCreateAggregateDevice(description as CFDictionary, &deviceID)
         guard status == noErr, deviceID != kAudioObjectUnknown else {
