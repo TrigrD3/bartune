@@ -661,7 +661,12 @@ struct SettingsView: View {
             } header: {
                 Text("Visualizer")
             } footer: {
-                Text(state.visualizerMotion.footer)
+                if let footerText = VisualizerSettingsCopy.footer(
+                    showVisualizer: state.showEqualizer,
+                    motion: state.visualizerMotion
+                ) {
+                    Text(footerText)
+                }
             }
 
             MenuBarPetSettingsSection(
@@ -1907,6 +1912,13 @@ extension VisualizerMotion {
         case .animated: return "Loops on its own, without audio capture."
         case .reactsToMusic: return "Needs System Audio Recording. Hears only the music player, never the mic."
         }
+    }
+}
+
+enum VisualizerSettingsCopy {
+    static func footer(showVisualizer: Bool, motion: VisualizerMotion) -> String? {
+        guard showVisualizer else { return nil }
+        return motion.footer
     }
 }
 
