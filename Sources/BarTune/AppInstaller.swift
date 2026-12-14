@@ -18,15 +18,15 @@ enum AppInstallError: LocalizedError, Equatable {
         case .notInAppBundle:
             return "BarTune isn't running from an app bundle, so it can't replace itself."
         case .managedByHomebrew:
-            return "BarTune was installed with Homebrew. Run `brew upgrade --cask bartune` to update it."
+            return "Installed with Homebrew. To update, run brew upgrade --cask bartune in Terminal."
         case let .folderNotWritable(path):
             return "BarTune can't write to \(path), so it can't replace itself."
         case let .mountFailed(detail):
             return "Couldn't open the downloaded disk image: \(detail)"
         case .appNotFoundInImage:
             return "The downloaded disk image doesn't contain BarTune.app."
-        case let .bundleIdentifierMismatch(expected, found):
-            return "The app in the disk image is \(found ?? "unidentified"), not \(expected)."
+        case .bundleIdentifierMismatch:
+            return "The app in the disk image doesn't match BarTune."
         case let .versionMismatch(expected, found):
             return "The app in the disk image is version \(found ?? "unknown"), not \(expected), so it wasn't installed."
         case let .requiresNewerSystem(required):

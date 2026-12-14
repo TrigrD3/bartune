@@ -74,4 +74,61 @@ final class SettingsDisclosureTests: XCTestCase {
         let singularSong = SettingsView.removeCachedSongMessage(title: "Solo", artist: "").lowercased()
         XCTAssertTrue(singularSong.contains("\"solo\""))
     }
+
+    func testTranslationFooterNamesWhenTranslationStaysOnTheMac() {
+        if #available(macOS 26.0, *) {
+            XCTAssertEqual(
+                SettingsView.translationFooter,
+                "Translates on your Mac for downloaded languages, otherwise via Google Translate. Caches results locally."
+            )
+        } else {
+            XCTAssertEqual(SettingsView.translationFooter, "Translates via Google Translate. Caches results locally.")
+        }
+    }
+
+    func testSmoothnessFooterFollowsTheModeAndDisplay() {
+        XCTAssertEqual(SettingsView.smoothnessFooter(lowCPUMode: true, displayMaxFPS: 60), "Uses a 15 fps sweep to save CPU.")
+        XCTAssertEqual(
+            SettingsView.smoothnessFooter(lowCPUMode: false, displayMaxFPS: 60),
+            "Higher frame rates look smoother but use more CPU. Limited to 60 Hz on this display."
+        )
+        XCTAssertEqual(
+            SettingsView.smoothnessFooter(lowCPUMode: false, displayMaxFPS: 120),
+            "Higher frame rates look smoother but use more CPU."
+        )
+    }
+
+    func testDownloadedUpdateNoteSendsHomebrewInstallsToBrewOnly() {
+        let homebrewStable = SettingsView.downloadedUpdateNote(
+            folderName: "Downloads", installBlocker: .managedByHomebrew, channel: .stable
+        )
+        XCTAssertEqual(
+            homebrewStable,
+            "Saved to Downloads. Installed with Homebrew. To update, run brew upgrade --cask bartune in Terminal. "
+                + "Open DMG is still available as a fallback."
+        )
+
+        let homebrewMain = SettingsView.downloadedUpdateNote(
+            folderName: "Downloads", installBlocker: .managedByHomebrew, channel: .main
+        )
+        XCTAssertEqual(
+            homebrewMain,
+            "Saved to Downloads. Homebrew only updates official releases. "
+                + "Open the disk image and drag BarTune to Applications."
+        )
+
+        let readOnly = SettingsView.downloadedUpdateNote(
+            folderName: "Downloads", installBlocker: .folderNotWritable("/Applications"), channel: .stable
+        )
+        XCTAssertEqual(
+            readOnly,
+            "Saved to Downloads. BarTune can't write to /Applications, so it can't replace itself. "
+                + "Open the disk image and drag BarTune to Applications."
+        )
+
+        XCTAssertEqual(
+            SettingsView.downloadedUpdateNote(folderName: "Updates", installBlocker: nil, channel: .main),
+            "Saved to Updates. Ready to install."
+        )
+    }
 }

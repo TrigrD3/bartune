@@ -250,7 +250,7 @@ enum SystemAudioCaptureError: LocalizedError, Equatable {
     case unresolvedPlayer
 
     var errorDescription: String? {
-        "Could not find the active media player for isolated audio capture."
+        "Can't find the active music player."
     }
 }
 
@@ -1403,7 +1403,7 @@ final class AudioSyncManager {
         cachedRecord: AudioSyncedLyricsRecord?
     ) {
         guard !Self.targetBundleIdentifiers(for: track).isEmpty else {
-            state.audioSyncStatus = .unavailable("Could not identify media player for audio capture")
+            state.audioSyncStatus = .unavailable("Can't identify the active music player.")
             return
         }
 
@@ -1492,7 +1492,7 @@ final class AudioSyncManager {
             self.alignerStartupTask = nil
             guard let engine else {
                 self.scheduleIdleModelReleaseIfNeeded()
-                self.state.audioSyncStatus = .unavailable("Lyrics alignment model not installed, or this Mac has no Neural Engine")
+                self.state.audioSyncStatus = .unavailable("Alignment model not installed or unsupported on this Mac.")
                 return
             }
             self.chunkEngine = engine
@@ -1806,7 +1806,7 @@ final class AudioSyncManager {
             guard !Task.isCancelled else { return nil }
             guard let audio = recognized else {
                 await self?.stopAfterChunkFailure(
-                    generation: generation, message: "Could not resample captured audio for lyrics alignment; it restarts with the next track"
+                    generation: generation, message: "Audio format error. Retries on the next track."
                 )
                 return nil
             }
@@ -1864,7 +1864,7 @@ final class AudioSyncManager {
                 }
             } catch {
                 await self?.stopAfterChunkFailure(
-                    generation: generation, message: "Lyrics alignment stopped unexpectedly; it restarts with the next track"
+                    generation: generation, message: "Sync stopped unexpectedly. Retries on the next track."
                 )
                 return nil
             }
@@ -3450,7 +3450,7 @@ final class AudioSyncManager {
                 $0.chorusRecoveredCount = update.chorusRecoveredCount
             }
             stopActiveSession()
-            state.audioSyncStatus = .unavailable("Lyrics script is not supported by Lyrics Alignment")
+            state.audioSyncStatus = .unavailable("Lyrics language isn't supported by Audio Sync.")
         case let .updated(
             result,
             progress,

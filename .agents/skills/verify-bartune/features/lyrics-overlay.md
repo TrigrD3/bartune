@@ -11,7 +11,7 @@ A dark bar over the left of the menu bar, beside the notch, shows the current ly
 - `overlay-toggle` hides and shows with the status menu's `Show Lyrics`.
 - `overlay-menu-hide` fades out while a menu is open.
 - `overlay-hover` reacts to the pointer over the left menu bar per Hover Mode (`Cursor Spotlight`, `Hide Entire Bar`).
-- `overlay-fullscreen` hides over full screen apps (`Hide in Fullscreen / auto-hidden menu bar`, on by default).
+- `overlay-fullscreen` hides over full screen apps (`Hide in Fullscreen`, on by default).
 
 ## How to get to it (user POV)
 

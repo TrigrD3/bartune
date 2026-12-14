@@ -98,7 +98,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>LSUIElement</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>BarTune needs Automation access to read the currently playing track and playback position from Spotify.</string>
+    <string>BarTune reads the current song and playback position from this app to show synced lyrics.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>BarTune captures audio from your music player to sync lyrics and move the visualizer. It never uses the microphone.</string>
 </dict>

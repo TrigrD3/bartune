@@ -4,6 +4,11 @@ import Foundation
 import XCTest
 
 final class AppUpdaterTests: XCTestCase {
+    func testRateLimitErrorReadsPlainly() {
+        XCTAssertEqual(AppUpdateError.httpError(403).localizedDescription, "GitHub rate limit reached. Try again later.")
+        XCTAssertEqual(AppUpdateError.httpError(500).localizedDescription, "Update check failed with HTTP 500.")
+    }
+
     /// Throwaway release key; services under test trust its public half instead of the built-in key.
     private let signingKey = Curve25519.Signing.PrivateKey()
 
