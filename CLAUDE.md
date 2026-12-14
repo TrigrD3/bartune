@@ -10,6 +10,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   DebugPlaybackFixture.swift # Debug builds only: `BARTUNE_DEBUG_FIXTURE` plays one fixture track in place of every player (Play/Pause pauses it; skip and seek do nothing), seeds its lyrics, and feeds the visualizer a repeatable level pattern instead of tapping a player, for the verify-bartune skill
   AppDelegate.swift        # Menu bar status item, hidden main menu routing ⌘,/⌘Q/⌘W/⌘M and Edit shortcuts (⌘Z/⌘X/⌘C/⌘V/⌘A), app lifecycle
   OverlayWindowController.swift # Left-of-notch overlay window (auxiliaryTopLeftArea) & hover/spotlight mask
+  FullscreenSpaceDetection.swift # Window manager space type (private CGS API, dlsym-resolved at runtime so a missing symbol falls back to the gap check; a lone "Main" entry covers "Displays have separate Spaces" off) behind Hide in Fullscreen: a fullscreen Space keeps the menu bar gap in NSScreen.visibleFrame, so the space type decides when the gap check cannot
   LyricsOverlayView.swift  # Menu bar overlay container, line transitions, spotlight mask, visualizer (Core Animation: Animated loop, or live levels eased at 15/30 fps), and track marquee
   KaraokeSweepSchedule.swift # Pure keyframe schedule (progress, scroll, caret waiting, word pop) and ScheduleKey for the karaoke sweep
   KaraokeSweepView.swift   # Core Animation CALayer renderer driving the karaoke sweep, scroll, caret, and word pop at display rate

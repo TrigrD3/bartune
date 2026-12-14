@@ -288,6 +288,43 @@ final class OverlayVisibilityTests: XCTestCase {
         _ = controller
     }
 
+    func testFullscreenSpaceWithPersistingMenuBarGapHidesAndRestoresOverlay() async throws {
+        let state = makePlayingState(hideInFullscreen: true)
+        let workspaceCenter = NotificationCenter()
+        var currentMetrics = OverlayWindowController.OverlayScreenMetrics(
+            frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 870),
+            isFullscreenSpace: true
+        )
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in currentMetrics },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: workspaceCenter,
+            spaceChangeRecheckDelay: 0.03
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        await waitUntil { state.visibilityState.isOverlayHidden }
+        XCTAssertTrue(state.visibilityState.isOverlayHidden)
+
+        currentMetrics = OverlayWindowController.OverlayScreenMetrics(
+            frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 870)
+        )
+        panel.resetCounters()
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+        _ = controller
+    }
+
     func testActiveSpaceDidChangeAndAppActivationRepositionPanelOnScreenSwitch() async throws {
         let state = makePlayingState(hideInFullscreen: false)
         let workspaceCenter = NotificationCenter()

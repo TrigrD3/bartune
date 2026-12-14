@@ -146,17 +146,20 @@ final class MenuBarPetWindowController {
         let visibleFrame: NSRect
         let auxiliaryTopLeftArea: NSRect?
         let auxiliaryTopRightArea: NSRect?
+        let isFullscreenSpace: Bool
 
         init(
             frame: NSRect,
             visibleFrame: NSRect,
             auxiliaryTopLeftArea: NSRect? = nil,
-            auxiliaryTopRightArea: NSRect? = nil
+            auxiliaryTopRightArea: NSRect? = nil,
+            isFullscreenSpace: Bool = false
         ) {
             self.frame = frame
             self.visibleFrame = visibleFrame
             self.auxiliaryTopLeftArea = auxiliaryTopLeftArea
             self.auxiliaryTopRightArea = auxiliaryTopRightArea
+            self.isFullscreenSpace = isFullscreenSpace
         }
 
         init(screen: NSScreen) {
@@ -164,6 +167,7 @@ final class MenuBarPetWindowController {
             visibleFrame = screen.visibleFrame
             auxiliaryTopLeftArea = screen.auxiliaryTopLeftArea
             auxiliaryTopRightArea = screen.auxiliaryTopRightArea
+            isFullscreenSpace = FullscreenSpaceDetection.isActive(on: screen)
         }
     }
 
@@ -236,7 +240,8 @@ final class MenuBarPetWindowController {
 
     static func isFullscreenHidden(hideInFullscreen: Bool, screen: PetScreenMetrics?) -> Bool {
         guard hideInFullscreen, let screen else { return false }
-        return screen.auxiliaryTopLeftArea == nil && (screen.frame.maxY - screen.visibleFrame.maxY) < 1
+        return screen.auxiliaryTopLeftArea == nil
+            && ((screen.frame.maxY - screen.visibleFrame.maxY) < 1 || screen.isFullscreenSpace)
     }
 
     static func computeTrack(

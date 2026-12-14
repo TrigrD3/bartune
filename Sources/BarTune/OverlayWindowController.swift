@@ -8,17 +8,20 @@ final class OverlayWindowController {
         let frame: NSRect
         let visibleFrame: NSRect
         let auxiliaryTopLeftArea: NSRect?
+        let isFullscreenSpace: Bool
 
-        init(frame: NSRect, visibleFrame: NSRect, auxiliaryTopLeftArea: NSRect? = nil) {
+        init(frame: NSRect, visibleFrame: NSRect, auxiliaryTopLeftArea: NSRect? = nil, isFullscreenSpace: Bool = false) {
             self.frame = frame
             self.visibleFrame = visibleFrame
             self.auxiliaryTopLeftArea = auxiliaryTopLeftArea
+            self.isFullscreenSpace = isFullscreenSpace
         }
 
         init(screen: NSScreen) {
             self.frame = screen.frame
             self.visibleFrame = screen.visibleFrame
             self.auxiliaryTopLeftArea = screen.auxiliaryTopLeftArea
+            self.isFullscreenSpace = FullscreenSpaceDetection.isActive(on: screen)
         }
     }
 
@@ -353,7 +356,8 @@ final class OverlayWindowController {
             cachedHiddenByFullscreen = false
             return
         }
-        cachedHiddenByFullscreen = screen.auxiliaryTopLeftArea == nil && (screen.frame.maxY - screen.visibleFrame.maxY) < 1
+        cachedHiddenByFullscreen = screen.auxiliaryTopLeftArea == nil
+            && ((screen.frame.maxY - screen.visibleFrame.maxY) < 1 || screen.isFullscreenSpace)
     }
 
     private func handleActiveSpaceDidChange() {
