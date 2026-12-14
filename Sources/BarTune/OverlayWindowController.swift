@@ -66,6 +66,25 @@ final class OverlayWindowController {
 
     /// Cached rect of the left-of-notch menu bar region (including Apple logo for smooth hover detection).
     private(set) var hoverTriggerRect: NSRect = .zero
+    /// Invoked whenever the visible lyrics overlay's screen-coordinate frame shows, hides, moves, or resizes.
+    var onVisibleOverlayFrameChange: ((NSRect?) -> Void)?
+    private var lastPublishedVisibleOverlayFrame: NSRect?
+
+    /// Screen-coordinate frame of the visible lyrics pill, or `nil` when hidden.
+    var visibleOverlayFrame: NSRect? {
+        guard let panel else { return nil }
+        let visible = Self.shouldDisplayOverlay(
+            VisibilityInputs(
+                shouldShowOverlay: state.shouldShowOverlay,
+                hoverMode: state.hoverMode,
+                isHovered: isHovered,
+                isMenuLikelyOpen: isMenuLikelyOpen,
+                isMenuOpen: isMenuOpen,
+                isHiddenByFullscreen: cachedHiddenByFullscreen
+            )
+        )
+        return visible ? panel.frame : nil
+    }
 
     init(
         state: LyricsState,
@@ -135,6 +154,7 @@ final class OverlayWindowController {
         self.panel = panel
         self.hostingView = view
         recomputeHiddenByFullscreen()
+        lastPublishedVisibleOverlayFrame = visibleOverlayFrame
         if state.shouldShowOverlay && !cachedHiddenByFullscreen {
             orderPanelFront(panel)
         }
@@ -325,6 +345,7 @@ final class OverlayWindowController {
         let frame = computeOverlayFrame()
         panel?.setFrame(frame, display: true)
         recomputeHiddenByFullscreen()
+        publishVisibleOverlayFrameIfNeeded()
     }
 
     private func repositionPanelIfNeeded() {
@@ -574,6 +595,7 @@ final class OverlayWindowController {
             )
         )
         state.setOverlayHidden(!visible)
+        publishVisibleOverlayFrameIfNeeded()
         let targetAlpha: CGFloat = visible ? 1.0 : 0.0
 
         if visible, forceOrderFront || !panel.isVisible || !panel.isOnActiveSpace {
@@ -602,5 +624,12 @@ final class OverlayWindowController {
                 }
             }
         }
+    }
+
+    private func publishVisibleOverlayFrameIfNeeded() {
+        let current = visibleOverlayFrame
+        guard current != lastPublishedVisibleOverlayFrame else { return }
+        lastPublishedVisibleOverlayFrame = current
+        onVisibleOverlayFrameChange?(current)
     }
 }
