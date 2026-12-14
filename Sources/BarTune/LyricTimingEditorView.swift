@@ -2012,7 +2012,7 @@ struct LyricTimingEditorView: View {
             if model.session.nextLineIndex < model.session.lines.count {
                 Text("Press Space: Line \(model.session.nextLineIndex + 1)/\(model.session.lines.count)")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.statusWarning)
             } else {
                 Text("All lines stamped — click Stop Stamping or Save Custom")
                     .font(.caption.weight(.medium))
@@ -2033,7 +2033,7 @@ struct LyricTimingEditorView: View {
                     }()
                     Text("Press Space: Word \(model.session.nextWordIndex + 1)/\(words.count): \"\(nextText)\"\(romajiHint)")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color.statusWarning)
                 } else {
                     Text("All words stamped for line \(lineIndex + 1)")
                         .font(.caption.weight(.medium))
