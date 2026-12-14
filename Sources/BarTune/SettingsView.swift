@@ -2419,6 +2419,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let userDefaults: UserDefaults
     private let onOpenLyricTimingEditor: () -> Void
     private var window: NSWindow?
+    var presentation = WindowPresentation.current
 
     init(
         state: LyricsState,
@@ -2439,8 +2440,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func show() {
         if let existing = window {
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            presentation.present(existing)
             return
         }
 
@@ -2465,8 +2465,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.center()
-        win.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        presentation.present(win)
 
         self.window = win
     }
