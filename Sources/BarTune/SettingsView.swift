@@ -1066,7 +1066,7 @@ struct SettingsView: View {
             Spacer()
             Text(activeAlignerName.map { "Using \($0 == "older" ? "older model" : $0)" } ?? "Not installed")
                 .font(.caption)
-                .foregroundStyle(activeAlignerName == nil ? Color.orange : Color.secondary)
+                .foregroundStyle(activeAlignerName == nil ? Color.statusWarning : Color.secondary)
         }
         .help("On-device model required for audio sync.")
         .alert(
@@ -1107,7 +1107,7 @@ struct SettingsView: View {
                         : "No longer used; you can remove it."
                     )
                         .font(.caption)
-                        .foregroundStyle(installedAlignerVariants.isEmpty ? Color.orange : Color.secondary)
+                        .foregroundStyle(installedAlignerVariants.isEmpty ? Color.statusWarning : Color.secondary)
                 }
                 Spacer()
                 Button("Remove", role: .destructive) {
@@ -1121,7 +1121,7 @@ struct SettingsView: View {
         if let alignerError {
             Text(alignerError)
                 .font(.caption)
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color.statusWarning)
         }
     }
 
@@ -1205,7 +1205,7 @@ struct SettingsView: View {
             Spacer()
             Text(installed ? "Installed" : "Not installed")
                 .font(.caption)
-                .foregroundStyle(installed ? Color.secondary : Color.orange)
+                .foregroundStyle(installed ? Color.secondary : Color.statusWarning)
         }
         .help("Optional model. Download it first to choose Automatic or On for Isolate Vocals.")
 
@@ -1244,7 +1244,7 @@ struct SettingsView: View {
         if let vocalSeparatorError {
             Text(vocalSeparatorError)
                 .font(.caption)
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color.statusWarning)
         }
     }
 
@@ -1669,7 +1669,7 @@ enum PermissionAuthorizationState: Equatable, Sendable {
         switch self {
         case .granted: return .green
         case .requestedOnUse, .notInstalled: return .secondary
-        case .notRequested, .unverified, .targetNotRunning, .denied: return .orange
+        case .notRequested, .unverified, .targetNotRunning, .denied: return .statusWarning
         }
     }
 
@@ -1999,7 +1999,7 @@ struct AudioSyncDiagnosticsContent: View {
             if let note = snapshot.note {
                 Text(note)
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.statusWarning)
             }
 
             Text("Recent Words")
