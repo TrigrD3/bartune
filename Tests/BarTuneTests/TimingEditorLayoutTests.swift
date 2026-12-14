@@ -213,4 +213,92 @@ final class TimingEditorLayoutTests: XCTestCase {
 
         XCTAssertGreaterThan(loadedHosting.fittingSize.width, emptyHosting.fittingSize.width)
     }
+
+    @MainActor
+    private func renderedTimelineCanvas(
+        words: [EditableWord],
+        spans: [LyricTimingSession.DisplayWordSpan]
+    ) throws -> NSBitmapImageRep {
+        let line = EditableLine(text: words.map(\.text).joined(), timestamp: 0.0, words: words)
+        let canvas = ViewportTimelineCanvas(
+            lines: [line],
+            nextLaterByStart: [:],
+            nextWordStartsByLine: [:],
+            selectedLineId: nil,
+            selectedLineIndex: nil,
+            vocalEnvelope: nil,
+            viewportStart: 0.0,
+            pixelsPerSecond: 160.0,
+            playheadTime: 1.0,
+            drawsPlayhead: false,
+            lineLabel: { $0.text },
+            wordSpans: { _ in spans }
+        )
+        let renderer = ImageRenderer(content: canvas.frame(width: 400, height: 96))
+        renderer.scale = 3
+        let image = try XCTUnwrap(renderer.cgImage)
+        return try XCTUnwrap(NSBitmapImageRep(cgImage: image))
+    }
+
+    @MainActor
+    func testTimelineCanvasDrawsFirstTimedWordInsideLineClip() throws {
+        let bitmap = try renderedTimelineCanvas(
+            words: [EditableWord(text: "Fixture ", timestamp: 0.0), EditableWord(text: "line", timestamp: 1.0)],
+            spans: [LyricTimingSession.DisplayWordSpan(label: "Fixture", previewText: "Fixture", sourceRange: 0...1)]
+        )
+        var firstInk: CGFloat = -1
+        for x in 9..<180 {
+            for y in 84..<186 {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if color.alphaComponent > 0.5, color.brightnessComponent < 0.6 {
+                    firstInk = CGFloat(x) / 3.0
+                    break
+                }
+            }
+            if firstInk >= 0 { break }
+        }
+        XCTAssertGreaterThanOrEqual(firstInk, 5.5, "first word ink must start inside the clip inset, not on its edge (found \(firstInk) pt)")
+    }
+
+    @MainActor
+    func testTimelineCanvasDrawsWordTickForLaterWords() throws {
+        let bitmap = try renderedTimelineCanvas(
+            words: [EditableWord(text: "Fixture ", timestamp: 0.0), EditableWord(text: "line", timestamp: 1.0)],
+            spans: [
+                LyricTimingSession.DisplayWordSpan(label: "Fixture", previewText: "Fixture", sourceRange: 0...0),
+                LyricTimingSession.DisplayWordSpan(label: "line", previewText: "line", sourceRange: 1...1),
+            ]
+        )
+        var foundTick = false
+        for x in 477...483 {
+            for y in 90..<180 {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if color.alphaComponent >= 0.24, color.alphaComponent <= 0.45, color.brightnessComponent < 0.6 {
+                    foundTick = true
+                }
+            }
+        }
+        XCTAssertTrue(foundTick, "the later word's separator tick must draw at its word x")
+    }
+
+    @MainActor
+    func testTimelineCanvasOmitsTickForWordAtLineStart() throws {
+        let bitmap = try renderedTimelineCanvas(
+            words: [EditableWord(text: "Fixture ", timestamp: 0.0), EditableWord(text: "line", timestamp: 0.0)],
+            spans: [
+                LyricTimingSession.DisplayWordSpan(label: "Fixture", previewText: "Fixture", sourceRange: 0...0),
+                LyricTimingSession.DisplayWordSpan(label: "line", previewText: "line", sourceRange: 1...1),
+            ]
+        )
+        var foundTick = false
+        for x in 9...16 {
+            for y in 90..<180 {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if color.alphaComponent >= 0.5, color.brightnessComponent < 0.9 {
+                    foundTick = true
+                }
+            }
+        }
+        XCTAssertFalse(foundTick, "a word starting at the line start must not get a separator tick at the clip edge")
+    }
 }
