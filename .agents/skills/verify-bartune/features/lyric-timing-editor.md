@@ -26,7 +26,7 @@ Preconditions:
 - **Open and read lines.** Run `$V click "Edit Lyric Timing…"`, then `$V windows`. A window titled `Lyric Timing Editor` is listed. Run `$V shot editor-open "Lyric Timing Editor"`, then `$V describe "Lyric Timing Editor"`: the outline lists `Lines (6)` with the six fixture lines and their timestamps.
 - **Nudge and undo.** Run `$V press "Lyric Timing Editor" "Nudge line 1 later by 0.1 seconds"`; `$V describe "Lyric Timing Editor"` shows `0:01.10` for line 1. Press `Nudge line 1 earlier by 0.1 seconds` to restore `0:01.00`.
 - **Save Custom.** Run `$V press "Lyric Timing Editor" "Save Custom"`. A file appears under `.verify-bartune/run/home/Library/Application Support/com.arya.BarTune/custom-lyrics/`, and `$V menu` shows `Lyrics Offset: Off for Custom Lyrics (off)`.
-- **Delete Custom.** Run `$V press "Lyric Timing Editor" "Delete Custom…"`; a confirmation names what goes. Confirm it with `$V press "Lyric Timing Editor" Delete`. The file is gone and the offset line reads `Lyrics Offset: 0.0s (off)`.
+- **Delete Custom.** Run `$V press "Lyric Timing Editor" "Delete Custom…"`; a confirmation names what goes. Confirm it with `$V press "Lyric Timing Editor" Delete`. The file is gone and the offset line reads `Lyrics Offset: 0.00s (off)`.
 
 ## Gotchas
 

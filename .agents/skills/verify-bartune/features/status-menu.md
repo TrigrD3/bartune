@@ -8,7 +8,7 @@ The `music.note` item in the menu bar opens BarTune's only menu: the current tra
 - `menu-transport` offers Play or Pause (titled by the playback state), Next Track and Previous Track.
 - `menu-show-lyrics` toggles the overlay; checked while lyrics show.
 - `menu-hover` picks the Hover Mode: `Cursor Spotlight` or `Hide Entire Bar`, one checked.
-- `menu-offset` shows `Lyrics Offset: <±n.n>s` and changes it with `Lyrics 0.5s Earlier`, `Lyrics 0.5s Later` and `Reset Offset`.
+- `menu-offset` shows `Lyrics Offset: <seconds to two decimals>` (`0.00s`, `+0.05s`, `-0.50s`) and changes it with `Lyrics 0.5s Earlier`, `Lyrics 0.5s Later` and `Reset Offset`.
 - `menu-resync` offers `Re-sync Audio…`, enabled only while audio sync is on for the current track.
 - `menu-windows` opens Settings (`Settings…`) and the editor (`Edit Lyric Timing…`).
 - `menu-quit` quits with `Quit BarTune`.
@@ -24,9 +24,9 @@ Preconditions:
 
 - Baseline from the [map](./README.md); `$V doctor` shows `menu track: BarTune Dev — Verify Fixture`.
 
-- **Read the menu.** Run `$V menu`. The first line is `BarTune Dev — Verify Fixture (off)`, then `Pause`, `Next Track`, `Previous Track`, `✓ Show Lyrics`, `Hover Mode` with `✓ Cursor Spotlight` indented, `Lyrics Offset: 0.0s (off)`, the offset items, `Re-sync Audio… (off)`, `Edit Lyric Timing…`, `Settings…`, `Quit BarTune`.
+- **Read the menu.** Run `$V menu`. The first line is `BarTune Dev — Verify Fixture (off)`, then `Pause`, `Next Track`, `Previous Track`, `✓ Show Lyrics`, `Hover Mode` with `✓ Cursor Spotlight` indented, `Lyrics Offset: 0.00s (off)`, the offset items, `Re-sync Audio… (off)`, `Edit Lyric Timing…`, `Settings…`, `Quit BarTune`.
 - **See the open menu.** Run `$V open-menu`, `$V shot status-menu-open menu`, then `$V close-menu`. The screenshot shows the items `$V menu` listed.
-- **Nudge the offset.** Run `$V click "Lyrics 0.5s Later"`, then `$V menu`. The offset line reads `Lyrics Offset: -0.5s (off)` (later lyrics subtract from the lookup time). Run `$V click "Reset Offset"`; it reads `Lyrics Offset: 0.0s (off)` again.
+- **Nudge the offset.** Run `$V click "Lyrics 0.5s Later"`, then `$V menu`. The offset line reads `Lyrics Offset: -0.50s (off)` (later lyrics subtract from the lookup time). Run `$V click "Reset Offset"`; it reads `Lyrics Offset: 0.00s (off)` again.
 - **Hide lyrics.** Run `$V shot status-menu-lyrics-on`, then `$V click "Show Lyrics"`. `$V menu` shows `Show Lyrics` without `✓`, and `$V shot status-menu-lyrics-off` fails with `no on-screen 'overlay' window`. Run `$V click "Show Lyrics"` again to restore it.
 - **Hover Mode.** Run `$V click "Hover Mode" "Hide Entire Bar"`. `$V menu` shows `✓ Hide Entire Bar` under `Hover Mode`.
 - **Open the windows.** Run `$V click "Settings…"`; `$V windows` lists a window titled `General`. Run `$V click "Edit Lyric Timing…"`; `$V windows` lists `Lyric Timing Editor`.
