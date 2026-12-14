@@ -1724,6 +1724,8 @@ struct AudioCapturePermissionInfo: Equatable, Sendable {
 
 enum MenuBarPetSettingsCopy {
     static let previewLabel = "Sample preview · 2× size (24 pt menu bar)"
+    static let iconSpaceLabel = "Space for Icons"
+    static let iconSpaceHelper = "The pet stays out of this space at the right of the menu bar. Raise it if the pet covers your icons. With no room left, the pet hides; lower it to bring the pet back."
 
     static func footer(
         showPet: Bool,
@@ -1781,6 +1783,23 @@ struct MenuBarPetSettingsSection: View {
                     }
                 }
                 .pickerStyle(.segmented)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(MenuBarPetSettingsCopy.iconSpaceLabel)
+                        Spacer()
+                        Text(SettingsAccessibility.pointsValue(state.menuBarPetStatusAreaWidth))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $state.menuBarPetStatusAreaWidth, in: LyricsState.menuBarPetStatusAreaWidthRange, step: 20)
+                        .accessibilityLabel(MenuBarPetSettingsCopy.iconSpaceLabel)
+                        .accessibilityValue(SettingsAccessibility.pointsValue(state.menuBarPetStatusAreaWidth))
+                    Text(MenuBarPetSettingsCopy.iconSpaceHelper)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 if !state.showEqualizer {
                     Picker("Motion", selection: $state.visualizerMotion) {

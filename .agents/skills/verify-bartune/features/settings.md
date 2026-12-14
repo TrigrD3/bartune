@@ -7,7 +7,7 @@ The Settings window has a sidebar of seven tabs and is titled with the selected 
 - `settings-open` opens the window from the status menu (`Settings…`), on the last selected tab (`General` in a new run).
 - `settings-tabs` switches tabs from the sidebar; the window title follows.
 - `settings-general` holds startup, media sources and Automation permissions, display and hover behaviour.
-- `settings-appearance` holds theme, sung text colour, bar (opacity, corner radius, `Show Track Title in Bar`, `Show Elapsed Time`), text and visualizer settings (Show, Animate, Motion `Animated` / `Reacts to Music` with its status, Style, Color, Width).
+- `settings-appearance` holds theme, sung text colour, bar (opacity, corner radius, `Show Track Title in Bar`, `Show Elapsed Time`), text and visualizer settings (Show, Animate, Motion `Animated` / `Reacts to Music` with its status, Style, Color, Width), and Menu Bar Pet (`Show Menu Bar Pet`, then its preview, Pet, `Space for Icons` and Motion).
 - `settings-animation` holds the karaoke sweep, line transitions and smoothness.
 - `settings-lyrics` holds translation, romanization, the per-track lyrics offset and the `Open Editor…` button.
 - `settings-audio-sync` turns audio sync on and manages its models.

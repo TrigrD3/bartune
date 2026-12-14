@@ -899,6 +899,14 @@ final class MenuBarPetIntegrationTests: XCTestCase {
 
         ud.set("invalid-character", forKey: "bartune.menuBarPetCharacter")
         XCTAssertEqual(LyricsState(userDefaults: ud).menuBarPetCharacter, .cat)
+
+        XCTAssertEqual(initial.menuBarPetStatusAreaWidth, 400)
+        initial.menuBarPetStatusAreaWidth = 620
+        XCTAssertEqual(LyricsState(userDefaults: ud).menuBarPetStatusAreaWidth, 620)
+        ud.set(5000.0, forKey: "bartune.menuBarPetStatusAreaWidth")
+        XCTAssertEqual(LyricsState(userDefaults: ud).menuBarPetStatusAreaWidth, 800)
+        ud.set(-40.0, forKey: "bartune.menuBarPetStatusAreaWidth")
+        XCTAssertEqual(LyricsState(userDefaults: ud).menuBarPetStatusAreaWidth, 0)
     }
 
     func testCaptureConditionsAllowStandalonePetInReactsToMusicWithoutPromptingInAnimated() {
@@ -1088,7 +1096,7 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         XCTAssertTrue(MenuBarPetWindowController.isFullscreenHidden(hideInFullscreen: true, screen: screenMetrics))
         XCTAssertFalse(MenuBarPetWindowController.isFullscreenHidden(hideInFullscreen: false, screen: screenMetrics))
 
-        let fallback = MenuBarPetWindowController.computeTrack(screen: nil)
+        let fallback = MenuBarPetWindowController.computeTrack(screen: nil, statusAreaWidth: 400)
         XCTAssertEqual(fallback.segments.count, 1)
 
         controller.tearDown()
@@ -1224,6 +1232,69 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         await assertStaysTrue(for: .milliseconds(50)) { pet.blockedLyricsFrame == nil }
     }
 
+    func testComputeTrackKeepsThePetOutOfTheStatusAreaZone() throws {
+        let petWidth = MenuBarWalkTrack.spriteSize.width
+        let margin = MenuBarWalkTrack.blockedFrameMargin
+
+        let flat = MenuBarPetWindowController.PetScreenMetrics(
+            frame: NSRect(x: 1440, y: 0, width: 1280, height: 800),
+            visibleFrame: NSRect(x: 1440, y: 0, width: 1280, height: 776)
+        )
+        let flatSegment = try XCTUnwrap(
+            MenuBarPetWindowController.computeTrack(screen: flat, statusAreaWidth: 560).segments.last
+        )
+        XCTAssertEqual(flatSegment.maxX, 1280 - 560 - margin - petWidth, accuracy: 0.001)
+
+        let fullSegment = try XCTUnwrap(
+            MenuBarPetWindowController.computeTrack(screen: flat, statusAreaWidth: 0).segments.last
+        )
+        XCTAssertEqual(fullSegment.maxX, 1280 - MenuBarWalkTrack.trailingEdgeInset - petWidth, accuracy: 0.001)
+
+        let notched = MenuBarPetWindowController.PetScreenMetrics(
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 945),
+            auxiliaryTopLeftArea: NSRect(x: 0, y: 945, width: 662, height: 37),
+            auxiliaryTopRightArea: NSRect(x: 850, y: 945, width: 662, height: 37)
+        )
+        let notchedTrack = MenuBarPetWindowController.computeTrack(screen: notched, statusAreaWidth: 400)
+        XCTAssertEqual(notchedTrack.segments.count, 2)
+        let left = try XCTUnwrap(notchedTrack.segments.first)
+        XCTAssertEqual(left.maxX, 662 - MenuBarWalkTrack.notchEdgePadding - petWidth, accuracy: 0.001)
+        let right = try XCTUnwrap(notchedTrack.segments.last)
+        XCTAssertEqual(right.minX, 850 + MenuBarWalkTrack.notchEdgePadding, accuracy: 0.001)
+        XCTAssertEqual(right.maxX, 1512 - 400 - margin - petWidth, accuracy: 0.001)
+    }
+
+    func testMenuBarPetWindowControllerFollowsTheSpaceForIconsSetting() async throws {
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
+        state.menuBarPetStatusAreaWidth = 300
+        let pet = MenuBarPetWindowController(
+            state: state,
+            panelFactory: { [self] in makeTestPanel($0) },
+            screenMetricsProvider: { _ in
+                MenuBarPetWindowController.PetScreenMetrics(
+                    frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                    visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 876)
+                )
+            },
+            workspaceNotificationCenter: NotificationCenter(),
+            notificationCenter: NotificationCenter(),
+            reduceMotionProvider: { false }
+        )
+        func walkEnd() -> CGFloat? { pet.currentTrack.segments.last?.maxX }
+        let petWidth = MenuBarWalkTrack.spriteSize.width
+        let margin = MenuBarWalkTrack.blockedFrameMargin
+
+        let initialEnd = try XCTUnwrap(walkEnd())
+        XCTAssertEqual(initialEnd, 1440 - 300 - margin - petWidth, accuracy: 0.001)
+        await assertStaysTrue(for: .milliseconds(50)) { walkEnd() == initialEnd }
+
+        state.menuBarPetStatusAreaWidth = 700
+        await waitUntil { walkEnd().map { abs($0 - (1440 - 700 - margin - petWidth)) < 0.001 } ?? false }
+
+        pet.tearDown()
+    }
+
     func testMenuBarPetPreviewHostViewAnimatesAndTearsDownCleanly() throws {
         let store = VisualizerLevelStore()
         let host = MenuBarPetPreviewHostView(frame: NSRect(x: 0, y: 0, width: 280, height: 40))
@@ -1274,6 +1345,49 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(host.timer).timeInterval, 1.0 / 15.0, accuracy: 0.0001)
         host.tearDown()
         XCTAssertFalse(host.isTimerRunning)
+    }
+
+    func testPetSettingsShowTheSpaceForIconsSliderOnlyWhileThePetIsOn() async {
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
+        state.showMenuBarPet = true
+        state.showEqualizer = true
+        let hosting = NSHostingView(
+            rootView: Form { MenuBarPetSettingsSection(state: state, isAppearanceSelected: false) }.formStyle(.grouped)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 900),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hosting
+        defer { window.contentView = nil }
+
+        func allViews() -> [NSView] {
+            hosting.layoutSubtreeIfNeeded()
+            func walk(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(walk) }
+            return walk(hosting)
+        }
+        func sliders() -> [NSView] {
+            allViews().filter {
+                $0 is NSSlider || (String(describing: type(of: $0)) == "_FocusRingView" && $0.frame.height <= 24)
+            }
+        }
+        if await !waitUntil({ sliders().count == 1 }) {
+            XCTFail("views: " + allViews().map { String(describing: type(of: $0)).prefix(48) }.joined(separator: ", "))
+        }
+        XCTAssertGreaterThan(sliders().first?.frame.width ?? 0, 200)
+
+        state.showMenuBarPet = false
+        await waitUntil { sliders().isEmpty }
+    }
+
+    func testSpaceForIconsHelperSaysThePetHidesWithNoRoomLeft() {
+        XCTAssertEqual(
+            MenuBarPetSettingsCopy.iconSpaceHelper,
+            "The pet stays out of this space at the right of the menu bar. "
+                + "Raise it if the pet covers your icons. With no room left, the pet hides; lower it to bring the pet back."
+        )
     }
 
     func testSettingsCopyAndSectionHideSubRowsAndFooterWhenPetIsOff() throws {
