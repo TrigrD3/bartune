@@ -89,8 +89,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         appUpdater.confirmBeforeInstall = { [weak self] in
             self?.lyricTimingEditorController?.confirmDiscardUnsavedChangesIfNeeded() ?? true
         }
-        overlayController = OverlayWindowController(state: state, trackedMenu: statusItem?.menu)
-        menuBarPetController = MenuBarPetWindowController(state: state)
+        let overlay = OverlayWindowController(state: state, trackedMenu: statusItem?.menu)
+        overlayController = overlay
+        menuBarPetController = MenuBarPetWindowController(state: state, overlayController: overlay)
         settingsController = SettingsWindowController(
             state: state,
             cacheRemover: OfflineCacheRemover(

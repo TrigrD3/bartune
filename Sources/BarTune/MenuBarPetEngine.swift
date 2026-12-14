@@ -17,55 +17,104 @@ struct MenuBarWalkTrack: Equatable, Sendable {
     static let appleLogoInset: CGFloat = 38
     static let trailingEdgeInset: CGFloat = 12
     static let notchEdgePadding: CGFloat = 4
+    /// Visual breathing room kept between the pet and any blocked menu bar region (such as the lyrics pill).
+    static let blockedFrameMargin: CGFloat = 8
 
     let windowFrame: CGRect
     let segments: [MenuBarWalkSegment]
 
-    /// Computes walkable menu bar segments for notched (left + right of notch) and non-notched displays.
+    /// Computes walkable menu bar segments for notched (left + right of notch) and non-notched displays,
+    /// subtracting any blocked screen-coordinate frames (such as the visible lyrics overlay).
     static func make(
         screenFrame: CGRect,
         visibleFrame: CGRect,
         auxiliaryTopLeftArea: CGRect?,
         auxiliaryTopRightArea: CGRect?,
-        petWidth: CGFloat = spriteSize.width
+        petWidth: CGFloat = spriteSize.width,
+        blockedFrames: [CGRect] = [],
+        blockedMargin: CGFloat = blockedFrameMargin
     ) -> MenuBarWalkTrack {
+        let windowFrame: CGRect
+        let baseSpaces: [(minX: CGFloat, maxX: CGFloat)]
+
         if let leftArea = auxiliaryTopLeftArea, let rightArea = auxiliaryTopRightArea {
             let barBottom = min(leftArea.minY, rightArea.minY)
             let barTop = max(leftArea.maxY, rightArea.maxY)
-            let windowFrame = CGRect(
+            windowFrame = CGRect(
                 x: screenFrame.minX,
                 y: barBottom,
                 width: screenFrame.width,
                 height: max(20, barTop - barBottom)
             )
-            var segments: [MenuBarWalkSegment] = []
+            var notchedSpaces: [(minX: CGFloat, maxX: CGFloat)] = []
             let leftMinX = leftArea.minX - screenFrame.minX + appleLogoInset
-            let leftMaxX = leftArea.maxX - screenFrame.minX - petWidth - notchEdgePadding
-            if leftMaxX >= leftMinX {
-                segments.append(MenuBarWalkSegment(minX: leftMinX, maxX: leftMaxX))
+            let leftMaxX = leftArea.maxX - screenFrame.minX - notchEdgePadding
+            if leftMaxX - leftMinX >= petWidth {
+                notchedSpaces.append((leftMinX, leftMaxX))
             }
             let rightMinX = rightArea.minX - screenFrame.minX + notchEdgePadding
-            let rightMaxX = rightArea.maxX - screenFrame.minX - petWidth - trailingEdgeInset
-            if rightMaxX >= rightMinX {
-                segments.append(MenuBarWalkSegment(minX: rightMinX, maxX: rightMaxX))
+            let rightMaxX = rightArea.maxX - screenFrame.minX - trailingEdgeInset
+            if rightMaxX - rightMinX >= petWidth {
+                notchedSpaces.append((rightMinX, rightMaxX))
             }
-            let fallbackMax = max(appleLogoInset, screenFrame.width - petWidth - trailingEdgeInset)
-            let resolved = segments.isEmpty ? [MenuBarWalkSegment(minX: appleLogoInset, maxX: fallbackMax)] : segments
-            return MenuBarWalkTrack(windowFrame: windowFrame, segments: resolved)
+            let fallbackMaxX = max(appleLogoInset + petWidth, screenFrame.width - trailingEdgeInset)
+            baseSpaces = notchedSpaces.isEmpty ? [(appleLogoInset, fallbackMaxX)] : notchedSpaces
+        } else {
+            let barHeight = max(24, screenFrame.maxY - visibleFrame.maxY)
+            windowFrame = CGRect(
+                x: screenFrame.minX,
+                y: screenFrame.maxY - barHeight,
+                width: screenFrame.width,
+                height: barHeight
+            )
+            let maxX = max(appleLogoInset + petWidth, screenFrame.width - trailingEdgeInset)
+            baseSpaces = [(appleLogoInset, maxX)]
         }
 
-        let barHeight = max(24, screenFrame.maxY - visibleFrame.maxY)
-        let windowFrame = CGRect(
-            x: screenFrame.minX,
-            y: screenFrame.maxY - barHeight,
-            width: screenFrame.width,
-            height: barHeight
-        )
-        let maxX = max(appleLogoInset, screenFrame.width - petWidth - trailingEdgeInset)
-        return MenuBarWalkTrack(
-            windowFrame: windowFrame,
-            segments: [MenuBarWalkSegment(minX: appleLogoInset, maxX: maxX)]
-        )
+        let blockedIntervals = blockedFrames.compactMap { rect -> (minX: CGFloat, maxX: CGFloat)? in
+            guard !rect.isNull, rect.width > 0, rect.height > 0,
+                  rect.maxY > windowFrame.minY, rect.minY < windowFrame.maxY
+            else { return nil }
+            return (
+                minX: rect.minX - screenFrame.minX - blockedMargin,
+                maxX: rect.maxX - screenFrame.minX + blockedMargin
+            )
+        }
+
+        let segments = segmentsFromSpaces(baseSpaces, subtracting: blockedIntervals, petWidth: petWidth)
+        return MenuBarWalkTrack(windowFrame: windowFrame, segments: segments)
+    }
+
+    private static func segmentsFromSpaces(
+        _ spaces: [(minX: CGFloat, maxX: CGFloat)],
+        subtracting blockedIntervals: [(minX: CGFloat, maxX: CGFloat)],
+        petWidth: CGFloat
+    ) -> [MenuBarWalkSegment] {
+        var remaining = spaces
+        for blocked in blockedIntervals {
+            var next: [(minX: CGFloat, maxX: CGFloat)] = []
+            for space in remaining {
+                if blocked.maxX <= space.minX || blocked.minX >= space.maxX {
+                    next.append(space)
+                } else {
+                    if blocked.minX > space.minX {
+                        next.append((space.minX, blocked.minX))
+                    }
+                    if blocked.maxX < space.maxX {
+                        next.append((blocked.maxX, space.maxX))
+                    }
+                }
+            }
+            remaining = next
+        }
+
+        let fitting = remaining.compactMap { space -> MenuBarWalkSegment? in
+            let maxOriginX = space.maxX - petWidth
+            guard maxOriginX >= space.minX else { return nil }
+            return MenuBarWalkSegment(minX: space.minX, maxX: maxOriginX)
+        }
+        let comfortable = fitting.filter { ($0.maxX - $0.minX) >= petWidth }
+        return comfortable.isEmpty ? fitting : comfortable
     }
 
     /// Compact single-segment track for the live preview strip in Settings.
@@ -150,10 +199,20 @@ struct MenuBarPetEngine: Equatable, Sendable {
     mutating func advance(dt rawDT: Double, input: MenuBarPetInput) -> MenuBarPetRenderState {
         let dt = min(0.2, max(0, rawDT))
         let segments = input.track.segments
-        segmentIndex = min(max(0, segmentIndex), max(0, segments.count - 1))
-        let activeSegment = segments[segmentIndex]
-        if behavior != .crossingNotch {
-            x = min(activeSegment.maxX, max(activeSegment.minX, x))
+        guard !segments.isEmpty else {
+            behavior = .sleeping
+            beatEnvelope = 0
+            phaseElapsed = 0
+            return MenuBarPetRenderState(
+                x: x,
+                hopOffsetY: 0,
+                scaleX: 1,
+                scaleY: 1,
+                opacity: 0,
+                pose: .sleep,
+                facingLeft: facingLeft,
+                behavior: .sleeping
+            )
         }
 
         silenceElapsed = (input.usesLiveAudio && input.levels.loudness < Self.silentLoudnessThreshold) ? (silenceElapsed + dt) : 0
@@ -162,6 +221,7 @@ struct MenuBarPetEngine: Equatable, Sendable {
             behavior = .sleeping
             beatEnvelope = 0
             phaseElapsed = 0
+            relocateToNearestValidPosition(in: segments)
             return MenuBarPetRenderState(
                 x: x,
                 hopOffsetY: 0,
@@ -172,6 +232,15 @@ struct MenuBarPetEngine: Equatable, Sendable {
                 facingLeft: facingLeft,
                 behavior: .sleeping
             )
+        }
+
+        if behavior == .crossingNotch {
+            if !segments.indices.contains(notchFromSegment) || !segments.indices.contains(notchToSegment) {
+                behavior = .walking
+                relocateToNearestValidPosition(in: segments)
+            }
+        } else {
+            relocateToNearestValidPosition(in: segments)
         }
 
         if behavior == .sleeping {
@@ -239,22 +308,24 @@ struct MenuBarPetEngine: Equatable, Sendable {
         }
     }
 
-    private mutating func stepNotchCrossing(dt: Double, segments: [MenuBarWalkSegment]) -> MenuBarPetRenderState {
-        guard let fromSeg = segments.indices.contains(notchFromSegment) ? segments[notchFromSegment] : nil,
-              let toSeg = segments.indices.contains(notchToSegment) ? segments[notchToSegment] : nil
-        else {
-            behavior = .walking
-            return MenuBarPetRenderState(
-                x: x,
-                hopOffsetY: 0,
-                scaleX: 1,
-                scaleY: 1,
-                opacity: 1,
-                pose: .walkA,
-                facingLeft: facingLeft,
-                behavior: .walking
-            )
+    private mutating func relocateToNearestValidPosition(in segments: [MenuBarWalkSegment]) {
+        var bestIndex = 0
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for (index, seg) in segments.enumerated() {
+            let distance = max(0, max(seg.minX - x, x - seg.maxX))
+            if distance < bestDistance {
+                bestDistance = distance
+                bestIndex = index
+            }
         }
+        segmentIndex = bestIndex
+        let seg = segments[bestIndex]
+        x = min(seg.maxX, max(seg.minX, x))
+    }
+
+    private mutating func stepNotchCrossing(dt: Double, segments: [MenuBarWalkSegment]) -> MenuBarPetRenderState {
+        let fromSeg = segments[notchFromSegment]
+        let toSeg = segments[notchToSegment]
         notchCrossElapsed += dt
         let progress = min(1.0, notchCrossElapsed / Self.notchCrossDuration)
         let movingRight = notchToSegment > notchFromSegment

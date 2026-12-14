@@ -354,6 +354,307 @@ final class MenuBarPetEngineTests: XCTestCase {
         let recovered = notchEngine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: narrow))
         XCTAssertEqual(recovered.behavior, .walking)
     }
+
+    func testTrackSubtractsBlockedLyricsOnNonNotchedAndNotchedScreensAndFiltersSlivers() throws {
+        let petWidth = MenuBarWalkTrack.spriteSize.width
+        let margin = MenuBarWalkTrack.blockedFrameMargin
+
+        // Non-notched 1440x900 with standard left lyrics pill (38 ..< 604.8).
+        let leftLyrics = CGRect(x: 38, y: 877, width: 566.8, height: 22)
+        let nonNotchedBlocked = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            blockedFrames: [leftLyrics]
+        )
+        XCTAssertEqual(nonNotchedBlocked.segments.count, 1)
+        let rightOnly = try XCTUnwrap(nonNotchedBlocked.segments.first)
+        XCTAssertEqual(rightOnly.minX, leftLyrics.maxX + margin, accuracy: 0.001)
+        XCTAssertEqual(rightOnly.maxX, 1440 - petWidth - MenuBarWalkTrack.trailingEdgeInset, accuracy: 0.001)
+
+        // Middle blocked pill splits a non-notched bar into two walkable segments.
+        let middleLyrics = CGRect(x: 400, y: 877, width: 300, height: 22)
+        let splitTrack = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            blockedFrames: [middleLyrics]
+        )
+        XCTAssertEqual(splitTrack.segments.count, 2)
+        let splitLeft = try XCTUnwrap(splitTrack.segments.first)
+        let splitRight = try XCTUnwrap(splitTrack.segments.dropFirst().first)
+        XCTAssertEqual(splitLeft.minX, MenuBarWalkTrack.appleLogoInset, accuracy: 0.001)
+        XCTAssertEqual(splitLeft.maxX, middleLyrics.minX - margin - petWidth, accuracy: 0.001)
+        XCTAssertEqual(splitRight.minX, middleLyrics.maxX + margin, accuracy: 0.001)
+
+        // Sliver narrower than petWidth * 2 is dropped when a wider segment exists.
+        // Left space is [38, 66 - 8 = 58] -> width 20 (fits petWidth=18, but < 36), right space is wide.
+        let sliverLeftTrack = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            blockedFrames: [CGRect(x: 66, y: 877, width: 200, height: 22)]
+        )
+        XCTAssertEqual(sliverLeftTrack.segments.count, 1)
+        let sliverOnly = try XCTUnwrap(sliverLeftTrack.segments.first)
+        XCTAssertEqual(sliverOnly.minX, 266 + margin, accuracy: 0.001)
+
+        // Sliver strictly narrower than petWidth is always dropped, while a single [petWidth, petWidth * 2) fallback survives.
+        // Left space [38, 48] = 10 pt (< 18 -> dropped); right space [1404, 1428] = 24 pt (18 <= 24 < 36 -> fallback kept).
+        let narrowFallbackTrack = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            blockedFrames: [CGRect(x: 56, y: 877, width: 1340, height: 22)]
+        )
+        XCTAssertEqual(narrowFallbackTrack.segments.count, 1)
+        let narrowOnly = try XCTUnwrap(narrowFallbackTrack.segments.first)
+        XCTAssertEqual(narrowOnly.minX, 1404, accuracy: 0.001)
+        XCTAssertEqual(narrowOnly.maxX, 1428 - petWidth, accuracy: 0.001)
+
+        // Zero walkable space when blocked frame covers the whole menu bar.
+        let fullyBlocked = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            blockedFrames: [CGRect(x: 0, y: 876, width: 1440, height: 24)]
+        )
+        XCTAssertTrue(fullyBlocked.segments.isEmpty)
+
+        // Empty or vertically non-overlapping (other display) blocked frames are ignored.
+        let ignoredBlocked = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            blockedFrames: [
+                .null,
+                CGRect(x: 38, y: 877, width: 0, height: 22),
+                CGRect(x: 38, y: 1200, width: 500, height: 22),
+            ]
+        )
+        XCTAssertEqual(ignoredBlocked.segments, nonNotchedTrack.segments)
+
+        // Notched display with full left-of-notch lyrics pill keeps only right-of-notch segment.
+        let notchedFullLeft = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 945),
+            auxiliaryTopLeftArea: CGRect(x: 0, y: 945, width: 650, height: 37),
+            auxiliaryTopRightArea: CGRect(x: 862, y: 945, width: 650, height: 37),
+            blockedFrames: [CGRect(x: 38, y: 947, width: 606, height: 33)]
+        )
+        XCTAssertEqual(notchedFullLeft.segments.count, 1)
+        let notchedRightOnly = try XCTUnwrap(notchedFullLeft.segments.first)
+        XCTAssertGreaterThan(notchedRightOnly.minX, 862)
+
+        // Notched display with narrower lyrics pill keeps both the gap before the notch and right-of-notch.
+        let notchedPartialLeft = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 945),
+            auxiliaryTopLeftArea: CGRect(x: 0, y: 945, width: 650, height: 37),
+            auxiliaryTopRightArea: CGRect(x: 862, y: 945, width: 650, height: 37),
+            blockedFrames: [CGRect(x: 38, y: 947, width: 260, height: 33)]
+        )
+        XCTAssertEqual(notchedPartialLeft.segments.count, 2)
+        let notchedGap = try XCTUnwrap(notchedPartialLeft.segments.first)
+        let notchedRight = try XCTUnwrap(notchedPartialLeft.segments.dropFirst().first)
+        XCTAssertEqual(notchedGap.minX, 298 + margin, accuracy: 0.001)
+        XCTAssertLessThan(notchedGap.maxX, 650)
+        XCTAssertGreaterThan(notchedRight.minX, 862)
+
+        // Secondary monitor with non-zero screenFrame.minX maps screen coords into local window coords.
+        let secondaryBlocked = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 1440, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 1440, y: 0, width: 1440, height: 876),
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            blockedFrames: [CGRect(x: 1478, y: 877, width: 560, height: 22)]
+        )
+        XCTAssertEqual(secondaryBlocked.segments.count, 1)
+        let secondaryOnly = try XCTUnwrap(secondaryBlocked.segments.first)
+        XCTAssertEqual(secondaryOnly.minX, 38 + 560 + margin, accuracy: 0.001)
+    }
+
+    func testMultiHundredTickSimulationNeverOverlapsBlockedLyricsAcrossTurnsAndHops() {
+        let petWidth = MenuBarWalkTrack.spriteSize.width
+        let margin = MenuBarWalkTrack.blockedFrameMargin
+
+        // Single right-hand segment beside left lyrics pill.
+        let leftLyrics = CGRect(x: 38, y: 877, width: 566, height: 22)
+        let rightTrack = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            blockedFrames: [leftLyrics]
+        )
+        var engine = MenuBarPetEngine()
+        var sawRightward = false
+        var sawLeftward = false
+        var bouncedOffLyricsBoundary = false
+        for _ in 0..<2400 {
+            let state = engine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: rightTrack))
+            let petMinX = state.x
+            let petMaxX = state.x + petWidth
+            XCTAssertTrue(
+                petMaxX <= leftLyrics.minX - margin + 0.001 || petMinX >= leftLyrics.maxX + margin - 0.001,
+                "Pet [\(petMinX), \(petMaxX)] overlapped blocked lyrics [\(leftLyrics.minX), \(leftLyrics.maxX)]"
+            )
+            if state.facingLeft {
+                sawLeftward = true
+            } else {
+                sawRightward = true
+                if sawLeftward {
+                    bouncedOffLyricsBoundary = true
+                }
+            }
+        }
+        XCTAssertTrue(sawRightward)
+        XCTAssertTrue(sawLeftward)
+        XCTAssertTrue(bouncedOffLyricsBoundary)
+
+        // Two segments separated by a blocked lyrics pill in the middle: hops never enter the blocked range.
+        let centerLyrics = CGRect(x: 200, y: 877, width: 220, height: 22)
+        let splitTrack = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 640, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 640, height: 876),
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            blockedFrames: [centerLyrics]
+        )
+        XCTAssertEqual(splitTrack.segments.count, 2)
+        var hopEngine = MenuBarPetEngine()
+        var visitedLeft = false
+        var visitedRight = false
+        for _ in 0..<600 {
+            let state = hopEngine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: splitTrack))
+            let petMinX = state.x
+            let petMaxX = state.x + petWidth
+            XCTAssertTrue(
+                petMaxX <= centerLyrics.minX - margin + 0.001 || petMinX >= centerLyrics.maxX + margin - 0.001,
+                "Hopping pet [\(petMinX), \(petMaxX)] overlapped blocked lyrics [\(centerLyrics.minX), \(centerLyrics.maxX)]"
+            )
+            if hopEngine.segmentIndex == 0 { visitedLeft = true }
+            if hopEngine.segmentIndex == 1 { visitedRight = true }
+        }
+        XCTAssertTrue(visitedLeft)
+        XCTAssertTrue(visitedRight)
+    }
+
+    func testDynamicRelocationWhenLyricsAppearWidenHideAndWhenNoSpaceRemains() {
+        let petWidth = MenuBarWalkTrack.spriteSize.width
+        let margin = MenuBarWalkTrack.blockedFrameMargin
+
+        // Walk pet into the left region while lyrics are hidden.
+        var engine = MenuBarPetEngine()
+        for _ in 0..<40 {
+            _ = engine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: nonNotchedTrack))
+        }
+        XCTAssertLessThan(engine.x, 300)
+
+        // Lyrics appear over the pet -> immediate relocation clear of the lyrics pill on dt = 0.
+        let leftLyrics = CGRect(x: 38, y: 877, width: 566, height: 22)
+        let blockedTrack = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            blockedFrames: [leftLyrics]
+        )
+        let relocated = engine.advance(dt: 0, input: MenuBarPetInput(isPlaying: true, track: blockedTrack))
+        XCTAssertGreaterThanOrEqual(relocated.x, leftLyrics.maxX + margin - 0.001)
+
+        // Lyrics widen further while paused/sleeping -> sleeping pet still relocates clear of lyrics.
+        let widerLyrics = CGRect(x: 38, y: 877, width: 760, height: 22)
+        let widerBlockedTrack = MenuBarWalkTrack.make(
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+            auxiliaryTopLeftArea: nil,
+            auxiliaryTopRightArea: nil,
+            blockedFrames: [widerLyrics]
+        )
+        let sleepingRelocated = engine.advance(dt: 0, input: MenuBarPetInput(isPlaying: false, track: widerBlockedTrack))
+        XCTAssertEqual(sleepingRelocated.behavior, .sleeping)
+        XCTAssertGreaterThanOrEqual(sleepingRelocated.x, widerLyrics.maxX + margin - 0.001)
+
+        // Nearest-segment selection when lyrics split a bar around the pet's current X.
+        var splitEngine = MenuBarPetEngine()
+        let singleNearRight = MenuBarWalkTrack(
+            windowFrame: CGRect(x: 0, y: 876, width: 1440, height: 24),
+            segments: [MenuBarWalkSegment(minX: 590, maxX: 610)]
+        )
+        _ = splitEngine.advance(dt: 0, input: MenuBarPetInput(isPlaying: true, track: singleNearRight))
+        XCTAssertEqual(splitEngine.x, 590, accuracy: 0.001)
+
+        let splitAroundPet = MenuBarWalkTrack(
+            windowFrame: CGRect(x: 0, y: 876, width: 1440, height: 24),
+            segments: [
+                MenuBarWalkSegment(minX: 38, maxX: 250),
+                MenuBarWalkSegment(minX: 660, maxX: 1410),
+            ]
+        )
+        let nearest = splitEngine.advance(dt: 0, input: MenuBarPetInput(isPlaying: true, track: splitAroundPet))
+        XCTAssertEqual(splitEngine.segmentIndex, 1)
+        XCTAssertEqual(nearest.x, 660, accuracy: 0.001)
+
+        // Pet already inside the second segment stays put without jumping when a split occurs to its left.
+        var stayEngine = MenuBarPetEngine()
+        _ = stayEngine.advance(
+            dt: 0,
+            input: MenuBarPetInput(
+                isPlaying: true,
+                track: MenuBarWalkTrack(
+                    windowFrame: CGRect(x: 0, y: 876, width: 1440, height: 24),
+                    segments: [MenuBarWalkSegment(minX: 900, maxX: 1410)]
+                )
+            )
+        )
+        let stayed = stayEngine.advance(dt: 0, input: MenuBarPetInput(isPlaying: true, track: splitAroundPet))
+        XCTAssertEqual(stayEngine.segmentIndex, 1)
+        XCTAssertEqual(stayed.x, 900, accuracy: 0.001)
+
+        // Mid-crossing recovery when the destination segment vanishes due to newly appeared lyrics.
+        let twoSeg = MenuBarWalkTrack(
+            windowFrame: CGRect(x: 0, y: 945, width: 600, height: 37),
+            segments: [
+                MenuBarWalkSegment(minX: 40, maxX: 60),
+                MenuBarWalkSegment(minX: 300, maxX: 500),
+            ]
+        )
+        var crossingEngine = MenuBarPetEngine()
+        for _ in 0..<30 {
+            _ = crossingEngine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: twoSeg))
+            if crossingEngine.behavior == .crossingNotch { break }
+        }
+        XCTAssertEqual(crossingEngine.behavior, .crossingNotch)
+        let rightOnlyTrack = MenuBarWalkTrack(
+            windowFrame: CGRect(x: 0, y: 945, width: 600, height: 37),
+            segments: [MenuBarWalkSegment(minX: 300, maxX: 500)]
+        )
+        let recovered = crossingEngine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: rightOnlyTrack))
+        XCTAssertEqual(recovered.behavior, .walking)
+        XCTAssertGreaterThanOrEqual(recovered.x, 300)
+
+        // Zero walkable space hides pet cleanly (opacity 0, sleeping) and recovers when space returns.
+        let emptyTrack = MenuBarWalkTrack(
+            windowFrame: CGRect(x: 0, y: 876, width: 1440, height: 24),
+            segments: []
+        )
+        let hidden = engine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: emptyTrack))
+        XCTAssertEqual(hidden.opacity, 0)
+        XCTAssertEqual(hidden.behavior, .sleeping)
+
+        // Restoring full track when lyrics hide allows walking back into the left region.
+        let restored = engine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: nonNotchedTrack))
+        XCTAssertEqual(restored.opacity, 1)
+        XCTAssertEqual(restored.behavior, .walking)
+        XCTAssertGreaterThanOrEqual(restored.x + petWidth, MenuBarWalkTrack.appleLogoInset + petWidth)
+    }
 }
 
 @MainActor
@@ -551,6 +852,112 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         let beforeTearDownTrack = controller.currentTrack
         appCenter.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         await assertStaysTrue(for: .milliseconds(50)) { controller.currentTrack == beforeTearDownTrack }
+    }
+
+    func testMenuBarPetWindowControllerAvoidsLiveOverlayShowHideMoveAndZeroSpace() async throws {
+        let ud = InMemoryUserDefaults()
+        let state = LyricsState(userDefaults: ud)
+        state.isEnabled = true
+        state.showMenuBarPet = true
+        state.setTrack(
+            TrackInfo(id: "spotify:track:avoid", title: "Avoid", artist: "Artist", album: "", duration: 180, artworkURL: nil),
+            lyrics: [LyricLine(id: 0, timestamp: 0, text: "First lyric line")]
+        )
+        state.updatePlayback(isPlaying: true, position: 1)
+
+        var screenFrame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var visibleFrame = NSRect(x: 0, y: 0, width: 1440, height: 876)
+        var screenQueryCount = 0
+
+        let overlay = OverlayWindowController(
+            state: state,
+            panelFactory: { [self] in makeTestPanel($0) },
+            screenMetricsProvider: { _ in
+                OverlayWindowController.OverlayScreenMetrics(frame: screenFrame, visibleFrame: visibleFrame)
+            },
+            mouseLocationProvider: { .zero },
+            workspaceNotificationCenter: NotificationCenter(),
+            menuNotificationCenter: NotificationCenter()
+        )
+        let initialOverlayFrame = try XCTUnwrap(overlay.visibleOverlayFrame)
+
+        let pet = MenuBarPetWindowController(
+            state: state,
+            overlayController: overlay,
+            panelFactory: { [self] in makeTestPanel($0) },
+            screenMetricsProvider: { _ in
+                screenQueryCount += 1
+                return MenuBarPetWindowController.PetScreenMetrics(frame: screenFrame, visibleFrame: visibleFrame)
+            },
+            workspaceNotificationCenter: NotificationCenter(),
+            notificationCenter: NotificationCenter(),
+            reduceMotionProvider: { false }
+        )
+
+        // Starts immediately clear of the visible lyrics pill.
+        XCTAssertEqual(pet.blockedLyricsFrame, initialOverlayFrame)
+        let blockedMinX = try XCTUnwrap(pet.currentTrack.segments.first?.minX)
+        XCTAssertEqual(blockedMinX, initialOverlayFrame.maxX + MenuBarWalkTrack.blockedFrameMargin, accuracy: 0.001)
+        let initialPetX = try XCTUnwrap(pet.hostView?.lastRenderState?.x)
+        XCTAssertGreaterThanOrEqual(initialPetX, blockedMinX - 0.001)
+        XCTAssertTrue(pet.isTimerRunning)
+
+        // Updating with the identical blocked frame is a no-op (zero redundant screen lookups).
+        let queriesBeforeNoOp = screenQueryCount
+        pet.updateBlockedLyricsFrame(initialOverlayFrame)
+        XCTAssertEqual(screenQueryCount, queriesBeforeNoOp)
+
+        // OverlayWindowController deduplicates redundant frame publications when nothing changed.
+        var overlayPublishCount = 0
+        let existingCallback = overlay.onVisibleOverlayFrameChange
+        overlay.onVisibleOverlayFrameChange = { frame in
+            overlayPublishCount += 1
+            existingCallback?(frame)
+        }
+        overlay.refreshVisibility()
+        XCTAssertEqual(overlayPublishCount, 0)
+
+        // Turning Show Lyrics OFF frees the full menu bar.
+        state.isEnabled = false
+        await waitUntil { pet.blockedLyricsFrame == nil }
+        XCTAssertEqual(pet.currentTrack.segments.first?.minX ?? -1, MenuBarWalkTrack.appleLogoInset, accuracy: 0.001)
+
+        // Turning Show Lyrics ON immediately moves the pet clear of the lyrics pill again.
+        state.isEnabled = true
+        await waitUntil { pet.blockedLyricsFrame == initialOverlayFrame }
+        let relocatedX = try XCTUnwrap(pet.hostView?.lastRenderState?.x)
+        XCTAssertGreaterThanOrEqual(relocatedX, initialOverlayFrame.maxX + MenuBarWalkTrack.blockedFrameMargin - 0.001)
+
+        // Resizing the display updates overlay bounds and propagates dynamically to the pet controller.
+        screenFrame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        visibleFrame = NSRect(x: 0, y: 0, width: 1920, height: 1056)
+        overlay.repositionPanel()
+        let resizedOverlayFrame = try XCTUnwrap(overlay.visibleOverlayFrame)
+        XCTAssertNotEqual(resizedOverlayFrame, initialOverlayFrame)
+        XCTAssertEqual(pet.blockedLyricsFrame, resizedOverlayFrame)
+        XCTAssertEqual(
+            pet.currentTrack.segments.first?.minX ?? -1,
+            resizedOverlayFrame.maxX + MenuBarWalkTrack.blockedFrameMargin,
+            accuracy: 0.001
+        )
+
+        // Zero walkable space hides the pet and stops its timer instead of overlapping lyrics.
+        pet.updateBlockedLyricsFrame(NSRect(x: 0, y: 1056, width: 1920, height: 24))
+        XCTAssertTrue(pet.currentTrack.segments.isEmpty)
+        XCTAssertFalse(pet.isTimerRunning)
+        XCTAssertFalse(MenuBarPetWindowController.shouldDisplayPet(showMenuBarPet: true, isHiddenByFullscreen: false, hasWalkableSpace: false))
+
+        // Clearing the full-bar block restores visibility and timer.
+        pet.updateBlockedLyricsFrame(nil)
+        XCTAssertFalse(pet.currentTrack.segments.isEmpty)
+        XCTAssertTrue(pet.isTimerRunning)
+
+        // Tearing down detaches from overlay callbacks.
+        pet.tearDown()
+        state.isEnabled = false
+        await assertStaysTrue(for: .milliseconds(50)) { pet.blockedLyricsFrame == nil }
+        state.isEnabled = true
+        await assertStaysTrue(for: .milliseconds(50)) { pet.blockedLyricsFrame == nil }
     }
 
     func testMenuBarPetPreviewHostViewAnimatesAndTearsDownCleanly() throws {

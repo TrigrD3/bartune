@@ -140,6 +140,7 @@ final class MenuBarPetWindowController {
     static let petCollectionBehavior = OverlayWindowController.overlayCollectionBehavior
 
     private let state: LyricsState
+    private weak var overlayController: OverlayWindowController?
     private let screenMetricsProvider: (OverlayDisplayPreference) -> PetScreenMetrics?
     private let workspaceNotificationCenter: NotificationCenter
     private let notificationCenter: NotificationCenter
@@ -148,6 +149,7 @@ final class MenuBarPetWindowController {
     private(set) var panel: NSPanel?
     private(set) var hostView: MenuBarPetHostView?
     private(set) var currentTrack: MenuBarWalkTrack
+    private(set) var blockedLyricsFrame: NSRect?
     private var cancellables = Set<AnyCancellable>()
     private var presentationOptionsObservation: NSKeyValueObservation?
     private var animationTimer: Timer?
@@ -158,6 +160,7 @@ final class MenuBarPetWindowController {
 
     init(
         state: LyricsState,
+        overlayController: OverlayWindowController? = nil,
         panelFactory: ((NSRect) -> NSPanel)? = nil,
         screenMetricsProvider: ((OverlayDisplayPreference) -> PetScreenMetrics?)? = nil,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
@@ -165,17 +168,25 @@ final class MenuBarPetWindowController {
         reduceMotionProvider: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     ) {
         self.state = state
+        self.overlayController = overlayController
         self.screenMetricsProvider = screenMetricsProvider ?? { preference in
             OverlayWindowController.overlayScreen(preference: preference).map(PetScreenMetrics.init(screen:))
         }
         self.workspaceNotificationCenter = workspaceNotificationCenter
         self.notificationCenter = notificationCenter
         self.reduceMotionProvider = reduceMotionProvider
-        currentTrack = Self.computeTrack(screen: self.screenMetricsProvider(state.overlayDisplayPreference))
+        blockedLyricsFrame = overlayController?.visibleOverlayFrame
+        currentTrack = Self.computeTrack(
+            screen: self.screenMetricsProvider(state.overlayDisplayPreference),
+            blockedLyricsFrame: blockedLyricsFrame
+        )
 
         setupPanel(panelFactory: panelFactory)
         observeState()
         observeSystem()
+        overlayController?.onVisibleOverlayFrameChange = { [weak self] frame in
+            self?.updateBlockedLyricsFrame(frame)
+        }
         refreshVisibilityAndTimer()
     }
 
@@ -184,8 +195,12 @@ final class MenuBarPetWindowController {
         presentationOptionsObservation?.invalidate()
     }
 
-    static func shouldDisplayPet(showMenuBarPet: Bool, isHiddenByFullscreen: Bool) -> Bool {
-        showMenuBarPet && !isHiddenByFullscreen
+    static func shouldDisplayPet(
+        showMenuBarPet: Bool,
+        isHiddenByFullscreen: Bool,
+        hasWalkableSpace: Bool = true
+    ) -> Bool {
+        showMenuBarPet && !isHiddenByFullscreen && hasWalkableSpace
     }
 
     static func isFullscreenHidden(hideInFullscreen: Bool, screen: PetScreenMetrics?) -> Bool {
@@ -193,18 +208,26 @@ final class MenuBarPetWindowController {
         return screen.auxiliaryTopLeftArea == nil && (screen.frame.maxY - screen.visibleFrame.maxY) < 1
     }
 
-    static func computeTrack(screen: PetScreenMetrics?) -> MenuBarWalkTrack {
+    static func computeTrack(
+        screen: PetScreenMetrics?,
+        blockedLyricsFrame: NSRect? = nil
+    ) -> MenuBarWalkTrack {
+        let blockedFrames = blockedLyricsFrame.map { [$0] } ?? []
         guard let screen else {
-            return MenuBarWalkTrack(
-                windowFrame: NSRect(x: 0, y: 0, width: 1200, height: 24),
-                segments: [MenuBarWalkSegment(minX: MenuBarWalkTrack.appleLogoInset, maxX: 1170)]
+            return MenuBarWalkTrack.make(
+                screenFrame: NSRect(x: 0, y: 0, width: 1200, height: 24),
+                visibleFrame: NSRect(x: 0, y: 0, width: 1200, height: 0),
+                auxiliaryTopLeftArea: nil,
+                auxiliaryTopRightArea: nil,
+                blockedFrames: blockedFrames
             )
         }
         return MenuBarWalkTrack.make(
             screenFrame: screen.frame,
             visibleFrame: screen.visibleFrame,
             auxiliaryTopLeftArea: screen.auxiliaryTopLeftArea,
-            auxiliaryTopRightArea: screen.auxiliaryTopRightArea
+            auxiliaryTopRightArea: screen.auxiliaryTopRightArea,
+            blockedFrames: blockedFrames
         )
     }
 
@@ -292,9 +315,16 @@ final class MenuBarPetWindowController {
         }
     }
 
+    func updateBlockedLyricsFrame(_ frame: NSRect?) {
+        guard frame != blockedLyricsFrame else { return }
+        blockedLyricsFrame = frame
+        repositionPanel()
+        refreshVisibilityAndTimer()
+    }
+
     func repositionPanel() {
         let screen = screenMetricsProvider(state.overlayDisplayPreference)
-        currentTrack = Self.computeTrack(screen: screen)
+        currentTrack = Self.computeTrack(screen: screen, blockedLyricsFrame: blockedLyricsFrame)
         panel?.setFrame(currentTrack.windowFrame, display: true)
     }
 
@@ -303,7 +333,8 @@ final class MenuBarPetWindowController {
         cachedHiddenByFullscreen = Self.isFullscreenHidden(hideInFullscreen: state.hideInFullscreen, screen: screen)
         let visible = Self.shouldDisplayPet(
             showMenuBarPet: state.showMenuBarPet,
-            isHiddenByFullscreen: cachedHiddenByFullscreen
+            isHiddenByFullscreen: cachedHiddenByFullscreen,
+            hasWalkableSpace: !currentTrack.segments.isEmpty
         )
         guard let panel else { return }
 
@@ -329,6 +360,7 @@ final class MenuBarPetWindowController {
         cancellables.removeAll()
         presentationOptionsObservation?.invalidate()
         presentationOptionsObservation = nil
+        overlayController?.onVisibleOverlayFrameChange = nil
         panel?.orderOut(nil)
     }
 
