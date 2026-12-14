@@ -265,6 +265,7 @@ final class LyricTimingEditorModel: ObservableObject {
             }
         }
     }
+    @Published var focusedLineEditId: UUID?
     @Published var activeTrack: TrackInfo?
     @Published var selectedSource: TrackLyricSource = .defaultSource
     @Published var hasCustomLyrics: Bool = false
@@ -2130,6 +2131,15 @@ struct LyricTimingEditorView: View {
                                 isOutOfOrder: outOfOrderMessages[index] != nil,
                                 outOfOrderMessage: outOfOrderMessages[index] ?? "",
                                 canSeek: true,
+                                lineHasFocus: model.focusedLineEditId == line.id,
+                                refusesTextFocus: model.session.stampingMode != .off,
+                                onFieldFocusChanged: { focused in
+                                    if focused {
+                                        model.focusedLineEditId = line.id
+                                    } else if model.focusedLineEditId == line.id {
+                                        model.focusedLineEditId = nil
+                                    }
+                                },
                                 onSelect: {
                                     model.selectedLineId = line.id
                                     if model.session.stampingMode == .lines {
@@ -2180,6 +2190,11 @@ struct LyricTimingEditorView: View {
                             withAnimation(.easeInOut(duration: 0.15)) {
                                 proxy.scrollTo(model.session.lines[nextIdx].id, anchor: .center)
                             }
+                        }
+                    }
+                    .onChange(of: model.session.stampingMode) { mode in
+                        if mode != .off {
+                            model.focusedLineEditId = nil
                         }
                     }
                     .onReceive(model.playingHighlight.lineState.$playingLineId) { newId in
@@ -2479,6 +2494,9 @@ private struct LineEditorRow: View {
     let isOutOfOrder: Bool
     let outOfOrderMessage: String
     let canSeek: Bool
+    let lineHasFocus: Bool
+    let refusesTextFocus: Bool
+    let onFieldFocusChanged: (Bool) -> Void
     let onSelect: () -> Void
     let onSeek: () -> Void
     let onNudge: (Double) -> Void
@@ -2545,7 +2563,18 @@ private struct LineEditorRow: View {
                 ))
                 .textFieldStyle(.plain)
                 .focused($isTextFocused)
+                .onChange(of: lineHasFocus) { hasFocus in
+                    if !hasFocus {
+                        isTextFocused = false
+                    }
+                }
                 .onChange(of: isTextFocused) { focused in
+                    if focused, refusesTextFocus {
+                        onSelect()
+                        isTextFocused = false
+                        return
+                    }
+                    onFieldFocusChanged(focused)
                     if focused {
                         onSelect()
                         if !reportedTextEditing {
@@ -2558,6 +2587,7 @@ private struct LineEditorRow: View {
                     }
                 }
                 .onDisappear {
+                    onFieldFocusChanged(false)
                     if reportedTextEditing {
                         reportedTextEditing = false
                         onFieldEditingChanged(false)
