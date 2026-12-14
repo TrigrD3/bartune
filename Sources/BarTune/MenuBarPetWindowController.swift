@@ -213,7 +213,8 @@ final class MenuBarPetWindowController {
         blockedLyricsFrame = overlayController?.visibleOverlayFrame
         currentTrack = Self.computeTrack(
             screen: self.screenMetricsProvider(state.overlayDisplayPreference),
-            blockedLyricsFrame: blockedLyricsFrame
+            blockedLyricsFrame: blockedLyricsFrame,
+            statusAreaWidth: state.menuBarPetStatusAreaWidth
         )
 
         setupPanel(panelFactory: panelFactory)
@@ -244,11 +245,21 @@ final class MenuBarPetWindowController {
             && ((screen.frame.maxY - screen.visibleFrame.maxY) < 1 || screen.isFullscreenSpace)
     }
 
+    static func statusAreaFrame(screen: PetScreenMetrics, width: CGFloat) -> NSRect {
+        NSRect(
+            x: screen.frame.maxX - width,
+            y: screen.frame.minY,
+            width: width,
+            height: screen.frame.height
+        )
+    }
+
     static func computeTrack(
         screen: PetScreenMetrics?,
-        blockedLyricsFrame: NSRect? = nil
+        blockedLyricsFrame: NSRect? = nil,
+        statusAreaWidth: CGFloat
     ) -> MenuBarWalkTrack {
-        let blockedFrames = blockedLyricsFrame.map { [$0] } ?? []
+        var blockedFrames = blockedLyricsFrame.map { [$0] } ?? []
         guard let screen else {
             return MenuBarWalkTrack.make(
                 screenFrame: NSRect(x: 0, y: 0, width: 1200, height: 24),
@@ -258,6 +269,7 @@ final class MenuBarPetWindowController {
                 blockedFrames: blockedFrames
             )
         }
+        blockedFrames.append(statusAreaFrame(screen: screen, width: statusAreaWidth))
         return MenuBarWalkTrack.make(
             screenFrame: screen.frame,
             visibleFrame: screen.visibleFrame,
@@ -304,6 +316,14 @@ final class MenuBarPetWindowController {
         Publishers.MergeMany(refreshTriggers)
             .receive(on: MainModeScheduling.scheduler)
             .sink { [weak self] in
+                self?.refreshVisibilityAndTimer()
+            }
+            .store(in: &cancellables)
+
+        state.$menuBarPetStatusAreaWidth
+            .receive(on: MainModeScheduling.scheduler)
+            .sink { [weak self] _ in
+                self?.repositionPanel()
                 self?.refreshVisibilityAndTimer()
             }
             .store(in: &cancellables)
@@ -360,7 +380,11 @@ final class MenuBarPetWindowController {
 
     func repositionPanel() {
         let screen = screenMetricsProvider(state.overlayDisplayPreference)
-        currentTrack = Self.computeTrack(screen: screen, blockedLyricsFrame: blockedLyricsFrame)
+        currentTrack = Self.computeTrack(
+            screen: screen,
+            blockedLyricsFrame: blockedLyricsFrame,
+            statusAreaWidth: state.menuBarPetStatusAreaWidth
+        )
         panel?.setFrame(currentTrack.windowFrame, display: true)
     }
 
