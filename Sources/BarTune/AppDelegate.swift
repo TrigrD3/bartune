@@ -361,7 +361,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         menu.addItem(.separator())
 
-        let offsetHeader = NSMenuItem(title: "Lyrics Offset: 0.0s", action: nil, keyEquivalent: "")
+        let offsetHeader = NSMenuItem(
+            title: Self.offsetMenuTitle(offset: 0.0, showsCustomLyrics: false),
+            action: nil,
+            keyEquivalent: ""
+        )
         offsetHeader.isEnabled = false
         menu.addItem(offsetHeader)
         self.offsetMenuItem = offsetHeader
@@ -850,8 +854,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     static func offsetMenuTitle(offset: Double, showsCustomLyrics: Bool) -> String {
         if showsCustomLyrics { return "Lyrics Offset: Off for Custom Lyrics" }
-        let sign = offset > 0 ? "+" : ""
-        return String(format: "Lyrics Offset: %@%.1fs", sign, offset)
+        return "Lyrics Offset: " + SettingsAccessibility.timingOffsetValue(offset)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {

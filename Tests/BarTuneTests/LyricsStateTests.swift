@@ -216,8 +216,12 @@ final class LyricsStateTests: XCTestCase {
     }
 
     func testOffsetMenuHeaderReadsOffInsteadOfTheStoredOffsetForCustomLyrics() {
-        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.5, showsCustomLyrics: false), "Lyrics Offset: +0.5s")
-        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: -1.0, showsCustomLyrics: false), "Lyrics Offset: -1.0s")
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.5, showsCustomLyrics: false), "Lyrics Offset: +0.50s")
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: -1.0, showsCustomLyrics: false), "Lyrics Offset: -1.00s")
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.05, showsCustomLyrics: false), "Lyrics Offset: +0.05s")
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.25, showsCustomLyrics: false), "Lyrics Offset: +0.25s")
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: -0.15, showsCustomLyrics: false), "Lyrics Offset: -0.15s")
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.0, showsCustomLyrics: false), "Lyrics Offset: 0.00s")
         XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.5, showsCustomLyrics: true), "Lyrics Offset: Off for Custom Lyrics")
     }
 
