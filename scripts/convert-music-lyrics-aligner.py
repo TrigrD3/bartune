@@ -1,25 +1,3 @@
-"""Builds BarTune Music Aligner: LyricsAligner-NeuralEngine.mlpackage and LyricsAligner-GPU.mlpackage.
-
-Converts mrfakename/w2v-bert-2.0-music-lyrics-ctc (MIT; fine-tuned by mrfakename from Meta's w2v-BERT 2.0, MIT;
-Conformer, CTC over 921 tokens) for a fixed 24 s
-window of 16 kHz mono audio, with 8-bit weights (about 560 MB each). The model's SeamlessM4T filterbank front end is
-built into the package (fp32), followed by the encoder (fp16). Each package carries the settings the app reads from
-its creator metadata: `bartune.vocab` and `bartune.separator` (mapped onto the aligner's letters), `bartune.onsetShift`
-(the model's letter peaks land about 60 ms late) and `bartune.spikeAllowance` (it emits short letter spikes).
-
-The two packages differ only in how attention adds its relative-position scores (distances clipped to -64..+8):
-- GPU: a Transformer-XL relative shift over a (2L-1)-wide table, which flattens each layer's scores into one
-  L x 2L row the Neural Engine cannot run.
-- Neural Engine: the same scores from a narrow band shifted per 64-row block plus one clipped value per row, so
-  every tensor fits the Neural Engine.
-Both match the original attention exactly (checked below with `--check`).
-
-usage:
-  python3.12 -m venv .venv && .venv/bin/pip install torch==2.7.0 transformers==4.57.6 coremltools==9.0
-  .venv/bin/python scripts/convert-music-lyrics-aligner.py <out-dir> [--check]
-Zip each package (`ditto -c -k --keepParent`), publish both as the `lyrics-aligner-model-N` pre-release and update
-`AlignerModelVariant.downloadSHA256` and `downloadSizeDescription`.
-"""
 import json
 import math
 import sys
@@ -35,14 +13,13 @@ from transformers.models.wav2vec2_bert import modeling_wav2vec2_bert as w2vbert
 MODEL = "mrfakename/w2v-bert-2.0-music-lyrics-ctc"
 WINDOW_SAMPLES = 24 * 16000
 FRAME, HOP, NFFT = 400, 160, 512
-FRAMES = ((WINDOW_SAMPLES - FRAME) // HOP + 1) // 2  # filterbank frames are stacked in pairs
+FRAMES = ((WINDOW_SAMPLES - FRAME) // HOP + 1) // 2
 SETTINGS = {"bartune.separator": "|", "bartune.onsetShift": "-0.06", "bartune.spikeAllowance": "0.5"}
 
 
 def shifted_scores(query, table, left, right, length, heads):
-    """Relative-position scores via a (2L-1)-row distance table and a Transformer-XL relative shift."""
     extended = torch.cat([table[:1].expand(length - 1 - left, -1), table, table[-1:].expand(length - 1 - right, -1)])
-    rel = torch.matmul(query, extended.t())  # column k is distance k - (L - 1)
+    rel = torch.matmul(query, extended.t())
     flat = F.pad(rel, (0, 1)).reshape(1, heads, length * 2 * length)
     return flat[:, :, length - 1:length - 1 + length * (2 * length - 1)].reshape(1, heads, length, 2 * length - 1)[
         :, :, :, :length
@@ -50,19 +27,16 @@ def shifted_scores(query, table, left, right, length, heads):
 
 
 def banded_scores(query, table, left, right, length, heads, block=64):
-    """The same scores from a band shifted per block of rows, plus one clipped value per row before and after it."""
     blocks = math.ceil(length / block)
     padded = blocks * block
     width = left + right + 1
     reach = block + width - 1
-    qe = torch.matmul(F.pad(query, (0, 0, 0, padded - length)), table.t())  # column k is distance k - left
-    # Row r of a block, key column c (key = start - left + c) holds qe[r, c - r] when 0 <= c - r < width.
+    qe = torch.matmul(F.pad(query, (0, 0, 0, padded - length)), table.t())
     x = qe.reshape(heads * blocks, block, width)
     x = F.pad(x, (0, reach + 1 - width)).reshape(heads * blocks, block * (reach + 1))[:, : block * reach]
     x = x.reshape(heads * blocks, block, reach)
     offsets = torch.arange(reach)[None, :] - torch.arange(block)[:, None]
     x = x * ((offsets >= 0) & (offsets < width)).to(query.dtype)
-    # Place block j at key offset j * block (keys shifted by +left) with a second shift over blocks.
     span = padded + left + right
     stride = span + block
     y = x.reshape(heads, blocks, block, reach).permute(0, 2, 1, 3).reshape(heads * block, blocks, reach)
@@ -76,7 +50,6 @@ def banded_scores(query, table, left, right, length, heads, block=64):
 
 
 def patch_attention(scores_fn):
-    """Replaces the relative_key attention forward; `scores_fn` None restores the original einsum."""
 
     def forward(self, hidden_states, attention_mask=None, relative_position_embeddings=None, output_attentions=False):
         length = FRAMES
@@ -103,7 +76,6 @@ def patch_attention(scores_fn):
 
 
 class FrontEnd(torch.nn.Module):
-    """SeamlessM4T filterbank: Povey window, pre-emphasis, 80 log-mel bins, per-bin normalization, frame pairs."""
 
     def __init__(self, mel_filters):
         super().__init__()
@@ -139,7 +111,6 @@ class Encoder(torch.nn.Module):
 
 
 def check(model, features):
-    """Both attention forms must reproduce the original scores exactly."""
     with torch.inference_mode():
         patch_attention(None)
         reference = model(input_features=features).logits

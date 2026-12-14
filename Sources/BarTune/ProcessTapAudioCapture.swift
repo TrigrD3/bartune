@@ -16,7 +16,6 @@ enum ProcessTapCaptureError: LocalizedError, Equatable {
     case routeListenerUnavailable
     case formatListenerUnavailable
 
-    /// Whether this error indicates a System Audio Recording authorization failure rather than a transient HAL error.
     var isPermissionError: Bool {
         switch self {
         case let .tapCreationFailed(status), let .aggregateDeviceCreationFailed(status),
@@ -52,18 +51,14 @@ enum ProcessTapCaptureError: LocalizedError, Equatable {
     }
 }
 
-/// Snapshot of a Core Audio process object (`kAudioHardwarePropertyProcessObjectList`).
 struct AudioProcessSnapshot: Equatable, Sendable {
     let objectID: AudioObjectID
     let pid: pid_t
     let bundleIdentifier: String?
-    /// Bundle IDs of OS-reported parent processes or a WebKit helper’s responsible host.
     var ancestorBundleIdentifiers: [String] = []
 }
 
-/// Pure resolver that maps Core Audio process objects to target media player bundle IDs.
 enum ProcessTapResolver {
-    /// Returns the sorted Core Audio `AudioObjectID`s belonging to the selected players.
     static func matchingProcessObjectIDs(
         in processes: [AudioProcessSnapshot],
         targetBundleIds: Set<String>,
@@ -79,12 +74,10 @@ enum ProcessTapResolver {
                }) {
                 return true
             }
-            // Shared helpers such as WebKit require ancestry or a responsible host tied to the selected player.
             return process.ancestorBundleIdentifiers.contains { targets.contains($0.lowercased()) }
         }.map(\.objectID).sorted()
     }
 
-    /// Reads responsible-host metadata only for launchd-hosted WebKit audio processes.
     static func responsibleBundleIdentifier(
         halBundleID: String?,
         parentPID: pid_t,
@@ -119,7 +112,6 @@ enum ProcessTapResolver {
     }
 }
 
-/// Extracts Float32 channel arrays from a Core Audio `AudioBufferList` and resamples them to target-rate mid/side.
 final class StereoAudioResampler {
     static let targetSampleRate: Double = 16000.0
 
@@ -171,7 +163,6 @@ final class StereoAudioResampler {
         }
     }
 
-    /// Extracts Float32 channels from an `AudioBufferList` described by `asbd`.
     static func extractChannels(
         from bufferList: UnsafePointer<AudioBufferList>,
         asbd: AudioStreamBasicDescription
@@ -225,13 +216,11 @@ final class StereoAudioResampler {
         return channels
     }
 
-    /// Downsamples `channels` (already Float32 per channel at `inputSampleRate`) to 16 kHz mid & side.
     func process(channels: [[Float]]) -> (mid: [Float], side: [Float]) {
         guard let first = channels.first, !first.isEmpty else { return ([], []) }
         let frameCount = channels.map(\.count).min() ?? 0
         guard frameCount > 0 else { return ([], []) }
 
-        // Mix down >2 channels to stereo before resampling so AVAudioConverter stays 2-channel.
         let stereoOrMono: [[Float]]
         if channels.count == 1 {
             stereoOrMono = first.count == frameCount ? channels : [Array(first.prefix(frameCount))]
@@ -341,19 +330,15 @@ final class StereoAudioResampler {
     }
 }
 
-/// Callback delivered by the Core Audio IOProc (or a test double).
 struct ProcessTapAudioBuffer: Sendable {
     let channels: [[Float]]
     let hostTimeNanos: UInt64?
     var startsNewSpan = false
 }
 
-/// Token representing an active Core Audio HAL property listener; releasing it removes the listener.
 protocol HALListenerToken: AnyObject {}
 
-/// Abstraction over Core Audio Process Tap & Aggregate Device HAL calls for unit testing.
 protocol ProcessTapBackend: AnyObject, Sendable {
-    /// Returns nil when HAL could not provide a snapshot.
     func listAudioProcesses() -> [AudioProcessSnapshot]?
     func runningApplicationBundleIDs() -> Set<String>
     func createTap(processObjectIDs: [AudioObjectID]) throws -> (tapID: AudioObjectID, tapUID: String, format: AudioStreamBasicDescription)
@@ -374,7 +359,6 @@ protocol ProcessTapBackend: AnyObject, Sendable {
     func addTapFormatListener(tapID: AudioObjectID, queue: DispatchQueue, handler: @escaping @Sendable () -> Void) -> HALListenerToken?
 }
 
-/// Live Core Audio Process Tap backend.
 final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.arya.BarTune", category: "process-tap")
 
@@ -401,8 +385,6 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
             }
         }
 
-        // Use the same C function and retained context for registration and removal.
-        // Passing a Swift closure to the block APIs can bridge it to a fresh block on each call.
         private static let listener: AudioObjectPropertyListenerProc = { _, _, _, clientData in
             guard let clientData else { return noErr }
             let context = Unmanaged<Context>.fromOpaque(clientData).takeUnretainedValue()
@@ -437,7 +419,6 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
             context.invalidate()
             var addr = address
             let status = AudioObjectRemovePropertyListener(objectID, &addr, Self.listener, retainedContext.toOpaque())
-            // Release the context only when HAL confirms removal or the object no longer exists.
             if status == noErr || status == OSStatus(kAudioHardwareBadObjectError) {
                 retainedContext.release()
             } else {
@@ -537,7 +518,6 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
         }
     }
 
-    /// Tap only, with no sub-device: a sub-device with input streams (a headset) would start its microphone.
     static func aggregateDeviceDescription(tapUID: String, aggregateUID: String) -> [String: Any] {
         let subTap: [String: Any] = [
             kAudioSubTapUIDKey: tapUID,
@@ -548,7 +528,6 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
             kAudioAggregateDeviceUIDKey: aggregateUID,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
-            // Keep AudioDeviceStart from waiting for the tapped process to produce audio.
             kAudioAggregateDeviceTapAutoStartKey: false,
             kAudioAggregateDeviceTapListKey: [subTap],
         ]
@@ -582,7 +561,6 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
         return asbd
     }
 
-    /// Transfers raw buffers from HAL to a serial worker through a bounded, preallocated FIFO.
     final class RawIOBufferHandoff: @unchecked Sendable {
         private struct Slot {
             let buffers: UnsafeMutableAudioBufferListPointer
@@ -593,7 +571,6 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
             init(bufferCount: Int, bytesPerBuffer: Int) {
                 buffers = AudioBufferList.allocate(maximumBuffers: bufferCount)
                 storage = .allocate(byteCount: bufferCount * bytesPerBuffer, alignment: MemoryLayout<Float>.alignment)
-                // Touch the pages before the HAL callback without binding the storage to a sample type.
                 memset(storage, 0, bufferCount * bytesPerBuffer)
             }
 
@@ -611,7 +588,6 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
         private let bytesPerBuffer: Int
         private var readIndex = 0
         private var pendingCount = 0
-        // Only the HAL IOProc writes this flag, including when it cannot acquire the FIFO lock.
         private var droppedBuffer = false
         private let format: AudioStreamBasicDescription
         private let ready: DispatchSourceUserDataAdd
@@ -710,7 +686,6 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
                 let channels = StereoAudioResampler.extractChannels(from: slotPtr.pointee.buffers.unsafePointer, asbd: format)
                 let hostTimeNanos = slotPtr.pointee.hostTimeNanos
                 let startsNewSpan = slotPtr.pointee.startsNewSpan
-                // Keep the slot occupied until decoding has finished reading its bytes.
                 os_unfair_lock_lock(lock)
                 readIndex = (readIndex + 1) % Self.slotCount
                 pendingCount -= 1
@@ -845,7 +820,6 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
         return ancestors
     }
 
-    /// Reads `KERN_PROCARGS2` for the eligible WebKit helper.
     private static func processArguments(for pid: pid_t) -> (arguments: [String], environment: [String])? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
@@ -862,7 +836,6 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
         guard argc >= 0 else { return nil }
 
         var cursor = MemoryLayout<Int32>.size
-        // Skip executable path and trailing NUL padding.
         while cursor < size, buffer[cursor] != 0 {
             cursor += 1
         }
@@ -889,16 +862,11 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
     }
 }
 
-/// Core Audio Process Tap implementation of `AudioCaptureProviding`: Audio Sync's consumer of the shared tap,
-/// resampled to the requested rate and batched.
-/// Captures stereo playback audio directly from `coreaudiod` without Screen Recording permission.
 final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
-    /// Each pipeline gets its own resampler and batcher, used only on the IO queue.
     final class BufferProcessor: ProcessTapBufferSink, @unchecked Sendable {
         private let resampler: StereoAudioResampler
         private let onAudioSamples: (@Sendable (CapturedAudio) -> Void)?
         private var batcher = AudioCaptureBatcher()
-        // A new pipeline follows a capture gap (rebuild); its first delivery starts a new span.
         private var startsNewSpan = true
         private var isRetired = false
 
@@ -960,7 +928,6 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
         self.hub = hub
     }
 
-    /// A capture with its own hub, for tests.
     convenience init(
         backend: ProcessTapBackend,
         rebuildDebounceSeconds: Double = 0.2,
@@ -1001,16 +968,11 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
     }
 }
 
-/// Receives one shared tap's raw buffers on the tap's IO queue.
 protocol ProcessTapBufferSink: AnyObject, Sendable {
     func receive(_ buffer: ProcessTapAudioBuffer)
-    /// No more buffers follow: the pipeline was rebuilt or torn down, or the consumer detached.
     func retire()
 }
 
-/// Shares one Core Audio process tap per player among its consumers, so Audio Sync and the visualizer never tap
-/// the same player twice. Consumers asking for a different set of players get a separate tap.
-/// Each consumer builds a fresh sink for every pipeline, because a rebuild can change the tap's stream format.
 final class ProcessTapHub: @unchecked Sendable {
     typealias SinkFactory = @Sendable (AudioStreamBasicDescription) -> ProcessTapBufferSink?
     typealias FailureHandler = @Sendable (Error) -> Void
@@ -1028,14 +990,12 @@ final class ProcessTapHub: @unchecked Sendable {
     }
 
     private let backend: ProcessTapBackend
-    // HAL invokes the IOProc synchronously. Lifecycle calls must be free to wait for it.
     private let controlQueue = DispatchQueue(label: "com.arya.bartune.processtap.control", qos: .utility)
     private let ioQueue = DispatchQueue(label: "com.arya.bartune.processtap.io", qos: .userInitiated)
     private let rebuildDebounceSeconds: Double
     private let excludedPID: pid_t
     private let logError: ErrorLogger
 
-    // Confined to `controlQueue`.
     private var taps: [Set<String>: SharedProcessTap] = [:]
     private var clientTargets: [UInt64: Set<String>] = [:]
 
@@ -1059,8 +1019,6 @@ final class ProcessTapHub: @unchecked Sendable {
         }
     }
 
-    /// Attaches `client` to the tap for `targetBundleIds`, starting that tap when no other consumer holds it,
-    /// and detaches the client from any tap it held before.
     func attach(
         client: UInt64,
         targetBundleIds: Set<String>,
@@ -1083,7 +1041,6 @@ final class ProcessTapHub: @unchecked Sendable {
         }
     }
 
-    /// Detaches `client`; a tap stops once its last consumer leaves.
     func detach(client: UInt64) {
         controlQueue.async {
             self.detachOnQueue(client: client)
@@ -1128,7 +1085,6 @@ final class ProcessTapHub: @unchecked Sendable {
     }
 }
 
-/// The sinks one pipeline feeds; touched only on the IO queue.
 private final class ProcessTapSinkFanout: @unchecked Sendable {
     private var sinks: [UInt64: ProcessTapBufferSink]
 
@@ -1159,14 +1115,12 @@ private final class ProcessTapSinkFanout: @unchecked Sendable {
     }
 }
 
-/// One tap of one set of players and its consumers; confined to the hub's control queue.
 private final class SharedProcessTap: @unchecked Sendable {
     struct Consumer {
         let makeSink: ProcessTapHub.SinkFactory
         let onFailure: ProcessTapHub.FailureHandler?
     }
 
-    /// The control queue retains these resources through teardown, even after the tap is released.
     private final class HALResources: @unchecked Sendable {
         var processListListener: HALListenerToken?
         var defaultOutputListener: HALListenerToken?
@@ -1269,7 +1223,6 @@ private final class SharedProcessTap: @unchecked Sendable {
             guard resources.defaultOutputListener != nil else {
                 throw ProcessTapCaptureError.routeListenerUnavailable
             }
-            // A running player without a stream stays armed for the next process-list change.
             if let matched, !matched.isEmpty {
                 try buildPipelineOnQueue(processObjectIDs: matched, session: currentSession)
             }
@@ -1284,7 +1237,6 @@ private final class SharedProcessTap: @unchecked Sendable {
         }
     }
 
-    /// Adds a consumer to this running tap. A tap still waiting for the player's stream checks the player again.
     func join(client: UInt64, consumer: Consumer) throws {
         if let fanout = resources.fanout, let format = resources.pipelineFormat {
             guard let sink = consumer.makeSink(format) else {
@@ -1385,7 +1337,6 @@ private final class SharedProcessTap: @unchecked Sendable {
                 resources.tappedProcessIDs = matched
                 return
             } catch {
-                // mutation-exempt: log message literal; unit tests do not read the unified log, expires 2027-06-13, approved by @TrigrD3
                 Self.logger.debug("Updating tap process list failed (\(String(describing: error), privacy: .public)); rebuilding tap")
             }
         }
@@ -1418,7 +1369,6 @@ private final class SharedProcessTap: @unchecked Sendable {
             do {
                 try self.buildPipelineOnQueue(processObjectIDs: matched, session: session)
             } catch {
-                // mutation-exempt: log message literal; unit tests do not read the unified log, expires 2027-06-13, approved by @TrigrD3
                 Self.logger.error("Process tap rebuild (\(reason, privacy: .public)) failed: \(String(describing: error), privacy: .public)")
                 let failureHandlers = self.consumers.values.compactMap(\.onFailure)
                 self.teardownAllOnQueue()
@@ -1449,7 +1399,6 @@ private final class SharedProcessTap: @unchecked Sendable {
 }
 
 extension ProcessTapAudioBuffer {
-    /// Seconds between this buffer's first sample and now, from its host timestamp.
     func captureDelay(nowNanos: UInt64 = AudioConvertHostTimeToNanos(AudioGetCurrentHostTime())) -> Double? {
         guard let hostTimeNanos, hostTimeNanos > 0, hostTimeNanos <= nowNanos else { return nil }
         return Double(nowNanos - hostTimeNanos) / 1_000_000_000

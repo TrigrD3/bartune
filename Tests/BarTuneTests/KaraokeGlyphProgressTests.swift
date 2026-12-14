@@ -13,7 +13,6 @@ final class KaraokeGlyphProgressTests: XCTestCase {
     }
 
     func testBoundariesFollowMeasuredGlyphWidthsNotCharacterCounts() throws {
-        // Same character count per word, very different widths.
         let fractions = try XCTUnwrap(
             LyricsState.wordBoundaryFractions(words: words(["iiii ", "WWWW"]), lineText: "iiii WWWW", font: font)
         )
@@ -46,7 +45,6 @@ final class KaraokeGlyphProgressTests: XCTestCase {
     }
 
     func testSweepKeepsItsSpeedFromOneWordIntoTheNext() {
-        // A long word, then a short one right after it: a straight line per word jumps from 9 to 2 characters a second.
         let line = LyricLine(id: 0, timestamp: 10, text: "aaaaaaaa bb", words: [
             WordTimestamp(timestamp: 10, duration: 1, text: "aaaaaaaa "),
             WordTimestamp(timestamp: 11, duration: 1, text: "bb"),
@@ -139,7 +137,6 @@ final class KaraokeGlyphProgressTests: XCTestCase {
         XCTAssertNotEqual(measured, characterShare, accuracy: 0.05)
     }
 
-    /// CoreText must measure what SwiftUI draws, or the edge drifts off the glyphs.
     func testCoreTextWidthMatchesSwiftUITextForEveryFontOption() {
         let text = "Hello Wonderful 世界 iiii WWWW"
         for option in FontOption.allCases {
@@ -187,7 +184,6 @@ final class KaraokeGlyphProgressTests: XCTestCase {
         ]
         state.setTrack(track, lyrics: lines)
         state.updatePlayback(isPlaying: true, position: 10.0)
-        // Simulate 20 seconds elapsing while reports stay within the clock deadband and retain the anchor.
         state.playbackAnchorInstant = PlaybackClock.now().addingTimeInterval(-20.0)
         state.updatePlayback(isPlaying: true, position: 30.02)
         XCTAssertEqual(state.playbackAnchorPosition, 10.0, "deadband must retain the earlier anchor")

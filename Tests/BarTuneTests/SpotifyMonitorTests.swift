@@ -29,7 +29,6 @@ final class SpotifyMonitorTests: XCTestCase {
 
     func testPlayerScriptThatFailsToCompileDoesNotHideOtherPlayers() {
         let poll = SpotifyMonitor.nativePlayerPoller(playerBlocks: [
-            // Player terms without the app's dictionary fail to compile, as Spotify's do when it isn't installed.
             (bundleId: "com.spotify.client", block: "set pState to player state"),
             (bundleId: "com.apple.Music", block: #"return "MUSIC" & sep & "playing""#),
         ])
@@ -49,10 +48,8 @@ final class SpotifyMonitorTests: XCTestCase {
     func testPollerFallsThroughARunningPlayerThatIsIdleOrDenied() {
         let music = (bundleId: "com.apple.Music", block: #"return "MUSIC" & sep & "playing""#)
         let running: Set<String> = ["com.spotify.client", "com.apple.Music"]
-        // A running Spotify that isn't playing ends its script with IDLE.
         let idle = SpotifyMonitor.nativePlayerPoller(playerBlocks: [(bundleId: "com.spotify.client", block: "set unused to 0"), music])
         XCTAssertEqual(idle(running), "MUSIC\u{1F}playing")
-        // So does one that denies Automation access.
         let denied = SpotifyMonitor.nativePlayerPoller(playerBlocks: [
             (bundleId: "com.spotify.client", block: #"error "Not authorized to send Apple events to Spotify." number -1743"#),
             music,
@@ -146,8 +143,6 @@ final class SpotifyMonitorTests: XCTestCase {
         )
     }
 
-    // MARK: - #116: Browser Music opt-out invalidates pending browser polls and blocks lookups
-
     @MainActor
     func testDisablingBrowserMusicInvalidatesPendingPollClearsSnapshotAndSkipsLookup() async {
         let ud = InMemoryUserDefaults()
@@ -218,8 +213,6 @@ final class SpotifyMonitorTests: XCTestCase {
 
         await fulfillment(of: [pollEntered], timeout: 2.0)
 
-        // Seed an active browser track via handlePlaybackUpdate to verify opt-out clears active playback too,
-        // and disable Browser Music while the background poll is still suspended.
         state.browserMusicEnabled = false
         monitor.setBrowserMusicEnabled(false)
 
@@ -244,7 +237,6 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertFalse(state.isPlaying)
         XCTAssertEqual(state.trackSummary, "Not Playing")
 
-        // Also verify AppDelegate drops any browser snapshot that arrives after Browser Music is already false.
         delegate.handlePlaybackUpdate(browserSnap)
         await delegate.waitForPendingFetch()
         XCTAssertEqual(fetchCountBox.withLock { $0 }, 0)
@@ -309,7 +301,6 @@ final class SpotifyMonitorTests: XCTestCase {
         monitor.poll()
         await fulfillment(of: [firstPollDone], timeout: 2.0)
 
-        // Start a second poll and suspend it, then disable Browser Music.
         monitor.poll()
         await fulfillment(of: [secondPollEntered], timeout: 2.0)
 
@@ -325,7 +316,6 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertTrue(pollSettled)
         XCTAssertTrue(emittedSnapshots.allSatisfy { $0.track == nil && !$0.isPlaying })
 
-        // Separately verify AppDelegate does not publish in-flight fetched lyrics if Browser Music was disabled mid-fetch.
         let fetchStarted = expectation(description: "Lyrics fetch started")
         let lrclibCompleted = expectation(description: "LRCLIB response returned")
         let fetchGate = MonitorAsyncGate()
@@ -363,8 +353,6 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertTrue(state.rawLyricLines.isEmpty, "In-flight lyrics fetch must not publish after Browser Music is turned off")
         XCTAssertFalse(state.hasLyrics)
     }
-
-    // MARK: - #118: Retain native transport target across pauses & browser handoff without idle gap
 
     @MainActor
     func testPausedAppleMusicResumesAppleMusicInsteadOfSpotifyWhileBothRun() async {
@@ -415,7 +403,6 @@ final class SpotifyMonitorTests: XCTestCase {
         monitor.poll()
         await fulfillment(of: [firstPollDone], timeout: 2.0)
 
-        // Apple Music pauses while Spotify stays open in the background.
         nativeResponseBox.withLock { $0 = "IDLE" }
         monitor.poll()
         await fulfillment(of: [pausePollDone], timeout: 2.0)
@@ -427,7 +414,6 @@ final class SpotifyMonitorTests: XCTestCase {
         let firstCommandPolled = await waitUntil { postCommandPolls >= 1 && !monitor.isPolling }
         XCTAssertTrue(firstCommandPolled)
 
-        // Once Apple Music is quit and only Spotify remains running, transport should fall back to Spotify.
         runningBox.withLock { $0 = ["com.spotify.client"] }
         monitor.sendCommand(.playPause)
         await fulfillment(of: [fallbackTransport], timeout: 2.0)
@@ -507,9 +493,7 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertTrue(chromeCaptureStarted)
         XCTAssertEqual(fakeCapture.lastTargetBundleIds, ["com.google.Chrome"])
 
-        // Move the exact same recording to Safari without an intervening idle poll.
         delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: safariTrack, position: 11.0))
-        // A new lookup would clear the loaded lyrics synchronously before fetching.
         XCTAssertEqual(state.rawLyricLines.map(\.text), ["Hello world"], "Same recording handoff must keep its loaded lyrics")
         let safariCaptureStarted = await waitUntil { fakeCapture.startCount == 2 }
         XCTAssertTrue(safariCaptureStarted, "Browser handoff of the same recording ID must retarget audio capture to the new browser")
@@ -588,7 +572,6 @@ final class SpotifyMonitorTests: XCTestCase {
         delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: chromeTrack, position: 10.0))
         await fulfillment(of: [fetchStarted], timeout: 2.0)
 
-        // Switch browser while lyrics lookup is still pending.
         delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: safariTrack, position: 11.0))
         await fetchGate.open()
         await delegate.waitForPendingFetch()
@@ -651,7 +634,6 @@ final class SpotifyMonitorTests: XCTestCase {
         defer { monitor.stop() }
         await fulfillment(of: [stalePollEntered], timeout: 2.0)
 
-        // Toggle Browser Music off and back on while the old poll is still suspended.
         monitor.setBrowserMusicEnabled(false)
         monitor.setBrowserMusicEnabled(true)
         pollGate.signal()
@@ -692,7 +674,6 @@ final class SpotifyMonitorTests: XCTestCase {
 
         let snap = try XCTUnwrap(snapshot)
         XCTAssertEqual(try XCTUnwrap(snap.roundTrip), 0.1, accuracy: 0.001)
-        // The midpoint of the 0.1 s script run, not its start.
         XCTAssertEqual(try XCTUnwrap(snap.sampledAt).timeIntervalSince(start), 0.05, accuracy: 0.001)
     }
 
@@ -733,7 +714,6 @@ final class SpotifyMonitorTests: XCTestCase {
 
         let snap = try XCTUnwrap(received)
         XCTAssertEqual(try XCTUnwrap(snap.roundTrip), 0.08, accuracy: 0.001)
-        // The midpoint of the 0.08 s browser poll.
         XCTAssertEqual(try XCTUnwrap(snap.sampledAt).timeIntervalSince(start), 0.04, accuracy: 0.001)
     }
 
@@ -761,7 +741,6 @@ final class SpotifyMonitorTests: XCTestCase {
         )
         let monitor = SpotifyMonitor(dependencies: deps)
         let browserDone = expectation(description: "Browser poll")
-        // sendCommand polls again once the command is sent.
         browserDone.assertForOverFulfill = false
         var publishedTrackId: String?
         monitor.onUpdate = { snap in
@@ -830,7 +809,6 @@ final class SpotifyMonitorTests: XCTestCase {
         let initialPaused = await waitUntil { monitor.interpolationTimer == nil && !monitor.isPolling }
         XCTAssertTrue(initialPaused)
 
-        // 1. Paused -> playing poll must schedule interpolationTimer from the newly playing state (not nil from pre-poll paused state).
         currentPayload.withLock { $0 = payload(isPlaying: true, position: 10.5) }
         monitor.poll()
         let resumed = await waitUntil { state.isPlaying && !monitor.isPolling }
@@ -838,7 +816,6 @@ final class SpotifyMonitorTests: XCTestCase {
         let resumeDelay = monitor.interpolationTimer?.fireDate.timeIntervalSinceNow ?? -1
         XCTAssertGreaterThan(resumeDelay, 0.2, "Resuming playback must immediately arm the next boundary timer instead of reading pre-poll isPlaying=false")
 
-        // 2. Poll advancing activeLine across a boundary must schedule against the post-poll line (line 1 -> line 2 ≈ 2.4s, not stale line 0 -> line 1).
         state.updatePlayback(isPlaying: true, position: 10.95)
         XCTAssertEqual(state.currentLineId, 0)
         currentPayload.withLock { $0 = payload(isPlaying: true, position: 11.10) }
@@ -848,8 +825,6 @@ final class SpotifyMonitorTests: XCTestCase {
         let nextDelay = try XCTUnwrap(monitor.interpolationTimer?.fireDate.timeIntervalSinceNow)
         XCTAssertGreaterThan(nextDelay, 1.5, "Boundary timer must be scheduled for line 2 (~2.4s), not left on stale line 1")
     }
-
-    // MARK: - #320: Stop playback cleanly on quit, pause/stop notification, timeout, stall, and malformed output
 
     func testRunningBundleIdsCacheEvictsTerminatingAppEvenWhenStillListed() {
         let remainingBox = MonitorLockedBox<[RunningAppSnapshot]>([
@@ -868,7 +843,6 @@ final class SpotifyMonitorTests: XCTestCase {
         )
         XCTAssertTrue(cache.current().contains("com.apple.Music"))
 
-        // Keep bundle ID when another live instance with a different PID remains.
         cache.handleDidLaunch(bundleId: "com.spotify.client")
         remainingBox.withLock {
             $0 = [
@@ -879,7 +853,6 @@ final class SpotifyMonitorTests: XCTestCase {
         cache.handleDidTerminate(bundleId: "com.spotify.client", processIdentifier: 123)
         XCTAssertTrue(cache.current().contains("com.spotify.client"))
 
-        // Evict when remaining instances are already marked terminated.
         remainingBox.withLock {
             $0 = [RunningAppSnapshot(processIdentifier: 456, isTerminated: true)]
         }
@@ -924,7 +897,6 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertTrue(firstPlaying)
         XCTAssertNotNil(monitor.interpolationTimer)
 
-        // Start a slow poll that will return stale "playing" after Spotify quits.
         monitor.poll()
         await fulfillment(of: [secondPollEntered], timeout: 2.0)
 
@@ -945,11 +917,9 @@ final class SpotifyMonitorTests: XCTestCase {
             "Stale pre-quit poll must not overwrite idle back to playing"
         )
 
-        // Also verify post-poll runningBundleIds check drops a stale playing result without clobbering
-        // idle or another active player, and idles + repolls when the evicted app was the active player.
         runningBox.withLock { $0 = ["com.spotify.client", "com.apple.Music"] }
         let musicPlaying = ["MUSIC", "playing", "music:fallback", "Fallback", "Artist", "Album", "210", "15.0", ""].joined(separator: sep)
-        let postPollMode = MonitorLockedBox(0) // 0: return Spotify, 1: gate then return Spotify, 2: return Apple Music
+        let postPollMode = MonitorLockedBox(0)
         let postPollGate = DispatchSemaphore(value: 0)
         let postPollEntered = expectation(description: "Post-poll check entered while idle")
         let clobberGate = DispatchSemaphore(value: 0)
@@ -989,7 +959,6 @@ final class SpotifyMonitorTests: XCTestCase {
         var postPollUpdates: [PlaybackSnapshot] = []
         postPollMonitor.onUpdate = { postPollUpdates.append($0) }
 
-        // 1) When idle, a stale playing poll for an evicted app is discarded silently (no playing or idle update).
         postPollMonitor.poll()
         await fulfillment(of: [postPollEntered], timeout: 2.0)
         _ = runningBox.withLock { $0.remove("com.spotify.client") }
@@ -999,7 +968,6 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertTrue(postPollSettled)
         XCTAssertTrue(postPollUpdates.isEmpty, "Evicted app poll while idle must be discarded without publishing playing or spurious idle")
 
-        // 2) When Apple Music is playing, a stale Spotify poll after eviction must not clobber Apple Music.
         postPollMode.withLock { $0 = 2 }
         postPollMonitor.poll()
         let musicActive = await waitUntil { postPollUpdates.last?.track?.id == "music:fallback" && !postPollMonitor.isPolling }
@@ -1017,7 +985,6 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertTrue(clobberSettled)
         XCTAssertTrue(postPollUpdates.isEmpty, "Evicted Spotify poll must not clobber active Apple Music playback")
 
-        // 3) When Spotify IS active and evicted before handleApplicationDidTerminate, idle immediately and trigger a follow-up poll.
         runningBox.withLock { $0 = ["com.spotify.client", "com.apple.Music"] }
         postPollMode.withLock { $0 = 3 }
         postPollMonitor.start(browserMusicEnabled: false)
@@ -1030,7 +997,7 @@ final class SpotifyMonitorTests: XCTestCase {
         postPollMonitor.poll()
         await fulfillment(of: [raceEntered], timeout: 2.0)
         _ = runningBox.withLock { $0.remove("com.spotify.client") }
-        postPollMode.withLock { $0 = 5 } // follow-up poll discovers Apple Music
+        postPollMode.withLock { $0 = 5 }
         raceGate.signal()
 
         let recoveredMusic = await waitUntil { postPollUpdates.last?.track?.id == "music:fallback" && !postPollMonitor.isPolling }
@@ -1099,7 +1066,6 @@ final class SpotifyMonitorTests: XCTestCase {
                 if call == 2 {
                     stalePollEntered.fulfill()
                     stalePollGate.wait()
-                    // Returns stale pre-pause "playing" snapshot after Pause already arrived.
                     return spotifyPlaying
                 }
                 return nativePayloadBox.withLock { $0 }
@@ -1118,7 +1084,6 @@ final class SpotifyMonitorTests: XCTestCase {
         let playingReady = await waitUntil { updates.last?.isPlaying == true && !monitor.isPolling }
         XCTAssertTrue(playingReady)
 
-        // Start a poll, suspend it mid-flight, then pause Spotify (e.g. during Bluetooth call-mode switch).
         monitor.poll()
         await fulfillment(of: [stalePollEntered], timeout: 2.0)
 
@@ -1131,7 +1096,6 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertNil(updates.first?.track)
         XCTAssertNil(monitor.interpolationTimer)
 
-        // Unblock the stale pre-pause poll; confirming follow-up poll returns IDLE.
         stalePollGate.signal()
         let settledAfterPause = await waitUntil { callCountBox.withLock { $0 >= 3 } && !monitor.isPolling }
         XCTAssertTrue(settledAfterPause)
@@ -1140,13 +1104,11 @@ final class SpotifyMonitorTests: XCTestCase {
             "Stale pre-pause poll must never overwrite idle back to playing"
         )
 
-        // Fast pause -> resume transition recovers cleanly on "Playing" notification.
         nativePayloadBox.withLock { $0 = spotifyPlaying }
         monitor.handlePlayerStateNotification(bundleId: "com.spotify.client", playerState: "Playing")
         let resumed = await waitUntil { updates.last?.isPlaying == true && !monitor.isPolling }
         XCTAssertTrue(resumed)
 
-        // Switch to Apple Music and verify Spotify's Paused notification does not clear Apple Music, while Music Stopped does.
         let musicPlaying = ["MUSIC", "playing", "music:ABC", "Track", "Artist", "Album", "210", "15.0", ""].joined(separator: sep)
         nativePayloadBox.withLock { $0 = musicPlaying }
         monitor.poll()
@@ -1206,13 +1168,11 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertTrue(polled)
         XCTAssertNotNil(monitor.interpolationTimer, "Playing monitor must schedule an interpolation timer before staleness check")
 
-        // 4s later (< staleness): still playing, but clamped at track duration (180s, not 182s).
         clockBox.withLock { $0 = baseTime.addingTimeInterval(4.0) }
         monitor.emitInterpolated()
         XCTAssertEqual(updates.last?.isPlaying, true)
         XCTAssertEqual(updates.last?.position ?? -1, 180.0, accuracy: 0.001)
 
-        // At staleness threshold (10s without a fresh poll): emitInterpolated transitions to idle.
         clockBox.withLock { $0 = baseTime.addingTimeInterval(SpotifyMonitor.maxInterpolationStaleness) }
         monitor.emitInterpolated()
         XCTAssertEqual(updates.last?.isPlaying, false)
@@ -1246,7 +1206,6 @@ final class SpotifyMonitorTests: XCTestCase {
         let polled = await waitUntil { updates.last?.isPlaying == true && !monitor.isPolling }
         XCTAssertTrue(polled)
 
-        // Next line boundary far beyond staleness window (60s) must be clamped to maxInterpolationStaleness (10s).
         let clampedTimer = try XCTUnwrap(monitor.interpolationTimer)
         XCTAssertEqual(
             clampedTimer.fireDate.timeIntervalSinceNow,
@@ -1255,7 +1214,6 @@ final class SpotifyMonitorTests: XCTestCase {
             "One-shot interpolation timer must clamp distant line boundaries to maxInterpolationStaleness"
         )
 
-        // After 6s have elapsed since last poll, remaining staleness is 4s.
         clockBox.withLock { $0 = baseTime.addingTimeInterval(6.0) }
         monitor.refreshInterpolationTimer()
         let narrowedTimer = try XCTUnwrap(monitor.interpolationTimer)
@@ -1266,7 +1224,6 @@ final class SpotifyMonitorTests: XCTestCase {
             "One-shot interpolation timer must clamp to remaining staleness since lastPollInstant"
         )
 
-        // When no further lyric boundary exists (nil, e.g. last line), still schedule at remaining staleness.
         nextBoundaryDelta = nil
         clockBox.withLock { $0 = baseTime.addingTimeInterval(7.5) }
         monitor.refreshInterpolationTimer()
@@ -1278,7 +1235,6 @@ final class SpotifyMonitorTests: XCTestCase {
             "Nil next-line boundary must still schedule a staleness check timer"
         )
 
-        // A nearer line boundary (1.0s < 2.5s remaining staleness) keeps its shorter delay.
         nextBoundaryDelta = 1.0
         monitor.refreshInterpolationTimer()
         let shortBoundaryTimer = try XCTUnwrap(monitor.interpolationTimer)
@@ -1321,40 +1277,32 @@ final class SpotifyMonitorTests: XCTestCase {
             return updates.last
         }
 
-        // Initial poll and rapid sub-second polls at the same position must stay playing.
         for t in [0.0, 0.2, 0.4, 3.0] {
             let snap = await pollAt(t, position: 42.0)
             XCTAssertEqual(snap?.isPlaying, true)
         }
 
-        // Frozen across >= 5s and >= 2 subsequent polls -> stalled -> idle.
         let stalled = await pollAt(6.0, position: 42.0)
         XCTAssertEqual(stalled?.isPlaying, false)
         XCTAssertNil(stalled?.track)
 
-        // Staying frozen on the next poll must remain idle instead of oscillating back to playing.
         let stillStalled = await pollAt(11.0, position: 42.0)
         XCTAssertEqual(stillStalled?.isPlaying, false)
         XCTAssertNil(stillStalled?.track)
 
-        // Pausing the stalled player clears its stall evidence even while lastSnapshot.track is nil,
-        // so resuming at the same position is accepted instead of rejected as stalled.
         monitor.handlePlayerStateNotification(bundleId: "com.spotify.client", playerState: "Paused")
         let resumedAtSamePos = await pollAt(12.0, position: 42.0)
         XCTAssertEqual(resumedAtSamePos?.isPlaying, true)
         XCTAssertEqual(resumedAtSamePos?.position ?? -1, 42.0, accuracy: 0.001)
 
-        // Once position advances, playback resumes immediately.
         let resumed = await pollAt(14.0, position: 44.5)
         XCTAssertEqual(resumed?.isPlaying, true)
         XCTAssertEqual(resumed?.position ?? -1, 44.5, accuracy: 0.001)
 
-        // Track change at the same position must not false-positive as stalled.
         let changedTrack = await pollAt(20.0, trackId: "spotify:track:next", position: 44.5)
         XCTAssertEqual(changedTrack?.isPlaying, true)
         XCTAssertEqual(changedTrack?.track?.id, "spotify:track:next")
 
-        // Legitimate backwards seek must not false-positive as stalled.
         let soughtBack = await pollAt(26.0, trackId: "spotify:track:next", position: 10.0)
         XCTAssertEqual(soughtBack?.isPlaying, true)
         XCTAssertEqual(soughtBack?.position ?? -1, 10.0, accuracy: 0.001)
@@ -1406,7 +1354,6 @@ final class SpotifyMonitorTests: XCTestCase {
         let initialPlaying = await waitUntil { updates.last?.track?.id == "spotify:track:stalled-bg" && !monitor.isPolling }
         XCTAssertTrue(initialPlaying)
 
-        // Second sample within < 5s stays native.
         clockBox.withLock { $0 = baseTime.addingTimeInterval(2.0) }
         let beforeSecond = updates.count
         monitor.poll()
@@ -1414,7 +1361,6 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertTrue(secondDone)
         XCTAssertEqual(updates.last?.track?.id, "spotify:track:stalled-bg")
 
-        // Third sample at >= 5s triggers stall -> publishes idle immediately, then follow-up poll picks up browser fallback.
         updates.removeAll()
         clockBox.withLock { $0 = baseTime.addingTimeInterval(6.0) }
         monitor.poll()
@@ -1422,7 +1368,6 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertTrue(fellBackToBrowser, "Stalled native player must allow browser fallback")
         XCTAssertEqual(updates.first?.isPlaying, false, "Stall detection must publish native idle immediately before browser fallback")
 
-        // When native position advances again, native regains priority over the browser tab.
         clockBox.withLock { $0 = baseTime.addingTimeInterval(9.0) }
         nativeRawBox.withLock { $0 = nativePayload(position: 33.5) }
         monitor.poll()
@@ -1472,19 +1417,16 @@ final class SpotifyMonitorTests: XCTestCase {
         let playingReady = await waitUntil { updates.last?.isPlaying == true && !monitor.isPolling }
         XCTAssertTrue(playingReady)
 
-        // Start a second poll at t=+1 and suspend it mid-flight.
         clockBox.withLock { $0 = baseTime.addingTimeInterval(1.0) }
         monitor.poll()
         await fulfillment(of: [latePollEntered], timeout: 2.0)
 
-        // Advance clock to staleness timeout (t=+10) and expire interpolation -> idle + bumps generation.
         updates.removeAll()
         clockBox.withLock { $0 = baseTime.addingTimeInterval(SpotifyMonitor.maxInterpolationStaleness) }
         monitor.emitInterpolated()
         XCTAssertEqual(updates.first?.isPlaying, false)
         XCTAssertNil(updates.first?.track)
 
-        // Release the pre-expiry poll; it must not restore playing from the stale sample, and the follow-up poll settles idle.
         latePollGate.signal()
         let settled = await waitUntil { callCountBox.withLock { $0 >= 3 } && !monitor.isPolling }
         XCTAssertTrue(settled)
@@ -1493,7 +1435,6 @@ final class SpotifyMonitorTests: XCTestCase {
             "Pre-expiry native poll must never restart lyrics after staleness expiry"
         )
 
-        // Separately verify an expired browser snapshot (sampled >= maxInterpolationStaleness ago) is not published as playing.
         let browserTrack = TrackInfo(
             id: "browser:music.youtube.com:Old|Artist|v:old",
             title: "Old",
@@ -1552,7 +1493,6 @@ final class SpotifyMonitorTests: XCTestCase {
         let becamePlaying = await waitUntil { updates.last?.isPlaying == true && !monitor.isPolling }
         XCTAssertTrue(becamePlaying)
 
-        // Truncated/malformed native output (< 8 fields) must clear isPlaying instead of returning silently.
         rawBox.withLock { $0 = "SPOTIFY\(sep)playing" }
         let beforeMalformed = updates.count
         monitor.poll()
@@ -1562,7 +1502,6 @@ final class SpotifyMonitorTests: XCTestCase {
         XCTAssertEqual(updates.last?.isPlaying, false)
         XCTAssertNil(updates.last?.track)
 
-        // Valid comma-decimal and zero positions remain accepted.
         for (rawPos, expected) in [("12,5", 12.5), ("0", 0.0)] {
             rawBox.withLock {
                 $0 = ["SPOTIFY", "playing", "spotify:track:ok", "Song", "Artist", "Album", "200000", rawPos, ""].joined(separator: sep)
@@ -1575,7 +1514,6 @@ final class SpotifyMonitorTests: XCTestCase {
             XCTAssertEqual(updates.last?.position ?? -1, expected, accuracy: 0.001)
         }
 
-        // Non-numeric, negative, or non-finite playing positions must clear playback to idle.
         for badPos in ["not-a-position", "-5.0", "nan", "inf"] {
             rawBox.withLock { $0 = playing }
             let beforeReset = updates.count

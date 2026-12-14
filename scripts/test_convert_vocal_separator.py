@@ -1,4 +1,3 @@
-"""Run with the converter's dependencies: python -m unittest discover -s scripts."""
 import hashlib
 import importlib.util
 import tempfile

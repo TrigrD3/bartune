@@ -1,7 +1,6 @@
 import Accelerate
 import Foundation
 
-/// Second-order band-pass made of a high-pass and a low-pass biquad (RBJ cookbook, Butterworth Q).
 struct VoiceBandFilter: Sendable {
     private final class BiquadSetup: @unchecked Sendable {
         let setup: vDSP_biquad_Setup
@@ -103,21 +102,13 @@ struct VoiceBandFilter: Sendable {
     }
 }
 
-/// Voice-band loudness of the captured player audio over track time, in 10 ms frames.
-///
-/// With stereo input the level estimates the centre-panned part of the mix (mid energy minus side
-/// energy), where lead vocals usually sit; instruments panned wide cancel out of it.
 struct VocalEnvelope: Sendable {
     struct Segment: Equatable, Sendable {
-        /// Track time of the first frame.
         var start: Double
-        /// Track seconds per frame.
         let step: Double
         var levels: [Float]
-        /// Raw linear min/max sample peaks (`-1...1`) per frame for timeline waveform display.
         var minPeaks: [Float] = []
         var maxPeaks: [Float] = []
-        /// 10 ms dB levels of `filteredSide` energy (`10 * log10(sideEnergy / Float(frameLength) + 1e-10)`).
         var sideLevels: [Float] = []
         fileprivate var captureIndex = 0
 
@@ -132,7 +123,6 @@ struct VocalEnvelope: Sendable {
     }
 
     static let frameSeconds = 0.01
-    /// About 20 minutes of frames; the oldest segments go first.
     static let maxFrames = 120_000
 
     private(set) var segments: [Segment] = []
@@ -168,8 +158,6 @@ struct VocalEnvelope: Sendable {
         var sideLevels: [Float] = []
     }
 
-    /// Appends captured audio starting at `startTime` (track seconds); `side` is empty for mono audio.
-    /// Audio that doesn't continue the last append (a seek, a gap, a rate change) starts a new segment.
     mutating func append(mid: [Float], side: [Float], sampleRate: Double, startTime: Double, rate: Double, startsNewSpan: Bool = false) {
         _ = appendReturningDelta(
             mid: mid,
@@ -399,14 +387,12 @@ struct VocalEnvelope: Sendable {
         trimToCapacity()
     }
 
-    /// Locates a chunk on the live frame grid, accounting for timestamp jitter between deliveries.
     func frameLocation(at time: Double) -> FrameLocation? {
         guard let segment = segments.last, let expectedNextStart else { return nil }
         let gridEnd = segment.end + Double(pendingSamples) / sampleRate * rate
         return FrameLocation(captureIndex: segment.captureIndex, time: gridEnd - (expectedNextStart - time))
     }
 
-    /// Replaces the full-mix preview in place so the adjacent capture frames stay contiguous.
     mutating func replaceFrames(at location: FrameLocation, with stem: Segment) -> Bool {
         guard !stem.levels.isEmpty,
               let index = segments.lastIndex(where: { $0.captureIndex == location.captureIndex }),
@@ -437,7 +423,6 @@ struct VocalEnvelope: Sendable {
         while totalFrameCount > Self.maxFrames, segments.count > 1 {
             totalFrameCount -= segments.removeFirst().levels.count
         }
-        // One continuous segment past capacity keeps its newest frames.
         if totalFrameCount > Self.maxFrames, var only = segments.first {
             let excess = totalFrameCount - Self.maxFrames
             let originalLevelsCount = only.levels.count
@@ -451,12 +436,10 @@ struct VocalEnvelope: Sendable {
         }
     }
 
-    /// The newest segment holding every frame of `range`.
     func segment(covering range: ClosedRange<Double>) -> Segment? {
         segments.last { $0.start <= range.lowerBound && range.upperBound <= $0.end }
     }
 
-    /// Mean `sideLevel - level` in dB over `[start, end]`, or `nil` when side levels are unavailable.
     func sideDominance(from start: Double, to end: Double) -> Float? {
         guard start <= end,
               let segment = segment(covering: start...end),
@@ -473,8 +456,6 @@ struct VocalEnvelope: Sendable {
         return sum / Float(high - low + 1)
     }
 
-    /// How much louder (dB) the 0.25 s after `time` is than 0.35–0.05 s before it; nil unless one segment holds both.
-    /// Used alongside harmonicity to decide whether a nearly confident line starts on a vocal onset.
     func onsetRise(at time: Double) -> Float? {
         guard let segment = segment(covering: (time - 0.35)...(time + 0.25)) else { return nil }
         func mean(_ from: Double, _ to: Double) -> Float? {
@@ -486,12 +467,10 @@ struct VocalEnvelope: Sendable {
         return after - before
     }
 
-    /// The level below which the given share of all frames fall, once at least 5 s were heard.
     func percentile(_ share: Double) -> Float? {
         percentiles(share, share)?.0
     }
 
-    /// Computes two percentiles in O(N) via Quickselect, once at least 5 s were heard.
     func percentiles(_ firstShare: Double, _ secondShare: Double) -> (Float, Float)? {
         var all = segments.flatMap(\.levels)
         return Self.percentiles(of: &all, firstShare, secondShare)
@@ -506,7 +485,6 @@ struct VocalEnvelope: Sendable {
         return (first, second)
     }
 
-    /// Iterative 3-way Quickselect returning the `k`-th smallest element in `array` (exact `sorted()[k]` parity).
     static func quickselect(_ array: inout [Float], k: Int) -> Float {
         var lo = 0
         var hi = array.count - 1
@@ -543,9 +521,6 @@ struct VocalEnvelope: Sendable {
         return array[k]
     }
 
-    /// Combines non-overlapping cached frames with the current play's live envelope while keeping
-    /// segments in capture recency order (oldest cached first, newest live last) so future merges
-    /// evict the oldest captured frames rather than the lowest track timestamps.
     static func mergedPreservingCaptureOrder(cached: VocalEnvelope?, live: VocalEnvelope, capacity: Int = maxFrames) -> VocalEnvelope? {
         let cachedSegments = cached?.segments.filter { !$0.levels.isEmpty } ?? []
         let liveSegments = live.segments.filter { !$0.levels.isEmpty }
@@ -554,21 +529,17 @@ struct VocalEnvelope: Sendable {
             return live
         }
 
-        // Resolve overlaps among live segments in capture order so replays replace stale peaks.
         var resolvedLive: [Segment] = []
         for liveSeg in liveSegments {
             resolvedLive = subtracting(liveSeg, from: resolvedLive)
             resolvedLive.append(liveSeg)
         }
 
-        // Remove intervals covered by live frames from cached segments, preserving surrounding peaks.
         var preservedCached = cachedSegments
         for liveSeg in resolvedLive {
             preservedCached = subtracting(liveSeg, from: preservedCached)
         }
 
-        // Apply the frame budget to recency order (keep newest live frames first, then fill with cached),
-        // rather than evicting fresh low-timestamp segments after sorting by track time.
         let keptLive = keepNewest(resolvedLive, budget: capacity)
         let liveFrameCount = keptLive.reduce(0) { $0 + $1.levels.count }
         let keptCached = keepNewest(preservedCached, budget: max(0, capacity - liveFrameCount))
@@ -579,7 +550,6 @@ struct VocalEnvelope: Sendable {
         return merged.segments.isEmpty ? nil : merged
     }
 
-    /// Returns a track-time-sorted copy of `mergedPreservingCaptureOrder` ready for timeline drawing.
     static func mergedForDisplay(cached: VocalEnvelope?, live: VocalEnvelope, capacity: Int = maxFrames) -> VocalEnvelope? {
         guard var merged = mergedPreservingCaptureOrder(cached: cached, live: live, capacity: capacity) else {
             return nil
@@ -649,11 +619,6 @@ struct VocalEnvelope: Sendable {
     }
 }
 
-/// Refines recognized word timings with the vocal envelope: drops words heard in silence and
-/// lengthens words to cover the note the singer holds.
-///
-/// Word starts are left alone: on annotated songs (JamendoLyrics), moving them onto envelope onsets
-/// made Lyrics Alignment starts slightly worse, because sung onsets are rarely sharp in loudness.
 enum WaveformTimingRefiner {
     struct Stats: Equatable, Sendable {
         var extended = 0
@@ -661,21 +626,13 @@ enum WaveformTimingRefiner {
         var harmonicityTrimmed = 0
     }
 
-    /// A word whose loudest frame is this close to the song's quietest frames was heard in silence.
     static let silenceMargin: Float = 6
-    /// Gating needs this much range between the quiet and loud frames, so a song with no quiet parts keeps every word.
-    /// Below it, down to `minimumContrast`, held notes still stop at a floor margin scaled to the range.
     static let minimumDynamicRange: Float = 15
     private static let minimumContrast: Float = 6
     private static let compressedFloorMarginShare: Float = 0.35
-    /// A held note continues while the level stays within this many dB of where it starts.
     static let sustainDrop: Float = 8
-    /// A held vowel right after a short word's loud attack can be up to this many dB softer.
     private static let maxAttackToHoldDrop: Float = 12
-    /// Seconds around a word's end whose peak is the held note's level: the final vowel starts there,
-    /// and a louder earlier syllable must not end its hold.
     static let holdReach = 0.1
-    /// A word peaking below this heard digital silence, so it holds no note to extend.
     static let minimumSignalLevel: Float = -80
     static let maxExtension = 1.5
     static let minimumGap = 0.02
@@ -683,8 +640,6 @@ enum WaveformTimingRefiner {
     private static let quietFloorMargin: Float = 2
     private static let shortUnvoicedWord = 0.12
 
-    /// `timingError` is about how far (seconds) the engine's word times can be off; silence is judged
-    /// that far around each word.
     static func refine(
         _ words: [RecognizedAudioWord],
         envelope: VocalEnvelope,
@@ -698,10 +653,8 @@ enum WaveformTimingRefiner {
         let globalHoldFloor = globalFloor.flatMap { floor in globalRange.flatMap { floorGateLevel(floor: floor, range: $0) } }
         let globalIsDynamic = (globalRange ?? 0) >= minimumDynamicRange
         let globalGateLevel = globalIsDynamic ? globalHoldFloor : nil
-        // Compressed mixes keep every word but still stop held notes at the backing floor.
         let sustainFloor = globalIsDynamic ? nil : globalHoldFloor
 
-        // Pass 1: drop words heard in silence using a local ±30 s window (falling back to global).
         var localBoundsCache: [Int: (Float, Float)?] = [:]
         var refined: [RecognizedAudioWord] = []
         for word in words.sorted(by: { $0.startTime < $1.startTime }) {
@@ -744,7 +697,6 @@ enum WaveformTimingRefiner {
             refined.append(word)
         }
 
-        // Pass 2: lengthen each word over the note it holds, up to the next word.
         for index in refined.indices {
             let word = refined[index]
             let end = word.startTime + word.duration
@@ -762,7 +714,6 @@ enum WaveformTimingRefiner {
             let peak: Float = if word.duration < holdReach, let wordPeak, let tailPeak,
                                  tailPeak >= (globalHoldFloor ?? minimumSignalLevel),
                                  tailPeak >= wordPeak - maxAttackToHoldDrop {
-                // Short CTC words often end right after a loud onset/consonant while the held vowel continues.
                 tailPeak
             } else {
                 combinedPeak
@@ -782,7 +733,6 @@ enum WaveformTimingRefiner {
                let pitchSegment = pitchContour.segment(covering: wordEnd...wordEnd),
                let vowelClarity = pitchSegment.frames(from: max(word.startTime, wordEnd - holdReach), to: wordEnd).max() {
                 if vowelClarity >= VocalPitchContour.voicedThreshold {
-                    // Live capture can append loudness before the pitch worker catches up.
                     sustainEnd = min(sustainEnd, pitchSegment.end)
                     if let unvoicedStart = unvoicedTailStart(in: pitchSegment, from: wordEnd, before: sustainEnd) {
                         sustainEnd = unvoicedStart
@@ -790,7 +740,6 @@ enum WaveformTimingRefiner {
                     }
                 } else if let wordClarity = pitchContour.maxHarmonicity(from: word.startTime, to: wordEnd),
                           wordClarity >= VocalPitchContour.voicedThreshold {
-                    // A voiced word that already ends in a consonant has no held vowel to extend.
                     continue
                 }
             }
@@ -835,7 +784,6 @@ enum WaveformTimingRefiner {
 
     private static func isSilent(_ word: RecognizedAudioWord, peak: Float, floor: Float, clarity: Float?) -> Bool {
         guard let clarity else { return true }
-        // Quiet consonants and whispered words can have very little periodicity.
         return clarity <= 0.05 && (peak < minimumSignalLevel
             || (peak < floor + quietFloorMargin && word.duration >= shortUnvoicedWord))
     }

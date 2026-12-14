@@ -1,7 +1,5 @@
 import Foundation
 
-/// Monotonic playback clock backed by `ContinuousClock`, which is unaffected by system wall-clock
-/// changes (manual adjustments or NTP steps) and keeps counting across sleep (unlike `systemUptime`).
 enum PlaybackClock {
     typealias Instant = ContinuousClock.Instant
 

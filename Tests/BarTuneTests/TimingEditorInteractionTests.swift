@@ -113,7 +113,6 @@ final class TimingEditorInteractionTests: XCTestCase {
         var seeks: [Double] = []
         let (state, model, _) = await makeEditor(onSeek: { _, seconds in seeks.append(seconds) })
         state.outputLatencySeconds = 0.18
-        // A sample time in the future holds the player clock at 30 s.
         state.updatePlayback(isPlaying: true, position: 30, playbackRate: 1, sampledAt: PlaybackClock.now().addingTimeInterval(60))
         await deliverEditorUpdates()
 
@@ -130,7 +129,6 @@ final class TimingEditorInteractionTests: XCTestCase {
     func testLineLoopDoesNotSeekAgainWhileItsStartIsStillInTheOutputPath() async {
         var seeks: [Double] = []
         let (state, model, _) = await makeEditor(onSeek: { _, seconds in seeks.append(seconds) })
-        // Longer than the loop's 0.5 s grace before the line start, as on AirPlay.
         state.outputLatencySeconds = 0.8
         state.updatePlayback(isPlaying: true, position: 3, sampledAt: PlaybackClock.now().addingTimeInterval(60))
         await deliverEditorUpdates()
@@ -148,7 +146,6 @@ final class TimingEditorInteractionTests: XCTestCase {
         var seeks: [Double] = []
         let (state, model, _) = await makeEditor(onSeek: { _, seconds in seeks.append(seconds) })
         state.outputLatencySeconds = 0.8
-        // Past the 0.6 s track-end margin in player time, while the heard audio is still before it.
         state.updatePlayback(isPlaying: true, position: 119.5, sampledAt: PlaybackClock.now().addingTimeInterval(60))
         await deliverEditorUpdates()
 
@@ -164,7 +161,6 @@ final class TimingEditorInteractionTests: XCTestCase {
         let (state, model, _) = await makeEditor(onSeek: { _, seconds in seeks.append(seconds) })
         state.outputLatencySeconds = 0.8
         model.session.setLineTimestamp(at: 0, to: 0.6)
-        // The heard position clamps to 0 here, so adding the lag back would place the player at 0.8.
         state.updatePlayback(isPlaying: true, position: 0, sampledAt: PlaybackClock.now().addingTimeInterval(60))
         await deliverEditorUpdates()
 
@@ -242,7 +238,6 @@ final class TimingEditorInteractionTests: XCTestCase {
         return (state, model, track)
     }
 
-    /// The model receives state publications on RunLoop.main. Enqueue behind those deliveries.
     private func deliverEditorUpdates() async {
         await withCheckedContinuation { continuation in
             RunLoop.main.perform { continuation.resume() }

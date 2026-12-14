@@ -28,7 +28,6 @@ final class DSPAccuracyAndPerfTests: XCTestCase {
         let panned = (0..<count).map { idx -> Float in
             0.2 * sinf(2 * .pi * 880 * Float(idx) / Float(sampleRate))
         }
-        // Center signal in both L/R; panned signal in L only -> side = 0.5 * panned.
         let left = zip(center, panned).map(+)
         let right = center
 
@@ -48,7 +47,7 @@ final class DSPAccuracyAndPerfTests: XCTestCase {
 
     func testVocalEnvelopeSideLevelsAndSideDominance() throws {
         let sampleRate = 16000.0
-        let count = 16000 // 1.0 s
+        let count = 16000
         let tone = (0..<count).map { idx -> Float in
             0.25 * sinf(2 * .pi * 800 * Float(idx) / Float(sampleRate))
         }
@@ -66,7 +65,6 @@ final class DSPAccuracyAndPerfTests: XCTestCase {
         let wideDom = try XCTUnwrap(wideEnv.sideDominance(from: 0.2, to: 0.8))
         XCTAssertGreaterThan(wideDom, 0)
 
-        // Delta application preserves sideLevels.
         var deltaSource = VocalEnvelope()
         var deltaTarget = VocalEnvelope()
         let delta = try XCTUnwrap(deltaSource.appendReturningDelta(mid: quiet, side: tone, sampleRate: sampleRate, startTime: 0, rate: 1))
@@ -76,7 +74,7 @@ final class DSPAccuracyAndPerfTests: XCTestCase {
 
     func testVocalEnvelopePercentilesQuickselectMatchesSort() {
         let sampleRate = 16000.0
-        let totalSamples = 16000 * 6 // 6 s -> 600 frames (>= 500)
+        let totalSamples = 16000 * 6
         var mid = [Float](repeating: 0, count: totalSamples)
         for index in mid.indices {
             let amp = 0.01 + 0.4 * Float((index * 37) % 100) / 100.0
@@ -92,7 +90,6 @@ final class DSPAccuracyAndPerfTests: XCTestCase {
         XCTAssertEqual(result?.0, sorted[p10Idx])
         XCTAssertEqual(result?.1, sorted[p90Idx])
 
-        // Also test duplicates / constant array fast-path.
         var constants = [Float](repeating: -42.5, count: 1000)
         XCTAssertEqual(VocalEnvelope.quickselect(&constants, k: 0), -42.5)
         XCTAssertEqual(VocalEnvelope.quickselect(&constants, k: 999), -42.5)
@@ -104,8 +101,6 @@ final class DSPAccuracyAndPerfTests: XCTestCase {
 
     func testWaveformTimingRefinerLocalWindowPreventsRetroactiveVerseDrop() {
         let sampleRate = 16000.0
-        // 0-40 s: quiet verse (-40 dB) with a quiet sung word at 5.0-5.4 s (-28 dB) and silence (-80 dB) around it.
-        // 40-80 s: loud chorus (-5 dB) that would raise global P90 and global floor if global percentiles were used.
         func sine(seconds: Double, amp: Float) -> [Float] {
             let count = Int(seconds * sampleRate)
             return (0..<count).map { idx in
@@ -114,10 +109,8 @@ final class DSPAccuracyAndPerfTests: XCTestCase {
         }
         var env = VocalEnvelope()
         env.append(mid: sine(seconds: 5.0, amp: 0.002), side: [], sampleRate: sampleRate, startTime: 0, rate: 1)
-        // Quiet verse word: ~14 dB above verse floor, but much quieter than chorus.
         env.append(mid: sine(seconds: 0.5, amp: 0.012), side: [], sampleRate: sampleRate, startTime: 5.0, rate: 1)
         env.append(mid: sine(seconds: 34.5, amp: 0.002), side: [], sampleRate: sampleRate, startTime: 5.5, rate: 1)
-        // Loud chorus (40-80 s) raises global P90 dramatically.
         env.append(mid: sine(seconds: 40.0, amp: 0.6), side: [], sampleRate: sampleRate, startTime: 40.0, rate: 1)
 
         let verseWord = RecognizedAudioWord(text: "whisper", startTime: 5.05, duration: 0.3, confidence: 0.9)
@@ -214,9 +207,7 @@ final class DSPAccuracyAndPerfTests: XCTestCase {
             }
         }
         var env = VocalEnvelope()
-        // 0-20 s: loud chorus so global dynamic range exceeds minimumDynamicRange.
         env.append(mid: sine(seconds: 20.0, amp: 0.5), side: [], sampleRate: sampleRate, startTime: 0, rate: 1)
-        // 20-100 s: 80 s uniform quiet passage where the local ±30 s window has near-zero dynamic range.
         env.append(mid: sine(seconds: 80.0, amp: 0.001), side: [], sampleRate: sampleRate, startTime: 20.0, rate: 1)
 
         let ghostWord = RecognizedAudioWord(text: "ghost", startTime: 60.0, duration: 0.3, confidence: 0.9)
@@ -235,7 +226,6 @@ final class DSPAccuracyAndPerfTests: XCTestCase {
             }
         }
         var env = VocalEnvelope()
-        // 0-5 s: loud center vocal; 5-12 s: quiet; 12-13 s: loud wide-panned backing (silent mid, loud side); 13-16 s: quiet.
         env.append(mid: sine(seconds: 5.0, amp: 0.5), side: sine(seconds: 5.0, amp: 0.0), sampleRate: sampleRate, startTime: 0, rate: 1)
         env.append(mid: sine(seconds: 7.0, amp: 0.001), side: sine(seconds: 7.0, amp: 0.0), sampleRate: sampleRate, startTime: 5.0, rate: 1)
         env.append(mid: sine(seconds: 1.0, amp: 0.001), side: sine(seconds: 1.0, amp: 0.4), sampleRate: sampleRate, startTime: 12.0, rate: 1)

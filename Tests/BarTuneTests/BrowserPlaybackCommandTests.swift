@@ -60,8 +60,6 @@ final class BrowserPlaybackCommandTests: XCTestCase {
         context.evaluateScript("media.duration = 100")
         XCTAssertEqual(try seek(), 0)
 
-        // Targets without either a video ID or an expected title (e.g. untitled chaptered tabs)
-        // must not reject commands just because document.title is populated.
         context.evaluateScript("document.title = 'Untitled Chapter Video'; media.duration = 90")
         target.expectedMediaTitle = ""
         target.expectedMediaArtist = ""

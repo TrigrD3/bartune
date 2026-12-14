@@ -1,14 +1,3 @@
-"""Builds the 8-bit vocals-only Open-Unmix UMX-HQ Core ML package for macOS 14 and later.
-
-Input and output are stereo magnitude spectra. BarTune handles STFT, overlap, and iSTFT.
-
-usage:
-  python3 -m venv .venv && .venv/bin/pip install openunmix==1.3.0 torch==2.7.0 coremltools==9.0 numpy==2.3.5
-  .venv/bin/python scripts/convert-vocal-separator.py <out-dir>
-Tested with openunmix 1.3.0, torch/torchaudio 2.7.0 and coremltools 9.0.
-Zip the package with its top-level directory and the upstream MIT license.
-Pin the archive SHA-256 in VocalSeparatorModel.
-"""
 import hashlib
 import io
 import sys
@@ -20,14 +9,11 @@ import numpy as np
 import torch
 from openunmix.model import OpenUnmix
 
-# 272 frames with 16 frames of overlap cover a 12 s excerpt in two predictions.
 WINDOW_FRAMES = 272
 NB_BINS = 1487
 FULL_OUTPUT_BINS = 2049
 SHAPE = (1, WINDOW_FRAMES, 2, NB_BINS)
 
-# SigSep's UMX-HQ vocals checkpoint from Open-Unmix v1.3.0.
-# https://github.com/sigsep/open-unmix-pytorch/blob/v1.3.0/openunmix/__init__.py#L88-L115
 CHECKPOINT_NAME = "vocals-b62c91ce.pth"
 CHECKPOINT_URL = f"https://zenodo.org/records/3370489/files/{CHECKPOINT_NAME}"
 CHECKPOINT_SHA256 = "b62c91cedbc7a066f1778ead5b5cecb377aa3a46a31af1cce7c5c8769339d083"
@@ -41,14 +27,12 @@ def load_vocal_model():
     if not checkpoint.exists():
         torch.hub.download_url_to_file(CHECKPOINT_URL, str(checkpoint), hash_prefix=CHECKPOINT_SHA256)
 
-    # Give PyTorch the same bytes that were hashed, even if the cache changes.
     with checkpoint.open("rb") as checkpoint_file:
         weights = checkpoint_file.read(CHECKPOINT_SIZE + 1)
     if hashlib.sha256(weights).hexdigest() != CHECKPOINT_SHA256:
         raise ValueError(f"SHA-256 mismatch for {checkpoint}. Remove the cached file and retry.")
     state = torch.load(io.BytesIO(weights), map_location="cpu", weights_only=True)
 
-    # The original checkpoint includes frontend buffers. BarTune handles the STFT.
     for name in ("sample_rate", "stft.window", "transform.0.window"):
         del state[name]
     model = OpenUnmix(
@@ -65,13 +49,10 @@ class VocalMagnitude(torch.nn.Module):
         self.model = model
 
     def forward(self, magnitude):
-        # Open-Unmix takes [batch, channels, bins, frames].
         return self.model(magnitude.permute(0, 2, 3, 1)).permute(0, 3, 1, 2).contiguous()
 
 
 def restrict_output_band(model):
-    # The encoder ignores bins above 16 kHz. Strip those bins from the
-    # independent output rows and normalization parameters for both channels.
     keep = torch.arange(2 * model.nb_output_bins).reshape(2, -1)[:, :NB_BINS].reshape(-1)
     weight = model.fc3.weight.detach()
     normalization = model.bn3
@@ -101,8 +82,6 @@ def main(out_dir):
     )
     mlmodel.author = "SigSep"
     mlmodel.license = "MIT"
-    # Near-zero fc2 rows can underflow their fp16 quantization scales.
-    # Core ML Tools may warn before storing those rows as zero.
     config = cto.coreml.OptimizationConfig(
         global_config=cto.coreml.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8")
     )

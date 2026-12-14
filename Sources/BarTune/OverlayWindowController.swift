@@ -22,7 +22,6 @@ final class OverlayWindowController {
         }
     }
 
-    // Sit strictly above macOS's level-25 MenuBarAgent window without ever covering pop-up menus (101)
     static let overlayWindowLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
     static let overlayCollectionBehavior: NSWindow.CollectionBehavior = [
         .canJoinAllSpaces,
@@ -38,7 +37,6 @@ final class OverlayWindowController {
     private let workspaceNotificationCenter: NotificationCenter
     private let menuNotificationCenter: NotificationCenter
     private let spaceChangeRecheckDelay: TimeInterval
-    /// The only menu whose tracking hides the overlay (the status item menu); nil tracks every menu.
     private let trackedMenu: NSMenu?
     private(set) var panel: NSPanel?
     private var hostingView: NSHostingView<LyricsOverlayView>?
@@ -64,13 +62,10 @@ final class OverlayWindowController {
     private var unhoverWorkItem: DispatchWorkItem?
     private var spaceChangeRecheckWorkItem: DispatchWorkItem?
 
-    /// Cached rect of the left-of-notch menu bar region (including Apple logo for smooth hover detection).
     private(set) var hoverTriggerRect: NSRect = .zero
-    /// Invoked whenever the visible lyrics overlay's screen-coordinate frame shows, hides, moves, or resizes.
     var onVisibleOverlayFrameChange: ((NSRect?) -> Void)?
     private var lastPublishedVisibleOverlayFrame: NSRect?
 
-    /// Screen-coordinate frame of the visible lyrics pill, or `nil` when hidden.
     var visibleOverlayFrame: NSRect? {
         guard let panel else { return nil }
         let visible = Self.shouldDisplayOverlay(
@@ -136,7 +131,6 @@ final class OverlayWindowController {
             defer: false
         )
 
-        // Sit directly above the macOS menu bar items without ever stealing focus or clicks
         panel.level = Self.overlayWindowLevel
         panel.collectionBehavior = Self.overlayCollectionBehavior
         panel.isOpaque = false
@@ -239,7 +233,6 @@ final class OverlayWindowController {
             .store(in: &cancellables)
     }
 
-    /// True when this notification comes from the tracked menu, or when no menu is tracked (track all).
     private func isTrackedMenu(_ menu: NSMenu?) -> Bool {
         guard let trackedMenu else { return true }
         return menu === trackedMenu
@@ -299,7 +292,6 @@ final class OverlayWindowController {
         }
 
         if let leftArea = screen.auxiliaryTopLeftArea {
-            // Keep the Apple logo (~38pt) visible on the far left; fill up to just before the notch.
             let appleLogoWidth: CGFloat = 38
             let rightPadding: CGFloat = 6
             let verticalInset: CGFloat = 2
@@ -309,7 +301,6 @@ final class OverlayWindowController {
             let overlayHeight = max(20, leftArea.height - verticalInset * 2)
             let overlayY = leftArea.minY + verticalInset
 
-            // Hover trigger covers the entire left-of-notch menu bar (including the Apple logo).
             hoverTriggerRect = NSRect(
                 x: leftArea.minX,
                 y: leftArea.minY - 4,
@@ -319,7 +310,6 @@ final class OverlayWindowController {
 
             return NSRect(x: overlayX, y: overlayY, width: overlayWidth, height: overlayHeight)
         } else {
-            // Non-notched screen fallback: top-left 45% of menu bar, strictly inside menu bar height.
             let menuBarHeight = max(24, screen.frame.maxY - screen.visibleFrame.maxY)
             let appleLogoWidth: CGFloat = 38
             let width = max(200, screen.frame.width * 0.42 - appleLogoWidth)
@@ -367,7 +357,6 @@ final class OverlayWindowController {
     }
 
     private func handleActiveSpaceDidChange() {
-        // Clicking a Desktop thumbnail in Mission Control's top bar hits hoverTriggerRect and latches isMenuLikelyOpen.
         if isMenuLikelyOpen {
             setMenuLikelyOpen(false)
         }
@@ -480,8 +469,6 @@ final class OverlayWindowController {
                 }
             }
         }
-
-        // Only run the periodic hover check while hovered (0 CPU wakeups otherwise).
     }
 
     private func stopHoverMonitoring() {
@@ -522,13 +509,11 @@ final class OverlayWindowController {
     func handleGlobalMouseDown() {
         let loc = mouseLocationProvider()
         if hoverTriggerRect.contains(loc) {
-            // User clicked a menu item (File, Edit, View, etc.) — keep lyrics hidden while menu is open.
             setMenuLikelyOpen(true)
             isHovered = true
             unhoverWorkItem?.cancel()
             refreshVisibility()
         } else if isMenuLikelyOpen {
-            // User clicked outside the menu bar (closing or selecting from the menu).
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
                 guard let self else { return }
                 self.setMenuLikelyOpen(false)
@@ -576,8 +561,6 @@ final class OverlayWindowController {
         if panel.level != Self.overlayWindowLevel {
             panel.level = Self.overlayWindowLevel
         }
-        // Re-assert all-spaces / all-applications membership before ordering front: orderOut(nil)
-        // on macOS can drop WindowServer space-joining state on an NSPanel.
         panel.collectionBehavior = Self.overlayCollectionBehavior
         panel.orderFrontRegardless()
     }
@@ -602,7 +585,6 @@ final class OverlayWindowController {
             orderPanelFront(panel)
         }
 
-        // Compare with the last requested alpha too: mid-fade, alphaValue still reads the old value.
         let isNewTarget = requestedAlpha != targetAlpha
         requestedAlpha = targetAlpha
         guard isNewTarget || abs(panel.alphaValue - targetAlpha) > 0.01 else {

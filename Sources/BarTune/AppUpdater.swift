@@ -108,7 +108,6 @@ struct AppVersionInfo: Equatable, Sendable {
     let shortVersion: String?
     let buildNumber: String?
     let gitCommit: String?
-    /// "stable" for tagged releases, "dev" for builds from main or a local checkout.
     let releaseChannel: String?
 
     init(shortVersion: String?, buildNumber: String?, gitCommit: String? = nil, releaseChannel: String? = nil) {
@@ -187,7 +186,6 @@ struct AppReleaseInfo: Equatable, Sendable {
     let checksumAssetURL: URL?
     let signatureAssetURL: URL?
 
-    /// The installer can only be downloaded when it has a checksum to verify against.
     var canDownload: Bool {
         guard let dmgAsset else { return false }
         return dmgAsset.sha256Digest != nil || checksumAssetURL != nil
@@ -360,14 +358,12 @@ enum AppReleaseParser {
             }
             version = tagVersion
         case .main:
-            // The rolling pre-release keeps one tag, so the build is identified by its DMG name.
             guard let newest = validDMGs.compactMap({ releaseVersion(fromDMGName: $0.name) }).max() else {
                 throw AppUpdateError.noReleaseFound
             }
             version = newest
         }
 
-        // Exact names only: release.yml publishes "BarTune-<version>.dmg" and nothing else counts.
         let expectedDMGName = "BarTune-\(version.formatted).dmg"
         let preferredDMG = validDMGs.first { $0.name == expectedDMGName }
 
@@ -407,7 +403,6 @@ enum AppReleaseParser {
         let lower = name.lowercased()
         guard lower.hasPrefix("bartune-"), lower.hasSuffix(".dmg") else { return nil }
         let raw = lower.dropFirst("bartune-".count).dropLast(".dmg".count)
-        // Only the exact name build.sh writes, so "BarTune-0.5.dmg" can't outrank a real installer.
         guard let version = AppVersion(String(raw)), version.prerelease == nil,
               name == "BarTune-\(version.formatted).dmg"
         else { return nil }
@@ -472,7 +467,6 @@ struct AppUpdateService: Sendable {
     static let mainChannelReleaseURLString = "https://api.github.com/repos/TrigrD3/bartune/releases/tags/\(mainChannelTag)"
     static let repositoryURLString = "https://github.com/TrigrD3/bartune"
     static let releasesPageURLString = "https://github.com/TrigrD3/bartune/releases"
-    /// Public half of the `UPDATE_SIGNING_KEY` secret that release.yml signs every published DMG with.
     static let releasePublicKey: Curve25519.Signing.PublicKey = {
         guard let keyData = Data(base64Encoded: "lNxdUDo9mMv+M/UN15fvP0OK6nYdhRrV01kAqLKJrmo=") else {
             fatalError("Invalid built-in release public key encoding")
@@ -679,7 +673,6 @@ struct AppUpdateService: Sendable {
         return data
     }
 
-    /// The `.sig` file is one line of base64: an Ed25519 signature over the DMG's 32-byte SHA-256 digest.
     private func verifySignature(_ signatureFile: Data, of digest: SHA256.Digest) throws {
         guard let text = String(data: signatureFile, encoding: .utf8),
               let signature = Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -771,7 +764,6 @@ final class AppUpdaterModel: ObservableObject {
         didSet {
             guard channel != oldValue else { return }
             defaults.set(channel.rawValue, forKey: Self.channelDefaultsKey)
-            // Drop any result or in-flight check from the other channel.
             operationID += 1
             state = .idle
         }
@@ -788,7 +780,6 @@ final class AppUpdaterModel: ObservableObject {
     #if arch(arm64)
         nonisolated static let runningOnAppleSilicon = true
     #else
-        // An x86_64 build under Rosetta still runs on Apple Silicon, so it can install the arm64 DMG.
         nonisolated static let runningOnAppleSilicon: Bool = {
             var value: Int32 = 0
             var size = MemoryLayout<Int32>.size
@@ -822,7 +813,6 @@ final class AppUpdaterModel: ObservableObject {
         }
     }
 
-    /// Why Install & Relaunch is unavailable for this copy, or nil when it can replace itself.
     var installBlocker: AppInstallError? {
         installer.installBlocker()
     }
@@ -875,8 +865,6 @@ final class AppUpdaterModel: ObservableObject {
                 let release = try await service.fetchLatestRelease(channel: channel, userAgentVersion: userAgentVersion)
                 guard id == operationID else { return }
 
-                // Builds from main follow the newest stable tag (v0.4.0 + 15 commits = 0.4.15), so both
-                // channels compare plain versions and switching channels never offers an older build.
                 if let currentSemantic {
                     if release.version > currentSemantic {
                         state = .updateAvailable(release, isDevBuild: false)
@@ -919,15 +907,12 @@ final class AppUpdaterModel: ObservableObject {
                 state = .downloaded(targetRelease, fileURL: fileURL)
             } catch AppUpdateError.invalidChecksumFile {
                 guard id == operationID else { return }
-                // Retrying would fetch the same unreadable checksum file.
                 state = .failed(message: AppUpdateError.invalidChecksumFile.localizedDescription, release: nil)
             } catch AppUpdateError.unsignedUpdate {
                 guard id == operationID else { return }
-                // Retrying would fetch the same missing or invalid signature.
                 state = .failed(message: AppUpdateError.unsignedUpdate.localizedDescription, release: nil)
             } catch AppUpdateError.httpError(404) where channel == .main {
                 guard id == operationID else { return }
-                // A newer push replaced this build's assets; retrying the same URL can't succeed.
                 state = .failed(message: "A newer build from main replaced this one. Check for updates again.", release: nil)
             } catch {
                 guard id == operationID else { return }

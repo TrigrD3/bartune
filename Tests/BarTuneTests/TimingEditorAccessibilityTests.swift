@@ -78,7 +78,6 @@ final class TimingEditorAccessibilityTests: XCTestCase {
         XCTAssertEqual(session.lines[0].endTimestamp ?? -1, 13.9, accuracy: 0.0001)
         XCTAssertEqual(session.lines[0].words[1].timestamp ?? -1, 12.5, accuracy: 0.0001)
 
-        // Like dragging a word block, the nudge keeps the word's imported length.
         session.nudgeTimelineBlock(.word(lineId: line.id, wordId: words[1].id), by: 0.1)
         XCTAssertEqual(session.lines[0].words[1].timestamp ?? -1, 12.6, accuracy: 0.0001)
         XCTAssertEqual(session.lines[0].words[1].preservedDuration, 0.25)

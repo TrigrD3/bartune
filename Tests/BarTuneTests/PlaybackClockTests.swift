@@ -59,7 +59,6 @@ final class PlaybackClockTests: XCTestCase {
         XCTAssertEqual(state.playbackAnchorInstant, baseMonotonic)
         XCTAssertEqual(state.activeLine?.id, 0)
 
-        // Monotonic time advances +2.0s.
         monotonicClock.advance(by: 2.0)
 
         XCTAssertEqual(state.extrapolatedPlaybackPosition(), 33.0, accuracy: 1e-6)
@@ -69,7 +68,6 @@ final class PlaybackClockTests: XCTestCase {
         state.refreshActiveLineForCurrentPosition()
         XCTAssertEqual(state.activeLine?.id, 0, "A forward monotonic step must not advance to a later lyric line")
 
-        // Monotonic time advances another +1.0s (total +3.0s).
         monotonicClock.advance(by: 1.0)
 
         XCTAssertEqual(state.extrapolatedPlaybackPosition(), 34.5, accuracy: 1e-6)
@@ -77,7 +75,6 @@ final class PlaybackClockTests: XCTestCase {
         XCTAssertEqual(state.currentPlaybackClock().position(at: monotonicClock.get()), 34.5, accuracy: 1e-6)
         XCTAssertEqual(try XCTUnwrap(state.nextLineTransitionInterval()), 1.0, accuracy: 1e-6)
 
-        // Advancing monotonic time past the 36.0s boundary transitions to line 1 normally.
         monotonicClock.advance(by: 1.5)
         state.refreshActiveLineForCurrentPosition()
         XCTAssertEqual(state.extrapolatedPlaybackPosition(), 36.75, accuracy: 1e-6)
@@ -94,7 +91,6 @@ final class PlaybackClockTests: XCTestCase {
         let deps = SpotifyMonitor.Dependencies(
             runningBundleIds: { ["com.spotify.client"] },
             executeNativeScript: {
-                // Simulate a 120 ms AppleScript round-trip on the monotonic clock.
                 monotonicClock.advance(by: 0.12)
                 return playing
             },
@@ -121,19 +117,16 @@ final class PlaybackClockTests: XCTestCase {
         let sampledAt = try XCTUnwrap(initial.sampledAt)
         XCTAssertEqual(sampledAt.timeIntervalSince(baseMonotonic), 0.06, accuracy: 1e-6)
 
-        // Advance monotonic time by +4.0s from midpoint: stays playing and interpolates +4.0s.
         monotonicClock.set(sampledAt.addingTimeInterval(4.0))
         monitor.emitInterpolated()
         XCTAssertEqual(updates.last?.isPlaying, true)
         XCTAssertEqual(try XCTUnwrap(updates.last?.position), 54.0, accuracy: 1e-6)
 
-        // Advance monotonic time by +6.0s from midpoint: still below staleness threshold (10s).
         monotonicClock.set(sampledAt.addingTimeInterval(6.0))
         monitor.emitInterpolated()
         XCTAssertEqual(updates.last?.isPlaying, true)
         XCTAssertEqual(try XCTUnwrap(updates.last?.position), 56.0, accuracy: 1e-6)
 
-        // Reaching monotonic staleness threshold (10s) expires interpolation to idle.
         monotonicClock.set(sampledAt.addingTimeInterval(SpotifyMonitor.maxInterpolationStaleness))
         monitor.emitInterpolated()
         XCTAssertEqual(updates.last?.isPlaying, false)

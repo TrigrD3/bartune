@@ -96,7 +96,6 @@ final class TimingEditorUndoTests: XCTestCase {
         XCTAssertEqual(model.session.lines[0].words[1].timestamp ?? -1, 6.0, accuracy: 0.001)
         XCTAssertTrue(model.hasPendingChanges)
 
-        // One undo reverts the entire drag back to baseline.
         model.undo()
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 4.0, accuracy: 0.001)
         XCTAssertEqual(model.session.lines[0].words[0].timestamp ?? -1, 4.0, accuracy: 0.001)
@@ -104,7 +103,6 @@ final class TimingEditorUndoTests: XCTestCase {
         XCTAssertFalse(model.canUndo)
         XCTAssertFalse(model.hasPendingChanges)
 
-        // One redo reapplies the final dragged position.
         model.redo()
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 5.5, accuracy: 0.001)
         XCTAssertEqual(model.session.lines[0].words[1].timestamp ?? -1, 6.0, accuracy: 0.001)
@@ -167,7 +165,6 @@ final class TimingEditorUndoTests: XCTestCase {
         model.beginWordPass(forLine: 0)
         XCTAssertEqual(model.session.lines[0].words.map(\.text), ["Hello ", "world"])
 
-        // Undo stops the active word stamping pass and reverts the word split.
         model.undo()
         XCTAssertEqual(model.session.stampingMode, .off)
         XCTAssertTrue(model.session.lines[0].words.isEmpty)
@@ -176,7 +173,6 @@ final class TimingEditorUndoTests: XCTestCase {
         model.redo()
         XCTAssertEqual(model.session.lines[0].words.map(\.text), ["Hello ", "world"])
 
-        // Coalesced field text edit clears words on text change; one undo restores text and words.
         model.beginFieldEdit()
         model.updateLineText(at: 0, to: "Hello")
         model.updateLineText(at: 0, to: "Hello there")
@@ -228,12 +224,8 @@ final class TimingEditorUndoTests: XCTestCase {
 
         model.nudgeLine(at: 0, by: 0.5)
         state.applyAudioSyncedLines([LyricLine(id: 0, timestamp: 10.75, text: "Original")])
-        // The refresh stays pending while the nudge is an unsaved edit.
         try await Task.sleep(nanoseconds: 50_000_000)
 
-        // Before the fix, undoing to the baseline reloaded lines inside `undoManager.undo()`, and
-        // the `removeAllActions()` in `installLines` reset `isUndoing` mid-undo so the manager
-        // kept re-invoking the freshly registered action and the app hung at 100% CPU.
         model.undo()
 
         XCTAssertEqual(model.session.lines.first?.timestamp ?? -1, 10.75, accuracy: 0.001)
@@ -251,7 +243,6 @@ final class TimingEditorUndoTests: XCTestCase {
         model.beginTimelineDrag()
         model.session.translateLine(at: 0, originStart: 10.0, originEnd: nil, originWordTimestamps: [], delta: 1.0)
 
-        // Undo and redo pause while a drag is in flight so the drag stays one undo step.
         XCTAssertFalse(model.canUndo)
         XCTAssertFalse(model.canRedo)
         model.undo()
@@ -265,7 +256,6 @@ final class TimingEditorUndoTests: XCTestCase {
         XCTAssertTrue(model.canUndo)
         XCTAssertFalse(model.canRedo)
 
-        // One undo reverts the drag but keeps the earlier nudge step undoable.
         model.undo()
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 10.0, accuracy: 0.001)
         XCTAssertEqual(model.session.lines[1].timestamp ?? -1, 20.5, accuracy: 0.001)
@@ -307,7 +297,6 @@ final class TimingEditorUndoTests: XCTestCase {
         XCTAssertFalse(model.canUndo)
         XCTAssertFalse(model.canRedo)
 
-        // Undo after a reload leaves the freshly loaded lines intact.
         model.undo()
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 3.0, accuracy: 0.001)
         XCTAssertFalse(model.hasPendingChanges)
@@ -340,7 +329,6 @@ final class TimingEditorUndoTests: XCTestCase {
         XCTAssertFalse(model.canUndo)
         XCTAssertFalse(model.canRedo)
 
-        // Undo after Delete Custom leaves the fallback lines intact.
         model.undo()
         XCTAssertEqual(model.session.lines.map(\.text), ["Fallback"])
         XCTAssertEqual(model.session.lines.first?.timestamp ?? -1, 9.0, accuracy: 0.001)
@@ -351,7 +339,6 @@ final class TimingEditorUndoTests: XCTestCase {
             LyricLine(id: 0, timestamp: 3.0, text: "Original"),
         ])
 
-        // Simulate typing in a focused TextField, then clicking a nudge button before the field resigns focus.
         model.beginFieldEdit()
         model.updateLineText(at: 0, to: "Edited")
         model.nudgeLine(at: 0, by: 0.5)
@@ -360,12 +347,10 @@ final class TimingEditorUndoTests: XCTestCase {
         XCTAssertEqual(model.session.lines[0].text, "Edited")
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 3.5, accuracy: 0.001)
 
-        // First undo reverts the nudge, keeping the edited text.
         model.undo()
         XCTAssertEqual(model.session.lines[0].text, "Edited")
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 3.0, accuracy: 0.001)
 
-        // Second undo reverts the text edit back to baseline.
         model.undo()
         XCTAssertEqual(model.session.lines[0].text, "Original")
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 3.0, accuracy: 0.001)
@@ -402,8 +387,6 @@ final class TimingEditorUndoTests: XCTestCase {
         model.nudgeLine(at: 0, by: 0.5)
         XCTAssertEqual(model.session.lines[0].timestamp ?? -1, 3.5, accuracy: 0.001)
 
-        // Send the actions from a responder inside the window so they travel up the responder
-        // chain, the way the Undo menu items do, instead of calling the window override directly.
         let contentView = try XCTUnwrap(window.contentView)
         window.makeFirstResponder(contentView)
         XCTAssertTrue((window.firstResponder ?? window).tryToPerform(Selector(("undo:")), with: nil))
@@ -444,7 +427,6 @@ final class TimingEditorUndoTests: XCTestCase {
         let linesBefore = model.session.lines
         let modelCanUndo = model.canUndo
 
-        // A bare NSTextView resolves its undo manager from the window, so this test view carries one.
         let textView = UndoManagerOwningTextView(frame: NSRect(x: 0, y: 0, width: 240, height: 32))
         let manager = textView.testUndoManager
         let hostingView = try XCTUnwrap(window.contentView)
@@ -453,8 +435,6 @@ final class TimingEditorUndoTests: XCTestCase {
         XCTAssertIdentical(textView.undoManager, manager)
         XCTAssertNotIdentical(manager, model.undoManager)
 
-        // Simulate typed text whose undo lives on the field editor's own manager. The handler
-        // re-registers while undoing so a redo step exists, like NSUndoManager text undo does.
         textView.string = "Hello"
         manager.beginUndoGrouping()
         manager.registerUndo(withTarget: textView) { target in
@@ -472,7 +452,6 @@ final class TimingEditorUndoTests: XCTestCase {
         XCTAssertFalse(manager.canUndo)
         XCTAssertTrue(manager.canRedo)
 
-        // The model's pending nudge must survive: only the typing undo ran.
         XCTAssertEqual(model.session.lines, linesBefore)
         XCTAssertTrue(model.canUndo)
         XCTAssertEqual(model.canUndo, modelCanUndo)
@@ -512,8 +491,6 @@ final class TimingEditorUndoTests: XCTestCase {
     }
 }
 
-/// An `NSTextView` whose typing undo always lives on its own manager, standing in for the
-/// field editor that AppKit supplies for a focused SwiftUI `TextField`.
 private final class UndoManagerOwningTextView: NSTextView {
     let testUndoManager = UndoManager()
 

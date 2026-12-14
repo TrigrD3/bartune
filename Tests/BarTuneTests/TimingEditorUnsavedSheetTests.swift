@@ -96,7 +96,6 @@ final class TimingEditorUnsavedSheetTests: XCTestCase {
             }
         }
 
-        // 1. Clean editor closes immediately without presenting a sheet.
         controller.show()
         await controller.model?.customRecordLoad?.value
 
@@ -104,7 +103,6 @@ final class TimingEditorUnsavedSheetTests: XCTestCase {
         XCTAssertTrue(controller.windowShouldClose(window))
         XCTAssertTrue(completions.isEmpty)
 
-        // 2. Dirty editor presents the sheet; Cancel keeps the window open.
         let model = try XCTUnwrap(controller.model)
         model.session.nudgeLine(at: 0, by: 0.5)
         XCTAssertTrue(model.hasPendingChanges)
@@ -117,7 +115,6 @@ final class TimingEditorUnsavedSheetTests: XCTestCase {
         XCTAssertEqual(savedCount, 0)
         XCTAssertNotNil(controller.model)
 
-        // 3. Save failure keeps the window open so the user sees the error status.
         shouldThrowOnSave = true
         XCTAssertFalse(controller.windowShouldClose(window))
         XCTAssertEqual(completions.count, 2)
@@ -126,14 +123,12 @@ final class TimingEditorUnsavedSheetTests: XCTestCase {
         XCTAssertNotNil(controller.model, "Window must stay open when Save fails")
         shouldThrowOnSave = false
 
-        // 4. Save succeeds, commits custom timing, and closes the window.
         XCTAssertFalse(controller.windowShouldClose(window))
         XCTAssertEqual(completions.count, 3)
         completions[2].1(.alertFirstButtonReturn)
         XCTAssertEqual(savedCount, 1)
         XCTAssertNil(controller.model, "windowWillClose tears down model after Save closes the window")
 
-        // 5. Don't Save closes without saving.
         controller.show()
         await controller.model?.customRecordLoad?.value
         let secondWindow = try XCTUnwrap(NSApp.windows.first { $0.delegate === controller })

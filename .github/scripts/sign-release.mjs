@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-/**
- * Writes `<dmg>.sig` next to a release DMG: a one-line base64 Ed25519 signature over the DMG's
- * 32-byte SHA-256 digest, made with the PEM private key in `UPDATE_SIGNING_KEY`. The in-app
- * updater refuses any DMG whose `.sig` doesn't verify against the public key built into the app.
- *
- * Usage: UPDATE_SIGNING_KEY="$(cat key.pem)" node .github/scripts/sign-release.mjs dist/BarTune-X.Y.Z.dmg
- */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';

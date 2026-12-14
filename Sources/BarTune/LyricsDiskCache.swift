@@ -36,11 +36,9 @@ struct CachedSongSummary: Identifiable, Equatable, Sendable {
     let lineCount: Int
     let sizeBytes: Int64
     let modifiedAt: Date
-    /// nil when the song has no audio-sync record.
     let syncState: AudioSyncCacheState?
 
     var id: String { cacheKey }
-    /// Lyrics Alignment is the only engine that saves records; `load` drops older engines' ones.
     var syncEngine: AudioSyncEngine? { syncState == nil ? nil : .lyricsAlignment }
     var isAudioSynced: Bool { syncEngine != nil }
 }
@@ -59,7 +57,6 @@ struct LyricsDiskCache: Sendable {
     }
 
     let directory: URL
-    /// Maximum cached songs (`0` means unlimited).
     let maxEntries: Int
     let audioSyncCache: AudioSyncedLyricsCache?
     private static let ioLock = NSLock()
@@ -173,7 +170,6 @@ struct LyricsDiskCache: Sendable {
                 if fm.fileExists(atPath: singleHashTrURL.path) {
                     url = singleHashTrURL
                 } else {
-                    // Fall back to legacy `.json` translation filenames written by older versions.
                     url = fileURL(forCacheKey: key)
                 }
             } else {
@@ -270,7 +266,6 @@ struct LyricsDiskCache: Sendable {
         var totalBytes: Int64 = 0
 
         for file in files where file.pathExtension == "json" {
-            // A newer Settings refresh cancels this scan; its result is discarded anyway.
             guard !Task.isCancelled else { break }
             let fileName = file.lastPathComponent
             let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
@@ -334,7 +329,6 @@ struct LyricsDiskCache: Sendable {
             .sorted { $0.modifiedAt > $1.modifiedAt }
     }
 
-    /// `activeAlignmentModel` is the model a sync would load now, which decides whether each record is outdated.
     func snapshot(
         audioSyncCache: AudioSyncedLyricsCache = .default,
         activeAlignmentModel: String? = LyricsAlignerModel.activeModelID()
@@ -410,8 +404,6 @@ struct LyricsDiskCache: Sendable {
         return (primaryCount, totalBytes)
     }
 
-    /// Renames legacy `.json` and single-hash `.tr.json` translations to `<sourceHash>.<trKeyHash>.tr.json`
-    /// and drops undecodable payloads, once per directory, so `prune` and `stats` can classify files by name alone.
     private func migrateLegacyFilesIfNeeded() {
         let fm = FileManager.default
         let marker = directory.appendingPathComponent(Self.migrationMarker)
@@ -438,14 +430,10 @@ struct LyricsDiskCache: Sendable {
                 }
                 continue
             }
-            // Only delete files that fail to decode; leave unreadable files in place
-            // so the migration can retry once the I/O issue resolves.
             guard let data = try? Data(contentsOf: file) else {
-                // I/O read error: preserve the file for a future retry.
                 continue
             }
             guard let entry = Self.decodeEntry(from: data) else {
-                // Decode error: the file is corrupt, remove it.
                 try? fm.removeItem(at: file)
                 continue
             }
@@ -510,7 +498,6 @@ struct LyricsDiskCache: Sendable {
                 }
                 if !needsFallbackTrackIdMatch {
                     needsFallbackTrackIdMatch = true
-                    // Only needed if an unmigrated single-hash `.tr.json` exists.
                     for key in evictedCacheKeys {
                         let legacyURL = fileURL(forCacheKey: key)
                         if let trackId = Self.readTrackId(at: legacyURL) {
@@ -529,7 +516,6 @@ struct LyricsDiskCache: Sendable {
     }
 }
 
-/// Small least-recently-used dictionary that keeps at most `capacity` values in memory.
 struct LRUMemoryCache<Value> {
     static var defaultCapacity: Int { 32 }
 
@@ -575,13 +561,11 @@ struct LRUMemoryCache<Value> {
     }
 }
 
-/// Removes cached songs from disk and from the live fetcher and translator memory caches.
 struct OfflineCacheRemover: Sendable {
     let fetcher: LyricsFetcher
     let translator: LyricsTranslator
     var lyricsCache: LyricsDiskCache = .default
     var syncCache: AudioSyncedLyricsCache = .default
-    /// Runs before audio-sync records are deleted (all when nil) so a pending save cannot restore them.
     var beforeAudioSyncRemoval: @Sendable (_ cacheKey: String?) async -> Void = { _ in }
 
     func remove(_ song: CachedSongSummary) async {
@@ -603,7 +587,6 @@ struct OfflineCacheRemover: Sendable {
         await translator.clearCache()
     }
 
-    /// Deletes only audio-sync timings; fetched lyrics and translations stay for offline plays.
     func removeAllAudioSync() async {
         await beforeAudioSyncRemoval(nil)
         syncCache.clear()

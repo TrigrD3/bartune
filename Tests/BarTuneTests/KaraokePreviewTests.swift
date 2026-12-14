@@ -69,7 +69,6 @@ final class KaraokePreviewTests: XCTestCase {
             return try XCTUnwrap(image.dataProvider?.data) as Data
         }
 
-        // The first word alone fills the viewport. At its end every visible glyph has been sung.
         let fullySwept = try pixels(progress: 1)
         XCTAssertNotEqual(try pixels(progress: 0), fullySwept)
         XCTAssertEqual(try pixels(progress: firstWordEnd), fullySwept)
@@ -77,8 +76,6 @@ final class KaraokePreviewTests: XCTestCase {
 
     @MainActor
     func testOutOfOrderWordHighlightMatchesTimelineWordLane() {
-        // Line 10..16 s with text-order stamps A@12 (0.2 s) and B@10 (unbounded -> ends at 16 s).
-        // At 13 s, A has finished while B is still active on the timeline and must be active in the inspector too.
         let wordA = EditableWord(text: "A ", timestamp: 12.0, preservedDuration: 0.2)
         let wordB = EditableWord(text: "B", timestamp: 10.0)
         let line = EditableLine(text: "A B", timestamp: 10.0, endTimestamp: 16.0, words: [wordA, wordB])
@@ -94,8 +91,6 @@ final class KaraokePreviewTests: XCTestCase {
 
     @MainActor
     func testOverlappingWordSpansFallBackToLineProgress() throws {
-        // Span A runs 10..14 s while Span B runs 11..12 s: starts are ordered, but overlapping spans
-        // cannot use a single leading-edge mask without prematurely marking A complete at 11 s.
         let wordA = EditableWord(text: "WWWW ", timestamp: 10.0, preservedDuration: 4.0)
         let wordB = EditableWord(text: "i", timestamp: 11.0, preservedDuration: 1.0)
         let line = EditableLine(text: "WWWW i", timestamp: 10.0, endTimestamp: 14.0, words: [wordA, wordB])
@@ -134,7 +129,6 @@ final class KaraokePreviewTests: XCTestCase {
         await model.customRecordLoad?.value
         XCTAssertEqual(model.playingHighlight.playingWordId, model.session.lines[0].words[0].id)
 
-        // Move paused playhead within the same 0.1 s bucket (10.02 -> 10.08) across word end (10.05).
         state.updatePlayback(isPlaying: false, position: 10.08)
         await withCheckedContinuation { continuation in
             RunLoop.main.perform { continuation.resume() }

@@ -3,7 +3,6 @@ import Combine
 import QuartzCore
 import SwiftUI
 
-/// Lightweight CALayer-backed NSView that renders one crisp pixel-art pet sprite and a fixed pool of particles.
 @MainActor
 final class MenuBarPetHostView: NSView {
     private struct SpriteCacheKey: Hashable {
@@ -20,7 +19,6 @@ final class MenuBarPetHostView: NSView {
     }
 
     let spriteLayer = CALayer()
-    /// Reused every tick, one per `MenuBarPetParticles` slot; hidden while its slot is empty.
     let particleLayers: [CALayer] = (0..<MenuBarPetParticles.capacity).map { _ in CALayer() }
     var spriteScale: CGFloat = 1.0
     var isDarkAppearanceProvider: (() -> Bool)?
@@ -141,7 +139,6 @@ final class MenuBarPetHostView: NSView {
     }
 }
 
-/// Dedicated transparent, click-through menu-bar-level window hosting the roaming pixel-art pet.
 @MainActor
 final class MenuBarPetWindowController {
     struct PetScreenMetrics: Equatable {
@@ -444,7 +441,6 @@ final class MenuBarPetWindowController {
     }
 }
 
-/// Live animated 2x pixel-art pet preview strip for Settings → Appearance.
 struct MenuBarPetPreviewView: NSViewRepresentable {
     let character: MenuBarPetCharacter
     let isAnimating: Bool
@@ -476,11 +472,9 @@ final class MenuBarPetPreviewHostView: NSView {
     private(set) var timer: Timer?
     private var lastTickUptime: Double?
 
-    /// Tall enough for the 2x pet's biggest leaps and the particles above it.
     static let stripHeight: CGFloat = 54
 
     var isTimerRunning: Bool { timer != nil }
-    /// 30 fps, or 15 fps in Low CPU mode, matching the menu bar pet.
     var frameInterval: Double { props?.lowCPUMode == true ? 1.0 / 15.0 : 1.0 / 30.0 }
 
     override init(frame frameRect: NSRect) {

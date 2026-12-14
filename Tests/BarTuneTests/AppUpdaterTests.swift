@@ -9,7 +9,6 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertEqual(AppUpdateError.httpError(500).localizedDescription, "Update check failed with HTTP 500.")
     }
 
-    /// Throwaway release key; services under test trust its public half instead of the built-in key.
     private let signingKey = Curve25519.Signing.PrivateKey()
 
     func testParsesAndComparesSemanticVersions() throws {
@@ -496,14 +495,12 @@ final class AppUpdaterTests: XCTestCase {
                 XCTAssertEqual(error as? AppUpdateError, .unsignedUpdate, label)
             }
         }
-        // A release without a .sig is refused before its DMG is downloaded.
         XCTAssertEqual(downloadCount.withLock { $0 }, 3)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destDir.path), [])
 
         let downloaded = try await download(release, signature: signatureFile(for: payload), trusting: signingKey.publicKey)
         XCTAssertEqual(try Data(contentsOf: downloaded), payload)
 
-        // The matching copy now in Downloads isn't reused under an invalid signature either.
         do {
             _ = try await download(release, signature: signatureFile(for: Data("other-dmg".utf8)), trusting: signingKey.publicKey)
             XCTFail("Expected the existing download to be refused")
@@ -519,7 +516,6 @@ final class AppUpdaterTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
         let defaults = InMemoryUserDefaults()
 
-        // The issue's attack: a replaced DMG with a matching SHA-256, signed by a key that isn't BarTune's.
         let payload = Data("replacement-dmg".utf8)
         let json = makeReleaseJSON(version: "v0.5.0", sha256Digest: sha256Hex(payload))
         let signature = try signatureFile(for: payload)
@@ -654,24 +650,20 @@ final class AppUpdaterTests: XCTestCase {
             "https://github.com/TrigrD3/bartune/releases/download/dev/BarTune-0.4.15.dmg.sha256"
         )
 
-        // The stable channel never accepts the rolling pre-release.
         XCTAssertThrowsError(try AppReleaseParser.parseLatestRelease(data: Data(json.utf8), channel: .stable)) { error in
             XCTAssertEqual(error as? AppUpdateError, .noReleaseFound)
         }
 
-        // The main channel only accepts the dev tag, not other pre-releases.
         let otherTag = json.replacingOccurrences(of: "\"tag_name\": \"dev\"", with: "\"tag_name\": \"v0.5.0-rc.1\"")
         XCTAssertThrowsError(try AppReleaseParser.parseLatestRelease(data: Data(otherTag.utf8), channel: .main)) { error in
             XCTAssertEqual(error as? AppUpdateError, .noReleaseFound)
         }
 
-        // A dev tag that isn't marked pre-release is not the rolling build.
         let notPrerelease = json.replacingOccurrences(of: "\"prerelease\": true", with: "\"prerelease\": false")
         XCTAssertThrowsError(try AppReleaseParser.parseLatestRelease(data: Data(notPrerelease.utf8), channel: .main)) { error in
             XCTAssertEqual(error as? AppUpdateError, .noReleaseFound)
         }
 
-        // A non-canonical name that parses as a higher version doesn't hide the real installer.
         let stray = json.replacingOccurrences(of: "\"assets\": [", with: """
         "assets": [
             {
@@ -685,7 +677,6 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertEqual(withStray.dmgAsset?.name, "BarTune-0.4.15.dmg")
         XCTAssertTrue(withStray.canDownload)
 
-        // Names must match exactly, including case.
         let lowercased = json.replacingOccurrences(of: "BarTune-0.4.15.dmg", with: "bartune-0.4.15.dmg")
         XCTAssertThrowsError(try AppReleaseParser.parseLatestRelease(data: Data(lowercased.utf8), channel: .main)) { error in
             XCTAssertEqual(error as? AppUpdateError, .noReleaseFound)
@@ -701,7 +692,6 @@ final class AppUpdaterTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
         let defaults = InMemoryUserDefaults()
 
-        // No inline digest, so the .sha256 asset is the only checksum source, and it is malformed.
         let json = makeMainReleaseJSON(version: "0.4.15", sha256Digest: "")
             .replacingOccurrences(of: "\"digest\": \"sha256:\"", with: "\"digest\": null")
         let service = AppUpdateService(
@@ -783,7 +773,6 @@ final class AppUpdaterTests: XCTestCase {
             return
         }
 
-        // A stable release isn't replaced in place, so a 404 there keeps the offer for a retry.
         model.channel = .stable
         await model.checkForUpdates()?.value
         await model.downloadLatestUpdate()?.value
@@ -807,7 +796,6 @@ final class AppUpdaterTests: XCTestCase {
             return try (Data(body.utf8), self.httpResponse(url: url, statusCode: 200))
         })
 
-        // A main build ahead of the 0.4.0 release is not offered that older release.
         let mainBuild = AppVersionInfo(shortVersion: "0.4.12", buildNumber: "120", gitCommit: "a1b2c3d", releaseChannel: "dev")
         let model = AppUpdaterModel(currentVersion: mainBuild, service: service, isAppleSilicon: true, defaults: defaults)
         XCTAssertEqual(model.channel, .stable)
@@ -817,7 +805,6 @@ final class AppUpdaterTests: XCTestCase {
             return
         }
 
-        // Switching channel resets the result and is remembered.
         model.channel = .main
         XCTAssertEqual(model.state, .idle)
         XCTAssertEqual(defaults.string(forKey: AppUpdaterModel.channelDefaultsKey), "main")
@@ -832,7 +819,6 @@ final class AppUpdaterTests: XCTestCase {
         let reloaded = AppUpdaterModel(currentVersion: mainBuild, service: service, isAppleSilicon: true, defaults: defaults)
         XCTAssertEqual(reloaded.channel, .main)
 
-        // The same or an older main build is not an update.
         let newestMain = AppVersionInfo(shortVersion: "0.4.15", buildNumber: "130")
         let upToDateMain = AppUpdaterModel(currentVersion: newestMain, service: service, isAppleSilicon: true, defaults: defaults)
         await upToDateMain.checkForUpdates()?.value
@@ -841,7 +827,6 @@ final class AppUpdaterTests: XCTestCase {
             return
         }
 
-        // The next stable release (0.5.0) is offered to a main build on the stable channel.
         stableJSON.withLock { $0 = self.makeReleaseJSON(version: "v0.5.0", sha256Digest: String(repeating: "a", count: 64)) }
         model.channel = .stable
         await model.checkForUpdates()?.value
@@ -996,7 +981,6 @@ final class AppUpdaterTests: XCTestCase {
         try XCTUnwrap(HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil))
     }
 
-    /// A `.sig` file as release.yml writes it: base64 Ed25519 over the 32-byte SHA-256 digest of `payload`.
     private func signatureFile(for payload: Data) throws -> Data {
         let signature = try signingKey.signature(for: Data(SHA256.hash(data: payload)))
         return Data("\(signature.base64EncodedString())\n".utf8)

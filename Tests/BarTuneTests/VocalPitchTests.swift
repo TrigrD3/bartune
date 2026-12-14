@@ -53,7 +53,6 @@ final class VocalPitchTests: XCTestCase {
         XCTAssertEqual(mixed.segments.count, 1)
         XCTAssertFalse(mixed.isSeparatedVocals(from: 0.1, to: 0.3))
         XCTAssertTrue(mixed.isSeparatedVocals(from: 0.6, to: 0.8))
-        // A window straddling a fallback chunk boundary is still evaluated, as full mix.
         XCTAssertFalse(mixed.isSeparatedVocals(from: 0.4, to: 0.6))
         XCTAssertEqual(try XCTUnwrap(mixed.meanHarmonicity(from: 0.4, to: 0.6)), 0.1, accuracy: 0.001)
     }

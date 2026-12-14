@@ -35,7 +35,6 @@ final class KaraokeSweepScheduleTests: XCTestCase {
         XCTAssertEqual(schedule.keyframes.first?.time ?? -1, 0, accuracy: 1e-9)
         XCTAssertEqual(schedule.keyframes.last?.progress ?? -1, 1.0, accuracy: 1e-6)
 
-        // Probe dense and fractional instants across the whole line.
         for i in 0...200 {
             let t = Double(i) * (4.1 / 200.0)
             let expected = LyricsState.computeLineProgress(
@@ -185,7 +184,7 @@ final class KaraokeSweepScheduleTests: XCTestCase {
                 WordTimestamp(timestamp: 10.12, duration: 0.04, text: w3),
             ]
         )
-        let startPos = 10.05 // 10 ms into the second 40 ms word
+        let startPos = 10.05
         let schedule = KaraokeSweepSchedule(
             line: line,
             nextTimestamp: 11.0,
@@ -229,9 +228,7 @@ final class KaraokeSweepScheduleTests: XCTestCase {
             isPlaying: true
         )
 
-        // An 8-second flat pause at 30 Hz would be ~240 keys if uncollapsed; collapsed should stay small.
         XCTAssertLessThan(schedule.keyframes.count, 50)
-        // Verify the flat hold still evaluates accurately across the whole 8-second pause.
         let pauseProgress = LyricsState.computeLineProgress(line: pausedLine, nextTimestamp: 20.0, position: 14.0)
         XCTAssertEqual(schedule.progress(at: 0.6), pauseProgress, accuracy: 0.001)
         XCTAssertEqual(schedule.progress(at: 4.5), pauseProgress, accuracy: 0.001)
@@ -287,17 +284,14 @@ final class KaraokeSweepScheduleTests: XCTestCase {
             isPlaying: true
         )
 
-        // Scroll offsets with overflow must match KaraokeSweepSchedule.scrollOffset across knees.
         let offsets = schedule.scrollOffsets(textWidth: 400, availableWidth: 160, trailingInset: 1.5)
         XCTAssertGreaterThan(offsets.count, 1)
         XCTAssertEqual(offsets.first?.offset ?? -1, 0, accuracy: 0.01)
         XCTAssertEqual(offsets.last?.offset ?? 0, -(400 + 1.5 - 160), accuracy: 0.01)
 
-        // No overflow collapses to a single 0 offset.
         let noOverflow = schedule.scrollOffsets(textWidth: 120, availableWidth: 160)
         XCTAssertEqual(noOverflow, [KaraokeSweepSchedule.OffsetKeyframe(time: 0, offset: 0)])
 
-        // Waiting intervals: [0..0.2] (9.8..10.0), [0.9..1.2] (10.7..11.0), [2.4..2.7] (12.2..12.5), [4.2..nil] (14.0..∞)
         XCTAssertEqual(schedule.waitingIntervals.count, 4)
         XCTAssertEqual(schedule.waitingIntervals[0].start, 0.0, accuracy: 1e-6)
         XCTAssertEqual(try XCTUnwrap(schedule.waitingIntervals[0].end), 0.2, accuracy: 1e-6)
@@ -308,7 +302,6 @@ final class KaraokeSweepScheduleTests: XCTestCase {
         XCTAssertEqual(schedule.waitingIntervals[3].start, 4.2, accuracy: 1e-6)
         XCTAssertNil(schedule.waitingIntervals[3].end)
 
-        // Word pop events: 3 words starting at t=0.2, 1.2, 2.7
         XCTAssertEqual(schedule.wordPopEvents.count, 3)
         XCTAssertEqual(schedule.wordPopEvents[0].startTime, 0.2, accuracy: 1e-6)
         XCTAssertEqual(schedule.wordPopEvents[0].peakTime, 0.28, accuracy: 1e-6)
@@ -362,32 +355,26 @@ final class KaraokeSweepScheduleTests: XCTestCase {
 
         let baseline = makeKey()
 
-        // Poll 0.25s later within deadband (< 0.075s drift): key must stay identical.
         state.updatePlayback(isPlaying: true, position: 10.46, playbackRate: 1.0, sampledAt: t0.addingTimeInterval(0.25))
         XCTAssertEqual(makeKey(), baseline)
 
-        // Seek outside deadband: key must change.
         state.updatePlayback(isPlaying: true, position: 11.8, playbackRate: 1.0, sampledAt: t0.addingTimeInterval(0.5))
         let afterSeek = makeKey()
         XCTAssertNotEqual(afterSeek, baseline)
 
-        // Offset change: key must change.
         state.offsetSeconds = 0.35
         let afterOffset = makeKey()
         XCTAssertNotEqual(afterOffset, afterSeek)
 
-        // Output latency compensation change: key must change.
         state.outputLatencySeconds = 0.08
         state.compensateOutputLatency = true
         let afterLatency = makeKey()
         XCTAssertNotEqual(afterLatency, afterOffset)
 
-        // Rate change: key must change.
         state.updatePlayback(isPlaying: true, position: 11.9, playbackRate: 1.25, sampledAt: t0.addingTimeInterval(0.6))
         let afterRate = makeKey()
         XCTAssertNotEqual(afterRate, afterLatency)
 
-        // Word timing change (identical inputs except line.words): key must change.
         let editedLine = LyricLine(
             id: 0,
             timestamp: 10.0,

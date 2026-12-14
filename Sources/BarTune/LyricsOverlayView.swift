@@ -7,9 +7,7 @@ struct EqualizerIconView: View {
     let lowCPUMode: Bool
     let style: VisualizerStyle
     let width: Double
-    /// The player's analyzed audio to draw; nil draws the Animated loop.
     var liveLevels: VisualizerLevelStore?
-    /// Seconds the drawing trails the capture, so it moves with what the speakers play.
     var outputLatency: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -435,7 +433,6 @@ final class EqualizerLayerHostView: NSView {
         applyLiveFrame(levels, elapsed: elapsed)
     }
 
-    /// Draws `levels`, easing from the current pose over one tick; `elapsed` advances the wave and the record.
     func applyLiveFrame(_ levels: VisualizerLevels, elapsed: Double) {
         guard let style = currentStyle else { return }
         motion.advance(by: elapsed, levels: levels)
@@ -474,12 +471,10 @@ final class EqualizerLayerHostView: NSView {
             anim.duration = liveTickInterval
             anim.preferredFrameRateRange = frameRange
             shape.path = path
-            // Keyed like the implicit animation the assignment adds, so this one replaces it.
             shape.add(anim, forKey: "path")
         }
     }
 
-    /// Eases `layer` to `transform` over one tick, at the overlay's frame rate.
     private func ease(_ layer: CALayer, to transform: CATransform3D) {
         let anim = CABasicAnimation(keyPath: "transform")
         anim.fromValue = NSValue(caTransform3D: layer.presentation()?.transform ?? layer.transform)
@@ -503,7 +498,6 @@ struct KaraokeLineView: View {
     var line: LyricLine?
     var nextTimestamp: Double?
     let font: Font
-    /// Same font as `font`, for measuring word boundaries; nil keeps the character-share edge.
     var measureFont: NSFont?
     let unsungColor: Color
     let sungColor: Color
@@ -741,7 +735,6 @@ struct LyricsOverlayView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                        // Old and new line overlap in one clipped slot, so slides travel the bar instead of spilling out of it.
                         .clipped()
                         .animation(
                             LineTransition.animation(
@@ -963,8 +956,6 @@ private struct SpotlightMaskModifier: ViewModifier {
 enum MarqueeScrollCalculator {
     static let gap: CGFloat = 24
 
-    /// Computes horizontal scroll offset for a smoothly looping marquee label.
-    /// Returns `0` when the text already fits inside `containerWidth`.
     static func offset(
         at elapsed: Double,
         textWidth: CGFloat,
@@ -1230,28 +1221,22 @@ private struct ElapsedTimeLabelView: View {
     }
 }
 
-/// How strongly the overlay draws unsung lyrics and its bar under the system contrast settings.
 enum OverlayContrast {
-    /// Opacity applied to `Color.primary` (or white on Album Tint) for lyrics not yet sung.
     static func unsungOpacity(themeMode: ThemeMode, increaseContrast: Bool) -> Double {
         if increaseContrast {
             return 0.75
         }
         switch themeMode {
         case .albumTint: return 0.55
-        // Color.primary is already 85% opaque, so 0.65 is the lowest that reaches 4.5:1 on a light bar.
         case .system, .albumAccent: return 0.65
         }
     }
 
-    /// Increase Contrast and Reduce Transparency both make the bar fully opaque.
     static func barOpacity(_ chosen: Double, increaseContrast: Bool, reduceTransparency: Bool) -> Double {
         increaseContrast || reduceTransparency ? 1.0 : chosen
     }
 }
 
-/// The look and timing of the change from one lyric line to the next.
-/// With Reduce Motion on, every style but None becomes a crossfade at the chosen speed.
 enum LineTransition {
     static func transition(for style: LineTransitionStyle, reduceMotion: Bool) -> AnyTransition {
         if reduceMotion, style != .none {
@@ -1300,7 +1285,6 @@ enum LineTransition {
 }
 
 private struct BlurFade: ViewModifier {
-    /// 0 is the settled line, 1 fully blurred and transparent.
     let amount: Double
 
     func body(content: Content) -> some View {

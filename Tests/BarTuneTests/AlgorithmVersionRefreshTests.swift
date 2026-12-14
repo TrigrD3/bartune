@@ -77,14 +77,12 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         XCTAssertNil(decoded.alignmentModel)
         XCTAssertLessThan(decoded.algorithmVersion, AudioSyncedLyricsRecord.currentAlgorithmVersion)
 
-        // Remapping onto new source IDs must keep algorithmVersion == 1 so it still refreshes.
         let remapped = decoded.remapped(to: [
             LyricLine(id: 5, timestamp: 10.0, duration: 2.0, text: "Hello world"),
         ])
         XCTAssertEqual(remapped.algorithmVersion, 1)
         XCTAssertEqual(remapped.lines.first?.id, 5)
 
-        // Newly constructed records default to currentAlgorithmVersion.
         let fresh = AudioSyncedLyricsRecord(
             trackId: "spotify:track:fresh",
             engine: .lyricsAlignment,
@@ -128,7 +126,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         let cache = AudioSyncedLyricsCache(directory: tempDir, maxEntries: 10)
         let cacheQueue = DispatchQueue(label: "test.algorefresh.cache")
 
-        // Save a complete, fully-locked v1 cached record.
         let oldRecord = AudioSyncedLyricsRecord(
             trackId: track.id,
             engine: .lyricsAlignment,
@@ -176,12 +173,9 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         await fulfillment(of: [loadDone, captureStarted], timeout: 5.0)
         capture.onStart = nil
 
-        // 1. Old cached alignment is displayed immediately (no regression to unsynced rawLines).
         XCTAssertEqual(state.rawLyricLines.first?.timestamp ?? -1, 2.5, accuracy: 0.01)
-        // 2. Live capture started in the background despite v1 being fully locked.
         XCTAssertTrue(capture.started)
 
-        // 3. Feed a chunk so the new algorithm re-aligns and persists currentAlgorithmVersion.
         state.updatePlayback(isPlaying: true, position: 0.0)
         let onAudioSamples = try XCTUnwrap(capture.onAudioSamples)
         let samples = [Float](repeating: 0.25, count: 48000)
@@ -201,7 +195,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         XCTAssertEqual(saved.lines.first?.timestamp ?? -1, 2.8, accuracy: 0.05)
         manager.stop()
 
-        // 4. Subsequent load with currentAlgorithmVersion uses the cache without restarting capture.
         let capture2 = MockCapture()
         let deps2 = AudioSyncManager.Dependencies(
             capture: capture2,
@@ -342,7 +335,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         let captureStarted = expectation(description: "capture started for interrupted refresh")
         capture.onStart = { captureStarted.fulfill() }
 
-        // Only line 0 is aligned by v2 before playback stops; line 1 is untouched.
         let partialTranscriber = RefreshTranscriber(
             words: [
                 RecognizedAudioWord(text: "hello", startTime: 2.8, duration: 0.4, confidence: 1.0, sourceLineId: 0),
@@ -381,17 +373,14 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         let saved = try XCTUnwrap(savedRecord, "Expected interrupted refresh to persist line 0 under currentAlgorithmVersion")
-        // Live display keeps line 1's v1 timing as display-only fallback while showing v2's line 0.
         XCTAssertEqual(state.rawLyricLines[0].timestamp, 2.8, accuracy: 0.05)
         XCTAssertEqual(state.rawLyricLines[1].timestamp, 5.5, accuracy: 0.05)
 
-        // Persisted v2 record must NOT contain unprocessed v1 line 1 as an aligned/prior line.
         XCTAssertEqual(saved.alignedLineIDs, [0])
         XCTAssertEqual(saved.lockedLineIDs, [0])
         XCTAssertEqual(saved.lines[1].timestamp, 5.0, accuracy: 0.01)
         manager.stop()
 
-        // Reloading after interruption resumes v2 sync for line 1 without v1 priors.
         let capture2 = MockCapture()
         let capture2Started = expectation(description: "capture2 started to finish line 1")
         capture2.onStart = { capture2Started.fulfill() }
@@ -413,8 +402,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         manager2.stop()
     }
 
-    // MARK: - Alignment model changes
-
     private static let modelRawLines = [
         LyricLine(id: 0, timestamp: 2.0, duration: 2.0, text: "Hello world"),
         LyricLine(id: 1, timestamp: 5.0, duration: 2.0, text: "Second line"),
@@ -435,7 +422,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         let directory: URL
     }
 
-    /// Saves a complete, fully locked record at the current algorithm version, timed 0.5 s after the provider.
     @MainActor
     private func modelFixture(savedBy alignmentModel: String?) -> ModelFixture {
         let directory = FileManager.default.temporaryDirectory
@@ -511,7 +497,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         return (manager, capture)
     }
 
-    /// Plays one chunk and waits for a record saved under `model`.
     @MainActor
     private func playChunk(
         _ fixture: ModelFixture,
@@ -539,7 +524,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
     func testRecordFromAnotherModelShowsItsTimingAndResyncsWithoutKeepingItsLines() async throws {
         let fixture = modelFixture(savedBy: AlignerModelVariant.neuralEngine.rawValue)
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
-        // The new model aligns only line 0 on this play.
         let transcriber = RefreshTranscriber(words: Array(Self.modelWords.prefix(2)), attempted: [0], confident: [0])
 
         let (manager, capture) = await load(
@@ -601,7 +585,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         let gpu = AlignerModelVariant.gpu.rawValue
         let activeModel = LockedBox<String?>(neuralEngine)
         let releaseCount = LockedBox(0)
-        // The first model aligns only line 0; the second aligns both lines 0.2 s earlier.
         let first = RefreshTranscriber(words: Array(Self.modelWords.prefix(2)), attempted: [0], confident: [0])
         let second = RefreshTranscriber(
             words: Self.modelWords.map {
@@ -630,7 +613,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         await fulfillment(of: [started], timeout: 5.0)
         _ = try await playChunk(fixture, capture: capture, untilSavedBy: neuralEngine)
 
-        // A pause long enough to release the model, then the model changes before playback resumes.
         fixture.state.updatePlayback(isPlaying: false, position: 0.0)
         manager.handlePlaybackStateChanged(isPlaying: false, position: 0.0)
         let released = await waitUntil { releaseCount.withLock { $0 } == 1 }
@@ -643,7 +625,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         await fulfillment(of: [restarted], timeout: 5.0)
         capture.onStart = nil
 
-        // Audio captured before the pause is dropped, so this chunk is stamped after it.
         let saved = try await playChunk(
             fixture, capture: capture, capturedAt: ProcessInfo.processInfo.systemUptime, untilSavedBy: gpu
         )
@@ -660,8 +641,6 @@ final class AlgorithmVersionRefreshTests: XCTestCase {
         XCTAssertEqual(sameModelRate, 44100)
     }
 
-    /// Force re-syncs a track whose record locked 2 of 12 lines (low enough for Automatic isolation) with the GPU
-    /// model active, and returns the rate capture starts at: 44.1 kHz when vocals are isolated, else 16 kHz.
     @MainActor
     private func forcedResyncCaptureRate(recordSavedBy alignmentModel: String) async -> Int? {
         let directory = FileManager.default.temporaryDirectory

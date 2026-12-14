@@ -101,7 +101,6 @@ final class ProcessTapHubTests: XCTestCase {
             XCTAssertEqual(error as? SystemAudioCaptureError, .unresolvedPlayer)
         }
 
-        // The first consumer stays armed and gets the stream once the player opens one.
         let started = expectation(description: "Pipeline starts for the armed consumer")
         backend.fulfill(started, on: .ioProcStarted)
         backend.setProcesses([spotify])
@@ -240,7 +239,6 @@ final class ProcessTapHubTests: XCTestCase {
         XCTAssertEqual(batches.first?.startsNewSpan, true)
 
         capture.stop()
-        // Attaching runs after the queued detach on the hub's serial queues, so the next buffer cannot reach Audio Sync.
         try await hub.attach(
             client: ProcessTapHub.makeClientID(),
             targetBundleIds: ["com.spotify.client"],

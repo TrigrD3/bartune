@@ -130,7 +130,6 @@ final class VocalSeparatorTests: XCTestCase {
 
         XCTAssertEqual(output.left.count, left.count)
         XCTAssertEqual(output.right.count, right.count)
-        // Reflection at the excerpt boundaries introduces energy above the model cutoff.
         let interior = SpectralSTFT.nFFT..<(left.count - SpectralSTFT.nFFT)
         XCTAssertLessThan(interior.map { abs(output.left[$0] - left[$0] * 0.35) }.max() ?? .infinity, 1e-4)
         XCTAssertLessThan(interior.map { abs(output.right[$0] - right[$0] * 0.35) }.max() ?? .infinity, 1e-4)
@@ -176,7 +175,6 @@ final class VocalSeparatorTests: XCTestCase {
     func testRecognitionAudioUsesTheVocalStemWhenAvailable() throws {
         let mid = [Float](repeating: 0.5, count: 44100)
         let side = [Float](repeating: 0.5, count: 44100)
-        // Mid and side reconstruct a nonzero left channel and a silent right channel.
         let separator = Separator { _, right in (right, right) }
 
         let separated = try XCTUnwrap(AudioSyncManager.recognitionAudio(mid: mid, side: side, sampleRate: 44100, separator: separator))

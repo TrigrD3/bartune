@@ -112,7 +112,6 @@ final class BrowserMediaParserTests: XCTestCase {
             "2:27\(rs)02. 春雷",
             "7:11\(rs)03. Kenshi Yonezu - KICK BACK",
             "10:26\(rs)04. Uma to Shika",
-            // Duplicate chapter rendered in secondary DOM panel should be deduplicated
             "7:11\(rs)03. Kenshi Yonezu - KICK BACK",
         ].joined(separator: gs)
 
@@ -124,7 +123,7 @@ final class BrowserMediaParserTests: XCTestCase {
             "CuratorChannel",
             "",
             "3600.0",
-            "450.0", // 7:30 -> 19s into "KICK BACK" (7:11..10:26 = 195s)
+            "450.0",
             "https://i.ytimg.com/vi/abc/hqdefault.jpg",
             chapters,
         ].joined(separator: sep)
@@ -383,7 +382,6 @@ final class BrowserMediaParserTests: XCTestCase {
         XCTAssertNotEqual(first, second)
         XCTAssertEqual(first, try id(payload(mediaId: "aaaaaaaaaaa", duration: "180", position: "95.5")))
 
-        // Without a media id (e.g. legacy payloads), the rounded duration distinguishes recordings.
         let shortTake = try id(payload(mediaId: nil, duration: "180.2", position: "10"))
         XCTAssertNotEqual(shortTake, try id(payload(mediaId: nil, duration: "240", position: "10")))
         XCTAssertEqual(shortTake, try id(payload(mediaId: nil, duration: "180.2", position: "120")))
@@ -528,7 +526,6 @@ final class BrowserMediaParserTests: XCTestCase {
         XCTAssertFalse(recorder.allPaths().contains("/api/get"))
         XCTAssertTrue(recorder.allPaths().contains("/api/search"))
 
-        // Also verify LyricsFetcher directly guards unrepresented durations passed outside the parser.
         let directTrack = TrackInfo(
             id: "browser:music.youtube.com:Dawn|Iris|direct",
             title: "Dawn",
@@ -706,35 +703,30 @@ final class BrowserMediaParserTests: XCTestCase {
             return try XCTUnwrap(result?.toString())
         }
 
-        // Muted Spotify Canvas background video must return IDLE instead of hijacking lyrics.
         let mutedCanvas = try runProbe(
             mediaElementsJS: "[{ paused: false, ended: false, muted: true, volume: 1.0, duration: 8, currentTime: 2, playbackRate: 1 }]",
             playbackStateJS: "'playing'"
         )
         XCTAssertEqual(mutedCanvas, "IDLE")
 
-        // Zero-volume unmuted video must also return IDLE.
         let zeroVolume = try runProbe(
             mediaElementsJS: "[{ paused: false, ended: false, muted: false, volume: 0, duration: 8, currentTime: 2, playbackRate: 1 }]",
             playbackStateJS: "'playing'"
         )
         XCTAssertEqual(zeroVolume, "IDLE")
 
-        // Ended media element must return IDLE even if paused is false.
         let endedMedia = try runProbe(
             mediaElementsJS: "[{ paused: false, ended: true, muted: false, volume: 1.0, duration: 180, currentTime: 180, playbackRate: 1 }]",
             playbackStateJS: "'playing'"
         )
         XCTAssertEqual(endedMedia, "IDLE")
 
-        // Audible media element while navigator.mediaSession.playbackState is 'paused' must return IDLE.
         let mediaSessionPaused = try runProbe(
             mediaElementsJS: "[{ paused: false, ended: false, muted: false, volume: 1.0, duration: 180, currentTime: 20, playbackRate: 1 }]",
             playbackStateJS: "'paused'"
         )
         XCTAssertEqual(mediaSessionPaused, "IDLE")
 
-        // When both a muted Canvas video and an audible audio element exist, pick the audible one.
         let mixed = try runProbe(
             mediaElementsJS: """
             [
@@ -749,7 +741,6 @@ final class BrowserMediaParserTests: XCTestCase {
         XCTAssertEqual(parsedMixed.track?.duration ?? -1, 210, accuracy: 0.001)
         XCTAssertEqual(parsedMixed.position, 35, accuracy: 0.001)
 
-        // Sites that leave mediaSession.playbackState at default 'none' still work when media is audible.
         let defaultMediaSession = try runProbe(
             mediaElementsJS: "[{ paused: false, ended: false, muted: false, volume: 0.5, duration: 195, currentTime: 12, playbackRate: 1 }]",
             playbackStateJS: "'none'"

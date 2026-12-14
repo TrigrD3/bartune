@@ -4,9 +4,9 @@ import XCTest
 
 final class AudioChromaTests: XCTestCase {
     func testChordProfilesDistinguishMajorAndMinorHarmonies() throws {
-        let cMajor = try chordFrames([261.63, 329.63, 392.00]) // C E G
-        let dMajor = try chordFrames([293.66, 369.99, 440.00]) // D F# A
-        let aMinor = try chordFrames([220.00, 261.63, 329.63]) // A C E
+        let cMajor = try chordFrames([261.63, 329.63, 392.00])
+        let dMajor = try chordFrames([293.66, 369.99, 440.00])
+        let aMinor = try chordFrames([220.00, 261.63, 329.63])
 
         let same = AudioChromaProfile.cosineSimilarity(template: cMajor, target: cMajor, lagFrames: 0)
         let different = AudioChromaProfile.cosineSimilarity(template: cMajor, target: dMajor, lagFrames: 0)
@@ -325,19 +325,15 @@ final class AudioChromaTests: XCTestCase {
         let rate = ChromaTestAudio.sampleRate
         let audio = ChromaTestAudio.repeatedPhrase(secondStart: 20.0)
 
-        // Pass 1 hears only Chorus 1 (0...16 s) and extracts compact cached templates.
         var pass1Chroma = AudioChromaProfile()
         pass1Chroma.append(samples: Array(audio[..<Int(16 * rate)]), sampleRate: rate, startTime: 0)
         let templates = ChorusSelfSimilarity.extractCachedTemplates(in: lines, lockedIDs: [0, 1], chroma: pass1Chroma)
         XCTAssertEqual(templates.map(\.lineId), [0], "only locked lines with repeated text should be cached")
 
-        // Round-trip through JSON Codable as AudioSyncedLyricsRecord does.
         let encoded = try JSONEncoder().encode(templates)
         let decoded = try JSONDecoder().decode([ChorusSelfSimilarity.CachedTemplate].self, from: encoded)
         XCTAssertEqual(decoded, templates)
 
-        // Pass 2 only hears Chorus 2 (17...28 s): Chorus 1 is absent from live chroma,
-        // but cached templates still recover Chorus 2 accurately.
         var pass2Chroma = AudioChromaProfile()
         pass2Chroma.append(samples: Array(audio[Int(17 * rate)..<Int(28 * rate)]), sampleRate: rate, startTime: 17)
         let withoutCache = ChorusSelfSimilarity.recoverRepeatedLines(
@@ -351,7 +347,6 @@ final class AudioChromaTests: XCTestCase {
         XCTAssertEqual(withCache.recoveredLineIDs, [2])
         XCTAssertEqual(withCache.lines[2].timestamp, 20.0, accuracy: 0.1)
 
-        // Re-extracting templates on Pass 2 preserves Chorus 1's cached template even though Pass 2 didn't hear it.
         let preserved = ChorusSelfSimilarity.extractCachedTemplates(
             in: lines, lockedIDs: [0, 1], chroma: pass2Chroma, existing: decoded
         )

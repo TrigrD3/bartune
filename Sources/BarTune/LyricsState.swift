@@ -123,7 +123,6 @@ enum FontOption: String, CaseIterable, Identifiable {
 
     private static let nsFontCache = NSFontCache()
 
-    /// AppKit counterpart of `font(size:weight:)`, used to measure glyph positions with CoreText.
     func nsFont(size: Double, weight: FontWeightOption) -> NSFont {
         let key = NSFontCacheKey(option: self, size: size, weight: weight)
         return Self.nsFontCache.font(for: key) {
@@ -249,20 +248,16 @@ enum SweepFrameRate: Int, CaseIterable, Identifiable {
         displayMaxFPS > 0 ? displayMaxFPS : unknownDisplayFallbackFPS
     }
 
-    /// Offered in Settings if `rawValue <= displayMaxFPS` or it is the smallest option above
-    /// `displayMaxFPS` when no option matches exactly (keeping 30 fps offered on slower displays).
     func isSupported(displayMaxFPS: Int) -> Bool {
         let limit = Self.resolvedDisplayMaxFPS(displayMaxFPS)
         let ceiling = Self.allCases.first { $0.rawValue >= limit }?.rawValue ?? Int.max
         return rawValue <= max(ceiling, Self.fps30.rawValue)
     }
 
-    /// The highest offered option up to this one that the screen can show.
     func clamped(toDisplayMaxFPS displayMaxFPS: Int) -> SweepFrameRate {
         Self.allCases.last { $0.rawValue <= rawValue && $0.isSupported(displayMaxFPS: displayMaxFPS) } ?? .fps30
     }
 
-    /// Runtime sweep rate capped to `displayMaxFPS` (falling back to 60 fps when the display limit is unknown).
     func effectiveFPS(displayMaxFPS: Int) -> Int {
         min(rawValue, Self.resolvedDisplayMaxFPS(displayMaxFPS))
     }
@@ -288,7 +283,6 @@ enum VisualizerStyle: String, CaseIterable, Identifiable {
     }
 }
 
-/// How the visualizer moves: a fixed loop, or with the music player's audio.
 enum VisualizerMotion: String, CaseIterable, Identifiable {
     case animated
     case reactsToMusic
@@ -430,7 +424,6 @@ enum LyricsCacheLimit: Int, CaseIterable, Identifiable {
     }
 }
 
-/// A lower cache limit waiting for the user to confirm the songs it would delete.
 struct CacheLimitChange: Equatable {
     let limit: LyricsCacheLimit
     let removalCount: Int
@@ -547,7 +540,6 @@ final class LyricsState: ObservableObject {
         playbackClockBox.get()
     }
 
-    /// Set while `updatePlayback` changes several clock fields, so the box is updated once with all of them.
     private var defersPlaybackClockSync = false
 
     private func syncPlaybackClockSnapshot() {
@@ -574,7 +566,6 @@ final class LyricsState: ObservableObject {
     var playbackAnchorInstant: PlaybackClock.Instant = PlaybackClock.now() {
         didSet { syncPlaybackClockSnapshot() }
     }
-    /// Incremented only when the playback clock re-anchors (seek, pause/resume, drift beyond deadband).
     private(set) var playbackClockRevision: UInt64 = 0
     @Published var playbackRate: Double = 1.0 {
         didSet { syncPlaybackClockSnapshot() }
@@ -632,7 +623,6 @@ final class LyricsState: ObservableObject {
         }
     }
     @Published private(set) var showsCustomLyrics: Bool = false
-    /// Custom lines were timed by ear, so only fetched lyrics take the per-track offset.
     var activeOffsetSeconds: Double { showsCustomLyrics ? 0.0 : offsetSeconds }
     @Published var compensateOutputLatency: Bool {
         didSet {
@@ -653,29 +643,21 @@ final class LyricsState: ObservableObject {
 
     @Published var albumColors: ExtractedAlbumColors?
     @Published var audioSyncStatus: AudioSyncStatus = .idle
-    /// Whether the track's own lyrics (not only lines restored from saved audio sync) are loaded; re-sync aligns these.
     @Published private(set) var hasSourceLyrics: Bool = false
     var canResyncCurrentTrack: Bool {
         audioSyncEngine != .off && hasSourceLyrics && audioSyncStatus.allowsResync
     }
-    /// The latest confirmed Process Tap permission result, independent of the current track.
     @Published var systemAudioCapturePermission: SystemAudioCapturePermission = .unknown {
         didSet {
-            // A user who never picked a visualizer motion gets Reacts to Music once BarTune is seen hearing the player.
             if systemAudioCapturePermission == .granted, userDefaults.object(forKey: Keys.visualizerMotion) == nil {
                 visualizerMotion = .reactsToMusic
             }
         }
     }
 
-    /// Whether the visualizer is listening to the player, and why not when it can't.
     @Published var visualizerAudioStatus: VisualizerAudioStatus = .off
-    /// The player's analyzed audio, filled off the main thread while the visualizer listens.
     let visualizerLevels = VisualizerLevelStore()
 
-    /// Whether the visualizer draws the player's audio instead of its Animated loop. While it waits for the
-    /// first sound it draws silence only when BarTune is known to hear the player, so a missing permission
-    /// never leaves it flat.
     var visualizerDrawsLiveLevels: Bool {
         guard visualizerMotion == .reactsToMusic else { return false }
         switch visualizerAudioStatus {
@@ -689,7 +671,6 @@ final class LyricsState: ObservableObject {
     }
     var onResyncCurrentTrack: (() -> Void)?
 
-    // Persisted user settings
     @Published var hoverMode: HoverMode {
         didSet {
             userDefaults.set(hoverMode.rawValue, forKey: Keys.hoverMode)
@@ -767,7 +748,6 @@ final class LyricsState: ObservableObject {
         didSet { userDefaults.set(lineTransitionStyle.rawValue, forKey: Keys.lineTransitionStyle) }
     }
 
-    /// Seconds one line takes to replace the previous one.
     @Published var lineTransitionDuration: Double {
         didSet {
             let range = Self.lineTransitionDurationRange
@@ -778,7 +758,6 @@ final class LyricsState: ObservableObject {
         }
     }
 
-    /// Changes line one transition early, so the new line is in place when its singing starts.
     @Published var lineTransitionStartsEarly: Bool {
         didSet { userDefaults.set(lineTransitionStartsEarly, forKey: Keys.lineTransitionStartsEarly) }
     }
@@ -900,12 +879,10 @@ final class LyricsState: ObservableObject {
         didSet { userDefaults.set(vocalIsolationMode.rawValue, forKey: Keys.vocalIsolationMode) }
     }
 
-    /// Which downloaded alignment model audio sync prefers when both are installed.
     @Published var alignmentModel: AlignerModelVariant {
         didSet { userDefaults.set(alignmentModel.rawValue, forKey: AlignerModelVariant.preferenceKey) }
     }
 
-    /// Lyrics Alignment times words of several syllables one syllable at a time.
     @Published var syllableTiming: Bool {
         didSet { userDefaults.set(syllableTiming, forKey: Keys.syllableTiming) }
     }
@@ -945,13 +922,11 @@ final class LyricsState: ObservableObject {
     @Published private(set) var pendingCacheLimit: CacheLimitChange?
     private var cacheLimitRequestID = 0
 
-    /// Applies a limit that deletes nothing; a limit below the cached song count waits in `pendingCacheLimit`.
     func requestCacheLimit(
         _ limit: LyricsCacheLimit,
         cache: LyricsDiskCache = .default,
         countEntries: (@Sendable () async -> Int)? = nil
     ) async {
-        // The latest selection wins over an earlier one still scanning the cache.
         cacheLimitRequestID += 1
         let requestID = cacheLimitRequestID
         pendingCacheLimit = nil
@@ -982,7 +957,6 @@ final class LyricsState: ObservableObject {
     ) async {
         pendingCacheLimit = nil
         let requestID = cacheLimitRequestID
-        // A song saved while the alert was open changes how many the prune removes, so ask again.
         let count: Int = if let countEntries {
             await countEntries()
         } else {
@@ -1224,7 +1198,6 @@ final class LyricsState: ObservableObject {
         userDefaults.set(trackLyricSources, forKey: Keys.trackLyricSources)
     }
 
-    /// Current player position in track seconds; the timing editor stamps it less the output latency.
     func currentPlaybackPosition(at instant: PlaybackClock.Instant? = nil) -> Double {
         let current = instant ?? now()
         let elapsed = isPlaying ? max(0.0, current.timeIntervalSince(playbackAnchorInstant)) : 0.0
@@ -1317,11 +1290,6 @@ final class LyricsState: ObservableObject {
         clearBackingLineState()
     }
 
-    /// `wordSpans` romanizes a timed line's words in context and reports the source word range merged
-    /// into each output word; without it each word is romanized alone with its original timing.
-    /// A romanized token is followed by a space when its source token ends a word, or is Han or kana, whose
-    /// romanization spaces each character. A syllable inside a Latin or Hangul word (Syllable Timing) has no
-    /// trailing space, so its romanization stays joined to the rest of the word.
     private static func romanizedSeparator(after source: String, isLast: Bool) -> String {
         let endsWord = isLast || source.last?.isWhitespace == true
         return endsWord || JapaneseRomanizer.containsJapaneseOrCJK(source) ? " " : ""
@@ -1600,8 +1568,6 @@ final class LyricsState: ObservableObject {
         lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { $0.id == $1.id && $0.text == $1.text }
     }
 
-    /// Re-projects genuine translated text onto the latest source timestamps/durations by line ID.
-    /// Falls back to the source line for display without mutating stored translations when its source text changed.
     private static func projectTranslatedLines(
         _ entries: [Int: TranslationEntry],
         onto sourceLines: [LyricLine]
@@ -1614,7 +1580,6 @@ final class LyricsState: ObservableObject {
                 return source
             }
             retainedTranslation = true
-            // A line the translator left unchanged (e.g. its batch failed) keeps the source line and word timing.
             guard entry.translatedText != source.text else { return source }
             return LyricLine(
                 id: source.id,
@@ -1834,7 +1799,6 @@ final class LyricsState: ObservableObject {
         }
     }
 
-    /// Position reports closer than this to the running clock are poll jitter, not seeks.
     static let clockDeadband: Double = 0.075
 
     func extrapolatedPlaybackPosition(at instant: PlaybackClock.Instant? = nil) -> Double {
@@ -1843,15 +1807,10 @@ final class LyricsState: ObservableObject {
         return playbackAnchorPosition + elapsed * playbackRate
     }
 
-    /// How far ahead of the player the interpolated track clock was at the reported time. Nil while paused.
     func clockError(reportedPosition: Double, at instant: PlaybackClock.Instant) -> Double? {
         isPlaying ? extrapolatedPlaybackPosition(at: instant) - reportedPosition : nil
     }
 
-    /// `sampledAt` is when the player reported `position`, if earlier than now (a poll's midpoint):
-    /// anchoring at the time the update arrives instead would leave the clock that far behind.
-    /// `syncAt`, when provided, picks the active lyric line at that instant instead of `sampledAt` so a
-    /// poll midpoint in the past cannot step the overlay line backwards across a just-crossed boundary.
     func updatePlayback(
         isPlaying: Bool,
         position: Double,
@@ -1900,7 +1859,6 @@ final class LyricsState: ObservableObject {
         }
     }
 
-    /// Monotonic seconds until the next lyric line boundary, or `nil` when no transition timer is needed.
     func nextLineTransitionInterval(at instant: PlaybackClock.Instant? = nil) -> TimeInterval? {
         guard isEnabled, hasLyrics, isPlaying else { return nil }
         let lines = activeLines
@@ -2064,15 +2022,11 @@ final class LyricsState: ObservableObject {
     }
 
     struct WordPop: Equatable {
-        /// The popping word's span, as shares of the rendered line width.
         let start: Double
         let end: Double
-        /// 0...1: rises over `attack` seconds from the word's start, then fades over `release`.
         let strength: Double
     }
 
-    /// The word sung most recently and how strongly it pops at `position`; nil before the first word
-    /// or when `boundaries` (`words.count + 1` values) don't describe the words.
     static func wordPop(
         words: [WordTimestamp],
         boundaries: [Double],
@@ -2088,7 +2042,6 @@ final class LyricsState: ObservableObject {
         return WordPop(start: boundaries[index], end: boundaries[index + 1], strength: strength)
     }
 
-    /// True when no word is being sung at `position` (the typing caret blinks then).
     static func isWaitingForWord(line: LyricLine, nextTimestamp: Double, position: Double) -> Bool {
         guard !line.words.isEmpty else {
             return position < line.timestamp
@@ -2111,7 +2064,6 @@ final class LyricsState: ObservableObject {
 
     private var boundaryCache: (key: BoundaryKey, fractions: [Double]?)?
 
-    /// `font` is the overlay's font; with it, the edge moves through measured glyph positions.
     func liveProgress(at instant: PlaybackClock.Instant, font: NSFont? = nil) -> Double {
         guard isPlaying, let line = activeLine else { return 0.0 }
         let effectivePos = displayPosition(for: extrapolatedPlaybackPosition(at: instant))
@@ -2139,8 +2091,6 @@ final class LyricsState: ObservableObject {
         return fractions
     }
 
-    /// Share of the rendered line width at each word boundary (`words.count + 1` values), measured with
-    /// CoreText; nil when the words don't spell out the line text.
     static func wordBoundaryFractions(words: [WordTimestamp], lineText: String, font: NSFont) -> [Double]? {
         guard !words.isEmpty, !lineText.isEmpty else { return nil }
         let ctLine = CTLineCreateWithAttributedString(NSAttributedString(string: lineText, attributes: [.font: font]))
@@ -2274,7 +2224,6 @@ final class LyricsState: ObservableObject {
     ) -> Double {
         guard let lastTime = times.last, position < lastTime else { return 1.0 }
         guard position > times[0] else { return shares[0] }
-        // Binary search for the rightmost knot index k with times[k] <= position.
         var low = 0
         var high = times.count - 1
         while low < high {

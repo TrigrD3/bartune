@@ -40,7 +40,6 @@ test('writes <dmg>.sig: one base64 line of Ed25519 over the DMG SHA-256 digest',
 
     const digest = crypto.createHash('sha256').update(fs.readFileSync(dmg)).digest();
     assert.equal(crypto.verify(null, digest, publicKey, signature), true);
-    // The app checks the 32-byte digest, not the DMG bytes or the hex string.
     assert.equal(crypto.verify(null, fs.readFileSync(dmg), publicKey, signature), false);
     assert.equal(crypto.verify(null, Buffer.from(digest.toString('hex')), publicKey, signature), false);
   });

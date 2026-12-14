@@ -52,16 +52,19 @@ Tests/BarTuneTests/        # XCTest unit tests (LRCParserTests, BrowserMediaPars
 Casks/
   bartune.rb               # Homebrew Cask template synced to TrigrD3/homebrew-tap on v* tags
 scripts/
-  lint.sh                  # Runs SwiftFormat (--lint), SwiftLint (strict via .swiftlint.yml, plus .swiftlint-baseline.json), SendableClosureCaptures check, and repo checks (map, minimum macOS, no microphone usage description); --files lints only given or changed Swift files; --repo-only runs the repository checks (see Enforced Rules)
+  lint.sh                  # Runs SwiftFormat (--lint), SwiftLint (strict via .swiftlint.yml, plus .swiftlint-baseline.json), SendableClosureCaptures check, and repo checks (map, minimum macOS, no microphone usage description, no comments); --files lints only given or changed Swift files; --repo-only runs the repository checks (see Enforced Rules)
   check-claude-map.sh      # Fails when a file under Sources/BarTune, scripts or .github/{workflows,scripts} has no line in this map, or the map names a missing Swift file
   check-min-macos.sh       # Fails when a doc states a macOS version below Package.swift's minimum (docs/index.html and README.md: below the minimum of the release VERSION names), the site names a release other than VERSION, or build.sh's LSMinimumSystemVersion differs from Package.swift's
+  README.md                # Model conversion scripts: what each builds, its pinned environment, and how to publish the result
   convert-lyrics-aligner.py # Builds LyricsAligner.mlpackage (MMS forced-aligner → Core ML, 8-bit), the older Lyrics Alignment model
   convert-music-lyrics-aligner.py # Builds the Neural Engine and GPU alignment models (w2v-BERT 2.0 music lyrics CTC → Core ML, 8-bit) users pick between
   convert-vocal-separator.py # Converts SigSep Open-Unmix UMX-HQ vocals-only model to an 8-bit Core ML package for optional vocal isolation
+  check-no-comments.py     # Fails with file:line on any comment in tracked Swift, JavaScript, shell and Python files (Python docstrings included) other than the allowed tool directives (see No comments)
   export-coverage.sh       # CI LCOV export; fails when the test binary, profdata, or report is missing
   fetch-jamendolyrics.sh   # Downloads JamendoLyrics (word-annotated, Creative Commons audio; never commit it) for AlignmentEvalTests
   mutation-check.py        # Diff-scoped mutation check on added Sources/ statements (used locally and by CI `mutation` job)
   test_mutation_check.py   # Unit tests for scripts/mutation-check.py (python3 -m unittest)
+  test_check_no_comments.py # Unit tests for scripts/check-no-comments.py (python3 -m unittest)
   playback-clock-report.py # Per-track summary of the `playback-clock` debug log (overlay clock vs player position per poll)
   hooks/commit-msg         # Local Conventional Commits git hook
   hooks/pre-commit         # Local git hook: runs lint.sh --files on the staged content of staged Swift files
@@ -182,9 +185,13 @@ python3 scripts/mutation-check.py --base origin/main --head HEAD
 
 ## Conventions
 
-- All code, comments, and UI text in English.
+- All code and UI text in English.
 - Keep implementations simple — avoid over-engineering and premature abstractions.
-- Preserve existing comments and docstrings unrelated to your changes.
+- **No comments:** code carries no comments: no `//`, `///` or `/* */` in Swift (`MARK`, doc comments and `TODO`s included) no `//` or `/* */` in JavaScript (`.js`, `.mjs`), no `#` comments in shell or Python scripts, and no Python docstrings (a string a script prints, such as usage text, is a named constant). YAML and other config files may keep comments. Say it with names, types and tests; put the why in the commit body or PR. Only these machine-read directives are allowed, written exactly so:
+  - `#!/usr/bin/env bash`, `#!/usr/bin/env sh`, `#!/usr/bin/env python3`, `#!/usr/bin/env node`, `#!/bin/bash` or `#!/bin/sh` as a script's first line, with nothing after it
+  - `// swift-tools-version: <version>` as `Package.swift`'s first line
+  - `// swiftlint:disable <rule> [<rule> ...]`, `// swiftlint:disable:next|:this|:previous <rule> [<rule> ...]` and `// swiftlint:enable <rule> [<rule> ...]`, rule names only and only under `Sources/` and `Tests/`, where SwiftLint rejects a name that is not a rule; the reason goes in the PR body
+  - `// mutation-exempt: <reason>, expires YYYY-MM-DD, approved by @TrigrD3`, only under `Sources/` (the only code `scripts/mutation-check.py` mutates), with a reason of at most 80 characters and no comma; the tool reads it only on lines a PR adds, and only the owner writes the approval
 
 ## Maintaining This File
 
@@ -195,7 +202,7 @@ python3 scripts/mutation-check.py --base origin/main --head HEAD
 ## Cross-Cutting Rules
 
 - Test each behaviour at the cheapest layer that can falsify it: pure parser/model/romanizer unit tests in `Tests/BarTuneTests/` first before manual UI verification.
-- A new test must fail without the production change it verifies (enforced on PRs by `scripts/mutation-check.py` / CI `mutation` job; exempt non-testable lines with `// mutation-exempt: <reason>, expires YYYY-MM-DD, approved by @<owner>`); use non-default inputs when verifying settings.
+- A new test must fail without the production change it verifies (enforced on PRs by `scripts/mutation-check.py` / CI `mutation` job; the owner exempts non-testable lines with `// mutation-exempt`, see No comments); use non-default inputs when verifying settings.
 - **Prove it in the running app:** before saying a change to what users see or do works, run the `verify-bartune` skill (`.agents/skills/verify-bartune/SKILL.md`) and report its evidence. It runs BarTune Dev, an isolated debug copy, beside the owner's installed BarTune, which agents leave running and unchanged.
 - **Destructive UI confirmation:** Any destructive or irreversible UI action (clearing caches, deleting saved files/entries, resetting multi-field configurations) must present a confirmation dialog (`.alert` / `.confirmationDialog`) explaining what will be removed before mutating state or disk.
 
@@ -210,13 +217,14 @@ python3 scripts/mutation-check.py --base origin/main --head HEAD
 
 ## Enforced Rules
 
-Each rule below fails a check instead of waiting for review. `bash scripts/lint.sh` runs them all. `--repo-only` runs in CI's `repo-checks` job (docs-only PRs too), in the pre-commit hook on the index, and in the Claude Code Stop hook. SwiftLint rules run in CI's `lint` job, the pre-commit hook and both Claude Code hooks. An exception goes on the offending line: `// swiftlint:disable:next <rule> — <reason>, expires YYYY-MM-DD, approved by @TrigrD3`.
+Each rule below fails a check instead of waiting for review. `bash scripts/lint.sh` runs them all. `--repo-only` runs in CI's `repo-checks` job (docs-only PRs too), in the pre-commit hook on the index, and in the Claude Code Stop hook. SwiftLint rules run in CI's `lint` job, the pre-commit hook and both Claude Code hooks. An exception goes on the offending line as `// swiftlint:disable:next <rule>` (no reason text; see No comments), with the reason in the PR body.
 
 | Rule | Enforced by |
 |---|---|
 | Every file under `Sources/BarTune`, `scripts`, `.github/workflows` and `.github/scripts` has a Project Structure line, and the map names no missing Swift file | `scripts/check-claude-map.sh` (`lint.sh --repo-only`) |
 | No doc states a macOS version below `Package.swift`'s minimum (`docs/index.html` and `README.md`: below the minimum of the release `VERSION` names, which the site must name), and `build.sh`'s `LSMinimumSystemVersion` equals it | `scripts/check-min-macos.sh` (`lint.sh --repo-only`, and the stable release job in `release.yml`) |
 | BarTune never opens a microphone: no input APIs, no sub-device in the tap's aggregate device (`LiveProcessTapBackend.aggregateDeviceDescription`), no `NSMicrophoneUsageDescription` | SwiftLint `no_microphone_input` and `lint.sh --repo-only` |
+| Code carries no comments other than the directives listed under No comments | `scripts/check-no-comments.py` (`lint.sh --repo-only`; self-tests in `scripts/test_check_no_comments.py`, run by CI's `lint` job) |
 | Requests set the User-Agent only with `URLRequest.setBarTuneUserAgent(version:)` (`HTTPUserAgent.swift`) | SwiftLint `user_agent_owner` |
 | No `SendableClosureCaptures` warnings in `Sources/` or `Tests/` | `-Xswiftc -Werror -Xswiftc SendableClosureCaptures` (`lint.sh`, `build.sh`, CI `test` job) |
 | Regexes written in source use `NSRegularExpression.literal(pattern:options:)` (`Models.swift`) | SwiftLint `regex_literal_helper` |

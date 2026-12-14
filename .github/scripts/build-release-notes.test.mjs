@@ -143,7 +143,6 @@ Closes #210.`,
     notes,
     /Reduce audio-sync micro-stutters via model caching, background QoS, and capture batching.*\[#211\].*Reduces system-wide micro-stutters while Lyrics Alignment is actively syncing/,
   );
-  // Version bump PR should appear in Merged Pull Requests, not clutter What's Included highlights.
   assert.doesNotMatch(notes, /### Other Changes/);
   assert.doesNotMatch(notes, /#213/);
   assert.match(notes, /## Install or Upgrade/);

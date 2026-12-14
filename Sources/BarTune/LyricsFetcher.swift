@@ -73,7 +73,6 @@ actor LyricsFetcher {
         await lookupLyrics(for: track) ?? []
     }
 
-    /// `nil` means a provider failed in a way worth retrying; an empty array means no provider has lyrics.
     func lookupLyrics(for track: TrackInfo) async -> [LyricLine]? {
         if let cached = cache[track.id] {
             return cached
@@ -81,9 +80,6 @@ actor LyricsFetcher {
 
         let key = track.id
         if let existing = inFlight[key] {
-            // If the existing worker was already cancelled by a previous caller,
-            // the replacement must not join it (would get `[]` and treat it
-            // as a confirmed miss). Remove it and start a fresh worker.
             if existing.isCancelled {
                 inFlight.removeValue(forKey: key)
                 inFlightTaskId.removeValue(forKey: key)
@@ -129,7 +125,6 @@ actor LyricsFetcher {
             needsYRCUpgrade = diskEntry.lines.allSatisfy(\.words.isEmpty)
                 && (diskEntry.cacheVersion ?? 0) < CachedLyricsEntry.currentCacheVersion
             if !isAnnotated, !needsYRCUpgrade {
-                // Upgrade legacy cache files with track title/artist metadata on next play.
                 if diskEntry.title == nil || diskEntry.trackId == nil {
                     diskCache.save(
                         trackId: track.id,
@@ -148,7 +143,6 @@ actor LyricsFetcher {
 
         var transientFailure = false
         var netEaseTransientFailure = false
-        // An annotated fan upload is kept only in case no plain version turns up.
         var annotatedFallback: [LyricLine]?
         func accept(_ lines: [LyricLine]?) -> [LyricLine]? {
             guard let lines,
@@ -162,8 +156,6 @@ actor LyricsFetcher {
         }
 
         do {
-            // 1. NetEase YRC (word-by-word sync), 2. LRCLIB exact, 3. LRCLIB search, 4. NetEase line-level LRC.
-            // Launch all three providers concurrently and cancel unneeded tasks as soon as a higher-priority source succeeds.
             try Task.checkCancellation()
             let netEaseTask = Task { () throws -> (yrc: [LyricLine]?, lrc: [LyricLine]?, transientFailure: Bool) in
                 var failed = false
@@ -200,7 +192,6 @@ actor LyricsFetcher {
                 transientFailure = transientFailure || exact.transientFailure
                 if LyricsMatcher.isInstrumentalVersion(title: track.title, lrclibInstrumental: exact.record?.instrumental == true) {
                     searchTask.cancel()
-                    // Empty is a definitive "no lyrics", cached like a confirmed miss.
                     return []
                 }
                 if let exactLines = accept(exact.record?.syncedLyrics.map(LRCParser.parse)) {
@@ -224,7 +215,6 @@ actor LyricsFetcher {
                 let isUnresolvedUpgradeFailure = needsYRCUpgrade
                     && transientFailure
                     && (found?.allSatisfy(\.words.isEmpty) ?? true)
-                // A NetEase outage may have hidden word timing, so a later play asks NetEase again.
                 let awaitsNetEaseRetry = netEaseTransientFailure && lines.allSatisfy(\.words.isEmpty)
                 if !isUnresolvedUpgradeFailure, found != nil || !transientFailure {
                     if !awaitsNetEaseRetry { cache[track.id] = lines }
@@ -253,8 +243,6 @@ actor LyricsFetcher {
 
     static let corroborationTolerance = 0.15
 
-    /// Marks line-timed rows whose text a second provider's lyrics repeat within `corroborationTolerance`,
-    /// ignoring parenthetical backing vocals, which providers split into rows of their own or not.
     static func corroboratingTimings(of lines: [LyricLine], with other: [LyricLine]?) -> [LyricLine] {
         guard let other, !other.isEmpty else { return lines }
         func key(_ text: String) -> String {
@@ -290,7 +278,6 @@ actor LyricsFetcher {
             || Task.isCancelled
     }
 
-    /// Returns the body of a 200 response; flags network errors and retryable statuses in `transientFailure`.
     private func send(_ request: URLRequest, transientFailure: inout Bool) async throws -> Data? {
         do {
             let (data, response) = try await dataLoader(request)

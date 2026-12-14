@@ -13,8 +13,6 @@ final class BackingVocalSweepTests: XCTestCase {
         return state
     }
 
-    // MARK: - VocalRoleClassifier
-
     func testWholeLineParentheticalDetection() {
         XCTAssertTrue(VocalRoleClassifier.isWholeLineParenthetical("(yeah, yeah)"))
         XCTAssertTrue(VocalRoleClassifier.isWholeLineParenthetical("（ハモリ）"))
@@ -86,7 +84,6 @@ final class BackingVocalSweepTests: XCTestCase {
         let backing = split.backing[0]
         XCTAssertEqual(backing.id, -((2 + 1) * 100 + 0 + 1))
         XCTAssertEqual(backing.parentLineId, 2)
-        // Inner range (16..<25) slices "(stay " at offset 1/6 and "here)" at 4/5.
         XCTAssertEqual(backing.timestamp, 11.5 + 0.4 * (1.0 / 6.0), accuracy: 0.001)
         XCTAssertEqual(backing.duration ?? 0, (11.9 + 0.6 * 0.8) - (11.5 + 0.4 / 6.0), accuracy: 0.001)
         XCTAssertEqual(backing.words.count, 2)
@@ -122,8 +119,6 @@ final class BackingVocalSweepTests: XCTestCase {
         XCTAssertEqual(yrcLines[0].words.map(\.text).joined(), yrcLines[0].text)
     }
 
-    // MARK: - Dual-Slot Tracking & Playback Extrapolation
-
     func testDualSlotTrackingDoesNotEvictLeadAndClearsAtBackingEnd() {
         let state = makeIsolatedState(separateBackingVocalSweep: true)
 
@@ -137,7 +132,6 @@ final class BackingVocalSweepTests: XCTestCase {
             lyrics: lines
         )
 
-        // At 12.0s, both lead (10..15) and backing (11.5..13.0) are active.
         state.updatePlayback(isPlaying: true, position: 12.0)
         XCTAssertEqual(state.activeLine?.id, 0)
         XCTAssertEqual(state.currentText, "Lead line")
@@ -146,7 +140,6 @@ final class BackingVocalSweepTests: XCTestCase {
         XCTAssertEqual(state.activeBackingLineId, 1)
         XCTAssertEqual(state.activeBackingEndTimestamp, 13.0, accuracy: 0.001)
 
-        // At 13.1s, backing has ended; lead remains active while backing clears.
         state.updatePlayback(isPlaying: true, position: 13.1)
         XCTAssertEqual(state.activeLine?.id, 0)
         XCTAssertNil(state.activeBackingLine)
@@ -188,13 +181,11 @@ final class BackingVocalSweepTests: XCTestCase {
         )
 
         let t0 = PlaybackClock.now()
-        // At 1.0s, next boundary is backing start at 6.0s (5.0s away, > 2.0s).
         state.updatePlayback(isPlaying: true, position: 1.0, sampledAt: t0)
         let toBackingStart = state.nextLineTransitionInterval(at: t0)
         XCTAssertNotNil(toBackingStart)
         XCTAssertGreaterThan(toBackingStart ?? 0, 4.9)
 
-        // At 6.2s, backing is active until 7.5s, so next boundary is backing end (1.3s away).
         let t1 = t0.addingTimeInterval(5.2)
         state.updatePlayback(isPlaying: true, position: 6.2, sampledAt: t1)
         let toBackingEnd = state.nextLineTransitionInterval(at: t1)
@@ -218,8 +209,6 @@ final class BackingVocalSweepTests: XCTestCase {
         state.updatePlayback(isPlaying: true, position: 12.0, playbackRate: 1.0, sampledAt: t0)
         XCTAssertEqual(state.activeLine?.id, 0)
 
-        // 50ms later, extrapolated position is ~12.05 (past 12.02), while reported poll position
-        // is 11.99 (within 0.075s deadband of ~12.05, so keepsClock == true).
         let t1 = t0.addingTimeInterval(0.05)
         state.updatePlayback(isPlaying: true, position: 11.99, playbackRate: 1.0, sampledAt: t1)
         XCTAssertEqual(state.activeLine?.id, 1)
@@ -236,7 +225,6 @@ final class BackingVocalSweepTests: XCTestCase {
     func testClassifyLinesDoesNotMisclassifyMinorTailOverlapLeadLineAsBacking() {
         let lines = [
             LyricLine(id: 0, timestamp: 10.0, duration: 4.0, text: "First longer lead line here"),
-            // Overlaps first line's tail by 0.25s (13.75..14.0), but extends 2.75s past it.
             LyricLine(id: 1, timestamp: 13.75, duration: 3.0, text: "Next lead line"),
         ]
         let classified = VocalRoleClassifier.classifyLines(lines)
@@ -280,13 +268,10 @@ final class BackingVocalSweepTests: XCTestCase {
             lyrics: lines
         )
 
-        // Anchor at 11.0s, then advance clock past 12.0s without another poll.
         let pastAnchor = PlaybackClock.now().addingTimeInterval(-1.5)
         state.updatePlayback(isPlaying: true, position: 11.0, playbackRate: 1.0, sampledAt: pastAnchor)
         XCTAssertEqual(state.nextLineTransitionInterval(), 0.02)
     }
-
-    // MARK: - Review Fixes Regression Tests
 
     func testSameStartHarmoniesClassifyIndependentlyOfSourceOrderAndKeepAmbiguousTiesAsLead() {
         let leadFirst = [
@@ -305,7 +290,6 @@ final class BackingVocalSweepTests: XCTestCase {
         XCTAssertEqual(c2[0].effectiveVocalRole, .backing)
         XCTAssertEqual(c2[1].effectiveVocalRole, .lead)
 
-        // Ambiguous ties remain .lead rather than guessing.
         let tied = [
             LyricLine(id: 0, timestamp: 10.0, duration: 2.0, text: "Line one"),
             LyricLine(id: 1, timestamp: 10.0, duration: 2.0, text: "Line two"),
@@ -335,7 +319,6 @@ final class BackingVocalSweepTests: XCTestCase {
         XCTAssertEqual(exported[0].id, 0)
         XCTAssertEqual(exported[1].parentLineId, 0)
 
-        // Removing parent clears orphaned parentLineId.
         session.lines.removeFirst()
         let orphanExported = session.buildLyricLines()
         XCTAssertEqual(orphanExported.count, 1)
@@ -365,13 +348,10 @@ final class BackingVocalSweepTests: XCTestCase {
         ]
         state.setTrack(track, lyrics: lines)
 
-        // Position 10.92s (with ~0.02-0.06s output latency, displayPos ~10.86-10.90) keeps
-        // short backing cue [10.8, 11.0] active even when 280ms lead (11.20 > 11.0) would expire it.
         state.updatePlayback(isPlaying: true, position: 10.92, playbackRate: 1.0)
         XCTAssertEqual(state.activeBackingText, "oh")
         XCTAssertEqual(state.activeBackingLine?.words.first?.timestamp ?? -1, 10.85, accuracy: 0.01)
 
-        // Translation that drops parentheses still preserves the backing slot from source.
         state.translateLyrics = true
         state.setTranslatedLines([
             LyricLine(id: 0, timestamp: 10.0, duration: 2.0, text: "I love you"),
@@ -442,8 +422,6 @@ final class BackingVocalSweepTests: XCTestCase {
     }
 
     func testSplitInlineBackingFallsBackToProportionalTimingWhenBackingWordsCollapsed() {
-        // Simulates a cached audio-synced line where the last lead word stretched across
-        // the backing vocal and trailing inline backing tokens were crushed against the next line.
         let words = [
             WordTimestamp(timestamp: 99.77, duration: 0.08, text: "I'm "),
             WordTimestamp(timestamp: 99.89, duration: 0.34, text: "better "),
@@ -475,14 +453,11 @@ final class BackingVocalSweepTests: XCTestCase {
 
         let backing = split.backing[0]
         XCTAssertEqual(backing.text, "I'm better off alone")
-        // Must fall back to proportional timing (~100.78s, dur ~1.07s) rather than 101.83s / 0.2s.
         XCTAssertLessThan(backing.timestamp, 101.2)
         XCTAssertGreaterThan(backing.duration ?? 0, 0.8)
     }
 
     func testSplitInlineBackingRejectsCompressedTailSliverAndNeverBleedsPastLineEnd() {
-        // Simulates a line where 4 backing words were squeezed into 0.16s at the very end
-        // of a 1.14s line (no 0s words, but compressed <40% of proportional duration).
         let words = [
             WordTimestamp(timestamp: 102.28, duration: 0.12, text: "I'm "),
             WordTimestamp(timestamp: 102.48, duration: 0.28, text: "better "),
@@ -506,7 +481,6 @@ final class BackingVocalSweepTests: XCTestCase {
         guard let split else { return }
 
         let backing = split.backing[0]
-        // Must fall back to proportional timing (~102.84..103.42) and never bleed past 103.42.
         XCTAssertLessThan(backing.timestamp, 103.0)
         XCTAssertLessThanOrEqual(backing.timestamp + (backing.duration ?? 0), 103.421)
     }

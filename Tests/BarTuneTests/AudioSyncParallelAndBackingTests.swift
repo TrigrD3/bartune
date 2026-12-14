@@ -98,7 +98,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         await fulfillment(of: [loadDone, syncLaunchExpectation], timeout: 5.0)
         manager.stop()
 
-        // Once usedVocalIsolation == true is cached with 0 locks, it settles without re-starting live capture.
         let isolatedRecord = AudioSyncedLyricsRecord(
             trackId: track.id,
             engine: .lyricsAlignment,
@@ -176,7 +175,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             vocalRole: .lead
         )
 
-        // Lead line runs 10..15 while backing overlaps at 12..13.8 — must NOT be flagged corrupted.
         XCTAssertFalse(LyricsAudioAligner.hasCorruptedWordTiming(lead, nextLineTimestamp: nextLead.timestamp))
 
         let preserved = LyricsAudioAligner.preservingTrustworthyProviderTimings(
@@ -193,7 +191,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
     }
 
     func testRecognitionAudioPreservesSeparatedSideChannel() throws {
-        // Center + wide-panned stereo signal at 44.1 kHz
         let count = 4410
         let mid = [Float](repeating: 0.4, count: count)
         let side = [Float](repeating: 0.25, count: count)
@@ -226,11 +223,9 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             matchingRole: .lead
         )
 
-        // Opposite-role backing line must not be modified or stripped of word sync.
         XCTAssertEqual(lines[1].timestamp, 11.0, accuracy: 0.001)
         XCTAssertEqual(lines[1].duration ?? 0, 2.0, accuracy: 0.001)
         XCTAssertEqual(lines[1].words, [backingWord])
-        // Intervening blank marker is pulled back before targetStart, and lead line 0 is trimmed.
         XCTAssertLessThan(lines[2].timestamp, 12.5)
         XCTAssertLessThanOrEqual(lines[0].timestamp + (lines[0].duration ?? 0), lines[2].timestamp + 1e-6)
     }
@@ -277,7 +272,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
                 WordTimestamp(timestamp: 11.5, duration: 0.5, text: "yeah"),
             ], vocalRole: .backing, parentLineId: 0),
         ]
-        // Lead recovers provider timestamp (10.0), while locked backing stays at 9.5 -> [10.0, 9.5].
         let aligned = [
             LyricLine(id: 0, timestamp: 9.0, duration: 2.0, text: "Lead", vocalRole: .lead),
             LyricLine(id: 1, timestamp: 9.5, duration: 1.0, text: "(Ooh)", vocalRole: .backing, parentLineId: 0),
@@ -322,7 +316,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let track = TrackInfo(id: "spotify:track:partial-retry", title: "Song", artist: "Artist", album: "Album", duration: 100, artworkURL: nil)
         let cache = AudioSyncedLyricsCache(directory: tempDir, maxEntries: 10)
 
-        // 5 locked lines + 15 settled misses -> qualifies for Automatic retry while preserving the 5 locks.
         let partialRecord = AudioSyncedLyricsRecord(
             trackId: track.id,
             engine: .lyricsAlignment,
@@ -365,7 +358,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             loadDone.fulfill()
         }
         await fulfillment(of: [loadDone, syncLaunchExpectation], timeout: 5.0)
-        // Cached 5 locks must still be displayed immediately on retry.
         XCTAssertEqual(state.rawLyricLines.first?.timestamp ?? -1, 2.5, accuracy: 0.01)
         manager.stop()
     }
@@ -466,11 +458,9 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         ))
         await fulfillment(of: [chunkStarted], timeout: 3.0)
 
-        // Switch tracks while the first isolated chunk is still in flight, then unblock it.
         manager.handleTrackLoaded(track: track2, rawLines: lines)
         transcriber.gate.signal()
 
-        // Wait briefly for tail finalizer to persist track1's record.
         for _ in 0..<40 {
             if let saved = cacheQueue.sync(execute: { cache.load(trackId: track1.id) }) {
                 XCTAssertTrue(saved.usedVocalIsolation)
@@ -488,7 +478,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             LyricLine(id: 39, timestamp: 99.79, text: "I'm better off alone (I'm better off alone)"),
             LyricLine(id: 40, timestamp: 102.14, text: "Like a rolling stone"),
         ]
-        // Line-owned CTC output: only lead words are aligned, and "alone" stretches across the backing vocal.
         let heardWords = [
             RecognizedAudioWord(text: "I'm", startTime: 99.77, duration: 0.08, confidence: 0.6, sourceLineId: 39),
             RecognizedAudioWord(text: "better", startTime: 99.89, duration: 0.34, confidence: 0.6, sourceLineId: 39),
@@ -510,7 +499,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let line39 = result.lines[0]
         let backingWords = line39.words.dropFirst(4)
         XCTAssertEqual(backingWords.count, 4)
-        // Backing words must start well before the next line (101.85s) and keep positive durations.
         XCTAssertLessThan(backingWords.first?.timestamp ?? 999, 101.3)
         XCTAssertTrue(backingWords.allSatisfy { ($0.duration ?? 0) > 0.05 })
     }
@@ -520,7 +508,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             LyricLine(id: 39, timestamp: 99.79, text: "I'm better off alone (I'm better off alone)"),
             LyricLine(id: 40, timestamp: 102.14, text: "Like a rolling stone"),
         ]
-        // CTC output containing both lead words (~99.8s) and repeated echo words (~100.9s).
         let recognized = [
             RecognizedAudioWord(text: "I'm", startTime: 99.79, duration: 0.15, confidence: 0.3, sourceLineId: 39),
             RecognizedAudioWord(text: "better", startTime: 99.96, duration: 0.30, confidence: 0.3, sourceLineId: 39),
@@ -546,7 +533,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         let line39 = result.lines[0]
         XCTAssertEqual(line39.timestamp, 99.79, accuracy: 0.01)
         XCTAssertEqual(line39.words.count, 8)
-        // Lead words keep 99.79s..100.87s, echo words keep 100.95s..102.01s, and sungSpan stays lead-only.
         XCTAssertEqual(line39.words[4].timestamp, 100.95, accuracy: 0.01)
         let span = try? XCTUnwrap(AudioSyncManager.sungSpan(of: line39))
         XCTAssertEqual(span?.lowerBound ?? 0, 99.79, accuracy: 0.001)
@@ -605,15 +591,12 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         XCTAssertEqual(kept.lines[2].words.count, 1)
         XCTAssertTrue(kept.matchedLineIDs.contains(2))
 
-        // The rejection stands where the earlier timing strays from its neighbors or none vouch for it.
         XCTAssertTrue(merge(earlierOffset: 1.5).lines[2].words.isEmpty)
         XCTAssertFalse(merge(earlierOffset: 1.5).matchedLineIDs.contains(2))
         XCTAssertTrue(try merge(earlierOffset: 0.4, anchoredLines: [0: XCTUnwrap(anchors[0])]).lines[2].words.isEmpty)
     }
 
     func testPreservedSessionLineIsChallengedByLockedNeighborsOnlyWhenLocksAreEnough() {
-        // Issue #176: a line accepted long before its words dropped survived in
-        // acceptedSessionLines at a stale placement even though a fresh pass placed it elsewhere.
         let baseLines = [
             LyricLine(id: 10, timestamp: 34.0, duration: 3.0, text: "Before tearless"),
             LyricLine(id: 11, timestamp: 37.4, duration: 3.0, text: "Before burning"),
@@ -621,8 +604,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             LyricLine(id: 13, timestamp: 44.28, duration: 3.0, text: "I'm burning, I'm burning"),
             LyricLine(id: 14, timestamp: 47.6, duration: 3.0, text: "After burning"),
         ]
-        // The fresh pass hears no words for line 12 (fallback would place it at LRC + 0.28) and
-        // matches line 13 0.28 s late; line 12's earlier placement came from a past tick.
         let shiftedByLockedOffset = Dictionary(
             uniqueKeysWithValues: baseLines.map {
                 ($0.id, LyricLine(id: $0.id, timestamp: $0.timestamp + 0.28, duration: $0.duration, text: $0.text))
@@ -652,13 +633,10 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             )
         }
 
-        // With four locked lines the local offset is trustworthy, so a preserved placement 3.14 s
-        // off it is dropped and the fresh fallback timing stands without the stale words.
         let gated = merge(anchoredLines: anchors(for: [10, 11, 13, 14]), kept: [12: staleKept])
         XCTAssertEqual(gated.lines[2].timestamp, 41.14, accuracy: 0.01)
         XCTAssertTrue(gated.lines[2].words.isEmpty)
         XCTAssertFalse(gated.matchedLineIDs.contains(12))
-        // A valid preserved placement within the locked offset is untouched.
         let agreeing = merge(
             anchoredLines: anchors(for: [10, 11, 13, 14]),
             kept: [12: LyricLine(
@@ -670,15 +648,11 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         XCTAssertEqual(agreeing.lines[2].words.count, 1)
         XCTAssertTrue(agreeing.matchedLineIDs.contains(12))
 
-        // While locks are sparse (fewer than the track-offset minimum) preservation stays unconditional,
-        // matching the behavior before the gate existed.
         let sparse = merge(anchoredLines: anchors(for: [10, 11, 14]), kept: [12: staleKept])
         XCTAssertEqual(sparse.lines[2].timestamp, 44.28, accuracy: 0.01)
         XCTAssertEqual(sparse.lines[2].words.count, 1)
         XCTAssertTrue(sparse.matchedLineIDs.contains(12))
 
-        // Dense locks that disagree with each other give no coherent local offset, so a preserved
-        // placement stands instead of being rejected without a measured disagreement.
         let incoherent = AudioSyncManager.keepingLockedAndAccepted(
             fresh,
             baseLines: baseLines,
@@ -743,12 +717,10 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         XCTAssertEqual(scaled1[0], 0.95, accuracy: 0.001)
         XCTAssertNotNil(gain)
 
-        // Second chunk in the same span keeps the same gain so adjacent chunks do not step-jump.
         let chunk2: [Float] = [0.50, -0.25]
         let scaled2 = AudioLevel.applySpanGain(chunk2, currentGain: &gain)
         XCTAssertEqual(scaled2[0], 1.90, accuracy: 0.001)
 
-        // Extreme burst after a very quiet opening chunk caps gain safely.
         var quietGain: Float?
         _ = AudioLevel.applySpanGain([0.002], currentGain: &quietGain)
         let burst = AudioLevel.applySpanGain([0.8], currentGain: &quietGain)
@@ -763,7 +735,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
 
     @MainActor
     func testRawMixFallbackDropsRecoveredLineFarOffItsNeighbours() async throws {
-        // Lines 0 and 2 sit on their provider starts; a raw-mix line 1.6 s early stretched over earlier audio.
         let lines = try await runRawMixFallback(fallbackLineOneStart: 4.4)
         XCTAssertGreaterThanOrEqual(lines[1].words.first?.timestamp ?? 6.0, 5.5)
     }
@@ -778,7 +749,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
     private func runRawMixFallback(fallbackLineOneStart: Double, switchesModelAfterLaunch: Bool = false) async throws -> [LyricLine] {
         final class AttenuatingSeparator: VocalIsolating, @unchecked Sendable {
             func vocals(left: [Float], right: [Float]) -> (left: [Float], right: [Float]) {
-                // Crush vocal energy to simulate wide-stereo cancellation on separated stems.
                 (left.map { $0 * 0.01 }, right.map { $0 * 0.01 })
             }
         }
@@ -818,7 +788,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
                         out.append(RecognizedAudioWord(text: "line", startTime: 2.9, duration: 0.8, confidence: 0.4, sourceLineId: 0))
                     }
                     if end >= 12.0 {
-                        // Line 1 was attempted on separated vocals and dropped; line 2 matched.
                         lock.withLock {
                             attempted.formUnion([1, 2])
                             confident.insert(2)
@@ -828,7 +797,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
                     }
                     return out
                 }
-                // Fallback transcriber receives the unseparated raw mix and recovers missed line 1.
                 lock.withLock {
                     attempted.insert(1)
                     confident.insert(1)
@@ -880,7 +848,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             },
             activeAlignmentModel: {
                 guard switchesModelAfterLaunch else { return nil }
-                // The preferred model changes once the session's aligner has launched.
                 let launched = launchCount.withLock { $0 > 0 }
                 return launched ? AlignerModelVariant.gpu.rawValue : AlignerModelVariant.neuralEngine.rawValue
             },
@@ -903,7 +870,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         onAudioSamples(CapturedAudio(
             samples: chunkA, side: sideA, sampleRate: 44100, capturedAt: ProcessInfo.processInfo.systemUptime - 7.0
         ))
-        // Wait for chunk 1 to finish before sending chunk 2 so chunk 1 establishes the span cleanly.
         for _ in 0..<40 {
             if state.rawLyricLines.count == 3, !state.rawLyricLines[0].words.isEmpty { break }
             try? await Task.sleep(nanoseconds: 50_000_000)
@@ -914,7 +880,6 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             samples: chunkA, side: sideA, sampleRate: 44100, capturedAt: ProcessInfo.processInfo.systemUptime - 7.0
         ))
 
-        // The chunk's update lands after its raw-mix fallback, so line #2 appearing means the fallback ran.
         var appliedChunk2 = false
         for _ in 0..<60 {
             if state.rawLyricLines.count == 3, !state.rawLyricLines[2].words.isEmpty {

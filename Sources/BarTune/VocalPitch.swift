@@ -1,14 +1,12 @@
 import Accelerate
 import Foundation
 
-/// Periodicity of the centre-panned mix, in 10 ms frames. Track-time steps follow the playback rate.
 struct VocalPitchContour: Sendable {
     struct Segment: Sendable {
         var start: Double
         let step: Double
         var f0Hz: [Float]
         var harmonicity: [Float]
-        /// Per frame: whether it came from separated vocals rather than the full mix.
         var separatedVocals: [Bool]
 
         init(start: Double, step: Double, f0Hz: [Float], harmonicity: [Float], fromSeparatedVocals: Bool = false) {
@@ -40,7 +38,6 @@ struct VocalPitchContour: Sendable {
     static let maxFrames = 120_000
     static let voicedThreshold: Float = 0.7
     static let unvoicedFloor: Float = 0.25
-    /// Breathy vocals under instruments stay above this on the full mix; noise and side-panned tones stay near zero.
     static let fullMixUnvoicedFloor: Float = 0.05
 
     private(set) var segments: [Segment] = []
@@ -54,7 +51,6 @@ struct VocalPitchContour: Sendable {
     mutating func merge(_ segment: Segment) {
         guard !segment.harmonicity.isEmpty else { return }
         let last = segments.count - 1
-        // Like the envelope, tolerate capture clock jitter when a new chunk re-anchors.
         if last >= 0, abs(segments[last].step - segment.step) < 1e-8,
            abs(segments[last].end - segment.start) <= 0.05 {
             segments[last].f0Hz.append(contentsOf: segment.f0Hz)
@@ -134,7 +130,6 @@ struct VocalPitchContour: Sendable {
         }
     }()
 
-    /// Estimates F0 on 16 kHz samples. All spectra and lag buffers are reused for the entire chunk.
     static func analyze(
         mid: [Float],
         side: [Float] = [],
@@ -167,14 +162,12 @@ struct VocalPitchContour: Sendable {
 
         signal.withUnsafeBufferPointer { buffer in
             sideSignal.withUnsafeBufferPointer { sideBuffer in
-                // Two split-complex spectra and the cumulative mean normalized differences.
                 let half = YIN.windowSize / 2
                 withUnsafeTemporaryAllocation(of: Float.self, capacity: 4 * half + YIN.maxLag + 2) { scratch in
                     guard let signalStart = buffer.baseAddress, let work = scratch.baseAddress else { return }
                     let sideStart = sideSignal.isEmpty ? nil : sideBuffer.baseAddress
                     let yin = YIN(setup: setup, work: work)
                     for frame in 0..<count {
-                        // Shift boundary windows inward so complete hops meet without gaps across chunks.
                         let offset = min(max(0, frame * hop + hop / 2 - half), buffer.count - YIN.windowSize)
                         let window = signalStart + offset
                         var energy: Float = 0
@@ -221,7 +214,6 @@ struct VocalPitchContour: Sendable {
         static let windowSize = 512
         static let minLag = 16
         static let maxLag = 200
-        // An extra lag on either side of a candidate gives the parabolic fit its neighbours.
         static let referenceSize = windowSize - maxLag - 1
 
         private let setup: FFTSetup
@@ -240,7 +232,6 @@ struct VocalPitchContour: Sendable {
         func estimate(window: UnsafePointer<Float>, energy: Float, centre: Float) -> (f0Hz: Float, harmonicity: Float) {
             guard energy > Float(Self.referenceSize) * 1e-8, centre > 0 else { return (0, 0) }
             let correlations = correlate(window)
-            // Each forward real FFT doubles its spectrum, so the inverse product is scaled by 4N.
             let twiceCorrelationScale = 1 / Float(2 * Self.windowSize)
             var shiftedEnergy = energy
             var sum: Float = 0
@@ -262,7 +253,6 @@ struct VocalPitchContour: Sendable {
             let curvature = before - 2 * value + after
             let correction = curvature > 0 ? 0.5 * (before - after) / curvature : 0
             let minimum = value - 0.25 * (before - after) * correction
-            // Discount weak periodicity in band-limited noise before weighting by the centre energy.
             let harmonicity = min(1, max(0, (0.6 - minimum) / 0.6)) * centre
             guard harmonicity >= voicedThreshold else { return (0, harmonicity) }
             let period = min(Float(Self.maxLag), max(Float(Self.minLag), Float(lag) + correction))
@@ -281,8 +271,6 @@ struct VocalPitchContour: Sendable {
             return best
         }
 
-        /// Cross-correlation of the full window with its zero-padded reference prefix. The lags
-        /// we use cannot wrap around. vDSP packs the even and odd output samples into split arrays.
         private func correlate(_ window: UnsafePointer<Float>) -> (even: UnsafeMutablePointer<Float>, odd: UnsafeMutablePointer<Float>) {
             var spectrum = spectrum
             var reference = reference
@@ -298,7 +286,6 @@ struct VocalPitchContour: Sendable {
 
             vDSP_fft_zrip(setup, &spectrum, 1, Self.fftOrder, FFTDirection(FFT_FORWARD))
             vDSP_fft_zrip(setup, &reference, 1, Self.fftOrder, FFTDirection(FFT_FORWARD))
-            // DC and Nyquist share the first slot but are both real and multiply independently.
             reference.realp[0] *= spectrum.realp[0]
             reference.imagp[0] *= spectrum.imagp[0]
             var referenceBins = DSPSplitComplex(realp: reference.realp + 1, imagp: reference.imagp + 1)

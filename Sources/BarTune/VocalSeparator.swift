@@ -3,13 +3,9 @@ import AVFoundation
 import CoreML
 import Foundation
 
-/// Separates the lead vocals from a stereo music excerpt.
 protocol VocalIsolating: AnyObject, Sendable {
-    /// Returns the vocal stem at 44.1 kHz, with the same length as the stereo excerpt.
     func vocals(left: [Float], right: [Float]) throws -> (left: [Float], right: [Float])
-    /// Returns a mono vocal stem at 44.1 kHz, with the same length as the stereo excerpt.
     func monoVocals(left: [Float], right: [Float]) throws -> [Float]
-    /// Returns mid and side vocal stems (`0.5 * (L + R)`, `0.5 * (L - R)`) at 44.1 kHz.
     func midSideVocals(left: [Float], right: [Float]) throws -> (mid: [Float], side: [Float])
 }
 
@@ -64,7 +60,6 @@ enum VocalSeparation {
 protocol VocalMaskPredicting: AnyObject, Sendable {
     var windowFrameCount: Int { get }
     var nbBins: Int { get }
-    /// Frame-major stereo magnitudes, with the bins of each channel stored contiguously.
     func predictVocalMagnitude(mixMagnitude: [Float]) throws -> [Float]
 }
 
@@ -117,7 +112,6 @@ enum AudioResampler {
 
     private static let converterCache = ConverterCache()
 
-    /// Mono `samples` converted from `sourceRate` to `targetRate` with Core Audio's sample rate converter.
     static func resample(_ samples: [Float], from sourceRate: Double, to targetRate: Double) -> [Float]? {
         guard sourceRate.isFinite, targetRate.isFinite, sourceRate > 0, targetRate > 0 else { return nil }
         guard sourceRate != targetRate, !samples.isEmpty else { return samples }
@@ -152,7 +146,6 @@ enum AudioResampler {
         return Array(UnsafeBufferPointer(start: data[0], count: Int(output.frameLength)))
     }
 
-    /// Stereo `left`/`right` channels converted from `sourceRate` to `targetRate` with a 2-channel non-interleaved converter.
     static func resampleStereo(
         left: [Float],
         right: [Float],
@@ -202,7 +195,6 @@ enum AudioResampler {
     }
 }
 
-/// Centered real FFT matching PyTorch's periodic Hann window and reflect padding.
 final class SpectralSTFT: @unchecked Sendable {
     static let nFFT = 4096
     static let hopLength = 1024
@@ -406,8 +398,6 @@ final class SpectralSTFT: @unchecked Sendable {
             }
             fft(real: &even, imag: &odd, direction: FFT_FORWARD)
             let offset = frame * bins
-            // vDSP returns twice the unnormalized DFT, with Nyquist packed into the imaginary DC slot.
-            // Pre-scaling the analysis window by 0.5 avoids multiplying every output bin by 0.5.
             real[offset] = even[0]
             real[offset + half] = odd[0]
             real.withUnsafeMutableBufferPointer { dst in
@@ -550,7 +540,6 @@ final class SpectralSTFT: @unchecked Sendable {
     private static func reflect(_ index: Int, count: Int) -> Int {
         if (0..<count).contains(index) { return index }
         guard count > 1 else { return 0 }
-        // Repeat reflection for excerpts shorter than the half-window.
         let period = 2 * (count - 1)
         let offset = abs(index) % period
         return min(offset, period - offset)
@@ -570,7 +559,6 @@ final class SpectralVocalSeparator: VocalIsolating {
         try Task.checkCancellation()
         let leftStem = stft.istft(real: leftSpectrum.real, imag: leftSpectrum.imag, outputLength: left.count)
         let rightStem = stft.istft(real: rightSpectrum.real, imag: rightSpectrum.imag, outputLength: right.count)
-        // The envelope and pitch contour still measure the stem at the original capture level.
         guard inverseGain != 1 else { return (leftStem, rightStem) }
         return (vDSP.multiply(inverseGain, leftStem), vDSP.multiply(inverseGain, rightStem))
     }
@@ -645,7 +633,6 @@ final class SpectralVocalSeparator: VocalIsolating {
             return (SpectralSTFT.Spectrum(real: [], imag: []), SpectralSTFT.Spectrum(real: [], imag: []), 1)
         }
         try Task.checkCancellation()
-        // Open-Unmix expects full-scale audio. One gain preserves the stereo balance it uses to separate sources.
         let peak = max(vDSP.maximumMagnitude(left), vDSP.maximumMagnitude(right))
         let gain = AudioLevel.normalizationGain(peak: peak)
         var leftSpectrum = stft.stft(samples: left, scale: gain)
@@ -703,7 +690,6 @@ final class SpectralVocalSeparator: VocalIsolating {
                     }
                 }
             }
-            // Leave the tail unmasked until the following window can read the mixture and blend its prediction.
             let ready = index < starts.count - 1 ? window - overlap : count
             previousTail = Array(prediction[(ready * frameSize)..<(count * frameSize)])
             maskScratch.withUnsafeMutableBufferPointer { scratchBuf in
@@ -742,7 +728,6 @@ final class CoreMLVocalMaskModel: VocalMaskPredicting, @unchecked Sendable {
 
     init?(compiledModelURL: URL, computeUnits: MLComputeUnits = .cpuAndNeuralEngine) {
         let configuration = MLModelConfiguration()
-        // CPU + Neural Engine had the lowest peak RSS on the M3 12-second stereo benchmark.
         configuration.computeUnits = computeUnits
         guard let model = try? MLModel(contentsOf: compiledModelURL, configuration: configuration),
               let constraint = model.modelDescription.inputDescriptionsByName["mix_magnitude"]?.multiArrayConstraint,
@@ -813,12 +798,10 @@ enum VocalSeparatorModel {
     static let packageName = "VocalSeparator.mlpackage"
     static let compiledName = "VocalSeparator.mlmodelc"
     private static let cache = VocalSeparatorModelCache()
-    // A removal or install must not race with first-use compilation and move the compiled model back into place.
     private static let modelFilesLock = NSLock()
 
     static var directory: URL { LyricsAlignerModel.directory }
 
-    /// The quantized SigSep UMX-HQ vocals model, pinned by checksum.
     static let downloadURLString =
         "https://github.com/TrigrD3/bartune/releases/download/vocal-separator-model-1/VocalSeparator.mlpackage.zip"
     static let downloadSHA256 = "36ca301d10ad709b75e916a1232157e6a147a790ad6908314b80c785f10ef7de"
@@ -863,7 +846,6 @@ enum VocalSeparatorModel {
     }
 
     static func hasPackage(in directory: URL = directory) -> Bool {
-        // A compiled cache may belong to an older separator. Install always retains the source package.
         FileManager.default.fileExists(atPath: directory.appendingPathComponent(packageName).path)
     }
 
@@ -880,7 +862,6 @@ enum VocalSeparatorModel {
         cache.invalidate()
     }
 
-    /// Loads the installed separator, compiling on demand for existing packages without a compiled cache.
     static func launch(directory: URL = directory) async -> VocalIsolating? {
         return await Task.detached(priority: .utility) {
             modelFilesLock.withLock { load(in: directory) }

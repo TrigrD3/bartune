@@ -1,7 +1,6 @@
 import Foundation
 
 extension NSRegularExpression {
-    /// Compiles a pattern written in source, where an invalid pattern is a programming error.
     static func literal(pattern: String, options: Options = []) -> NSRegularExpression {
         do {
             return try NSRegularExpression(pattern: pattern, options: options)
@@ -16,7 +15,7 @@ struct TrackInfo: Equatable {
     let title: String
     let artist: String
     let album: String
-    let duration: Double // seconds
+    let duration: Double
     let artworkURL: String?
     let sourceBundleId: String?
 
@@ -45,8 +44,8 @@ enum VocalRole: String, Codable, Equatable, Sendable {
 }
 
 struct WordTimestamp: Equatable, Codable {
-    let timestamp: Double // seconds
-    let duration: Double? // seconds (exact duration when provided by YRC)
+    let timestamp: Double
+    let duration: Double?
     let text: String
     let vocalRole: VocalRole?
 
@@ -62,13 +61,12 @@ struct WordTimestamp: Equatable, Codable {
 
 struct LyricLine: Identifiable, Equatable, Codable {
     let id: Int
-    let timestamp: Double // seconds
-    let duration: Double? // seconds (exact line duration when provided by YRC)
+    let timestamp: Double
+    let duration: Double?
     let text: String
     let words: [WordTimestamp]
     let vocalRole: VocalRole?
     let parentLineId: Int?
-    /// A second provider timed this line within `LyricsFetcher.corroborationTolerance`.
     let timingCorroborated: Bool
 
     var effectiveVocalRole: VocalRole { vocalRole ?? .lead }
@@ -104,7 +102,6 @@ struct LyricLine: Identifiable, Equatable, Codable {
             words: container.decode([WordTimestamp].self, forKey: .words),
             vocalRole: container.decodeIfPresent(VocalRole.self, forKey: .vocalRole),
             parentLineId: container.decodeIfPresent(Int.self, forKey: .parentLineId),
-            // Lyrics cached before corroboration existed carry no flag.
             timingCorroborated: container.decodeIfPresent(Bool.self, forKey: .timingCorroborated) ?? false
         )
     }
@@ -151,16 +148,14 @@ enum VocalRoleClassifier {
             let v = scalar.value
             let isKana = (0x3040...0x309F).contains(v)
                 || (0x30A0...0x30FF).contains(v)
-                || v == 0x30FC // ー
-                || v == 0x30FB // ・
+                || v == 0x30FC
+                || v == 0x30FB
                 || CharacterSet.whitespaces.contains(scalar)
             if !isKana { return false }
         }
         return true
     }
 
-    /// True if trimmed text is wrapped in one or more balanced `(...)` / `（...）` groups
-    /// with no outside words and at least one non-structural group.
     static func isWholeLineParenthetical(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
@@ -206,7 +201,6 @@ enum VocalRoleClassifier {
         return nil
     }
 
-    /// Marks whole-line parenthetical lines and shorter lines overlapping an active preceding lead line as `.backing`.
     static func classifyLines(_ lines: [LyricLine]) -> [LyricLine] {
         var result: [LyricLine] = []
         result.reserveCapacity(lines.count)
@@ -267,7 +261,6 @@ enum VocalRoleClassifier {
                 continue
             }
 
-            // Evaluate same-start harmonies together so classification is independent of source order.
             let group = Array(lines[index..<groupEnd])
             var groupLead: (line: LyricLine, end: Double?)?
 
@@ -369,7 +362,6 @@ enum VocalRoleClassifier {
         return result
     }
 
-    /// Extracts balanced inline `(...)` / `（...）` backing segments from a lead line into linked `.backing` lines.
     static func splitInlineBacking(
         from line: LyricLine,
         nextTimestamp: Double
@@ -401,7 +393,6 @@ enum VocalRoleClassifier {
                         continue
                     }
 
-                    // Skip CJK furigana: kanji immediately preceding `(` with kana-only inside.
                     if start > text.startIndex {
                         let prevChar = text[text.index(before: start)]
                         if let prevScalar = prevChar.unicodeScalars.last,
@@ -519,9 +510,6 @@ enum VocalRoleClassifier {
                     }
                 }
 
-                // Skip word-level backing timestamps when audio alignment crushed them into a
-                // zero-duration or heavily compressed sliver at the end of the line; fall back to
-                // proportional timing so the backing vocal neither starts late nor bleeds into the next line.
                 let fracStart = Double(spanStartOffset) / Double(totalChars)
                 let fracEnd = Double(spanEndOffset) / Double(totalChars)
                 let proportionalDur = max(0.2, lineDuration * (fracEnd - fracStart))
@@ -718,7 +706,6 @@ enum LRCParser {
             let (cleanText, wordTimestamps) = parseEnhancedWords(rawBody, lineStart: lineStart)
 
             for ts in timestamps {
-                // Word tags are absolute to the first listed occurrence; shift them for repeats.
                 let delta = ts - lineStart
                 let words = delta == 0 ? wordTimestamps : wordTimestamps.map {
                     WordTimestamp(timestamp: $0.timestamp + delta, duration: $0.duration, text: $0.text)
@@ -729,7 +716,6 @@ enum LRCParser {
 
         entries.sort { $0.0 < $1.0 }
 
-        // A positive [offset:] makes lyrics appear sooner, per LRC convention.
         let shift = { (ts: Double) in max(0, ts - offsetSeconds) }
         var parsed = entries.map { item -> LyricLine in
             let words = item.2.map { WordTimestamp(timestamp: shift($0.timestamp), duration: $0.duration, text: $0.text) }
@@ -775,7 +761,6 @@ enum LRCParser {
         var words: [WordTimestamp] = []
         var cleanParts: [String] = []
 
-        // Text before the first word tag has no cue of its own; start it with the line.
         let prefix = nsBody.substring(to: matches[0].range.location)
         if !prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             words.append(WordTimestamp(timestamp: lineStart, text: prefix))
@@ -790,7 +775,6 @@ enum LRCParser {
             let isTrailingWhitespace = segment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && (i == matches.count - 1 || segment.isEmpty)
             if isTrailingWhitespace {
-                // A tag with no text after it (or only trailing whitespace) marks the end of the preceding word.
                 if let last = words.last, last.duration == nil, ts > last.timestamp {
                     words[words.count - 1] = WordTimestamp(timestamp: last.timestamp, duration: ts - last.timestamp, text: last.text)
                 }
@@ -805,7 +789,6 @@ enum LRCParser {
     }
 }
 
-/// Parses NetEase YRC word-level karaoke format: `[lineStartMs,lineDurMs](wordStartMs,wordDurMs,0)word...`
 enum YRCParser {
     private static let lineHeaderRegex = NSRegularExpression.literal(
         pattern: #"^\[(\d+),(\d+)\](.*)$"#
@@ -837,7 +820,6 @@ enum YRCParser {
             var words: [WordTimestamp] = []
             var joined = ""
 
-            // Slice text between markers so literal parentheses stay part of the word.
             for (i, wm) in wordMatches.enumerated() {
                 guard let wStartMs = Double(nsBody.substring(with: wm.range(at: 1))),
                       let wDurMs = Double(nsBody.substring(with: wm.range(at: 2))) else { continue }
@@ -857,7 +839,6 @@ enum YRCParser {
             let trimmed = joined.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
 
-            // Trim matching leading/trailing whitespace from boundary words so words.map(\.text).joined() == line.text.
             while let first = words.first {
                 let strippedLeading = String(first.text.drop(while: { $0.isWhitespace || $0.isNewline }))
                 if strippedLeading.isEmpty {

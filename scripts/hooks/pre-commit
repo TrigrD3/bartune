@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Runs scripts/lint.sh --repo-only --staged, then lints staged Swift files with scripts/lint.sh --files,
-# checking the staged content.
 set -euo pipefail
 
-# Repository checks read the index, so they run on every commit, with or without Swift files.
 if ! OUTPUT="$(bash scripts/lint.sh --repo-only --staged 2>&1)"; then
     echo "pre-commit: staged files fail the repository checks:" >&2
     printf '%s\n' "$OUTPUT" >&2
@@ -24,8 +21,6 @@ for tool in swiftformat swiftlint; do
     fi
 done
 
-# Lint a copy of the index, not the working tree, so a partly staged file is checked as committed.
-# Place the snapshot inside the git common dir so macOS /var -> /private/var symlinks never break --baseline matching.
 SNAPSHOT="$(mktemp -d "$(git rev-parse --git-common-dir)/pre-commit.XXXXXX")"
 trap 'rm -rf "$SNAPSHOT"' EXIT
 SNAPSHOT="$(cd "$SNAPSHOT" && pwd -P)"
@@ -37,7 +32,6 @@ git checkout-index --prefix="$SNAPSHOT/" -- scripts/lint.sh .swiftlint.yml .swif
 
 if ! OUTPUT="$(cd "$SNAPSHOT" && bash scripts/lint.sh --files "${FILES[@]}" 2>&1)"; then
     echo "pre-commit: staged Swift files fail lint:" >&2
-    # Show repo paths; SwiftFormat drops macOS's /private prefix from the snapshot path, SwiftLint keeps it.
     printf '%s\n' "$OUTPUT" | sed -e "s|$SNAPSHOT/||g" -e "s|${SNAPSHOT#/private}/||g" >&2
     echo "Fix them (swiftformat <file> fixes formatting), stage the fix, and commit again." >&2
     exit 1

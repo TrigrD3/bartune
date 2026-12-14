@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Fails when a doc states a macOS version below the minimum Package.swift declares ("macOS 13+",
-# "macOS 13.0 (Ventura)+", "macOS-13.0%2B", "macOS 13 or later"), or when build.sh's
-# LSMinimumSystemVersion differs from it. A higher version passes, since features state their own
-# minimums (on-device translation needs macOS 26+); so a too-high app requirement is not caught.
-# docs/index.html and README.md describe the stable release VERSION names, so their claims are held
-# to that release's minimum instead, which can be lower while a raised minimum is unreleased. The site
-# must also name VERSION.
-# Usage: check-min-macos.sh [--staged]
-# Default: the working tree's copy of each tracked file. --staged: what the next commit holds.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -32,10 +23,8 @@ fi
 
 SITE="docs/index.html"
 VERSION="$(show VERSION | tr -d '[:space:]')"
-# Minimum of the release VERSION names, for docs/index.html and README.md. List a release only while main
-# has raised the minimum past it; the VERSION bump for the next release then holds both to Package.swift's.
 case "$VERSION" in
-    0.14.0) RELEASE_MIN="13.0" ;; # v0.14.0 shipped before the macOS 14.2 minimum
+    0.14.0) RELEASE_MIN="13.0" ;;
     *) RELEASE_MIN="$MIN" ;;
 esac
 
@@ -50,7 +39,6 @@ is_below_min() {
 CLAIM='macOS[ -]([0-9]+(\.[0-9]+)?)( \([A-Za-z]+\))?(\+|%2B| or later)'
 STATUS=0
 
-# The site names VERSION, so the commit that bumps VERSION for a release updates the site too.
 SITE_RELEASES="$(show "$SITE" | grep -noE 'Release v[0-9.]+|"softwareVersion": "[0-9.]+' || true)"
 if [[ -z "$SITE_RELEASES" ]]; then
     echo "$SITE: names no release (\"Release vX.Y.Z\" or JSON-LD \"softwareVersion\"); name VERSION ($VERSION)." >&2

@@ -56,7 +56,6 @@ final class OverlayAndMonitorPerfTests: XCTestCase {
             playingTab.url,
         ].joined(separator: sep)
 
-        // Deterministic clock: idle probe takes 200ms (0.000 -> 0.200), winning probe takes 10ms (0.200 -> 0.210).
         let baseInstant = PlaybackClock.now()
         var currentTime: TimeInterval = 0.000
         let monitor = BrowserMediaMonitor(
@@ -96,13 +95,11 @@ final class OverlayAndMonitorPerfTests: XCTestCase {
             LyricLine(id: 1, timestamp: 8.0, text: "Second"),
         ])
 
-        // Boundary 5+ seconds away should not be capped at 2.0s.
         state.updatePlayback(isPlaying: true, position: 2.0)
         let longInterval = state.nextLineTransitionInterval()
         XCTAssertNotNil(longInterval)
         XCTAssertGreaterThan(longInterval ?? 0, 4.0)
 
-        // Overdue boundary clamps to the 0.02s minimum delay.
         state.updatePlayback(isPlaying: true, position: 7.99)
         XCTAssertEqual(state.nextLineTransitionInterval() ?? -1, 0.02, accuracy: 0.001)
     }
@@ -167,13 +164,11 @@ final class OverlayAndMonitorPerfTests: XCTestCase {
         cache.save(trackId: "track-2", lines: lines, title: "Two", artist: "B")
         XCTAssertEqual(cache.snapshot().count, 2)
 
-        // Overwriting an existing key skips pruning even when maxEntriesOverride is below current count.
         let updatedLines = [LyricLine(id: 0, timestamp: 1.0, duration: 2.0, text: "Updated")]
         cache.save(trackId: "track-1", lines: updatedLines, title: "One", artist: "A", maxEntriesOverride: 1)
         XCTAssertEqual(cache.snapshot().count, 2)
         XCTAssertEqual(cache.load(trackId: "track-1")?.first?.text, "Updated")
 
-        // Saving a brand-new key triggers pruning down to maxEntriesOverride.
         cache.save(trackId: "track-3", lines: lines, title: "Three", artist: "C", maxEntriesOverride: 1)
         XCTAssertEqual(cache.snapshot().count, 1)
     }

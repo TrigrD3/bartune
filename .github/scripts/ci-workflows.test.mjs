@@ -165,7 +165,6 @@ test('export-coverage.sh fails visibly when test binary, profdata, or LCOV outpu
     fs.mkdirSync(path.dirname(profdata), { recursive: true });
     fs.writeFileSync(profdata, 'mock-profdata');
 
-    // 1. Missing test binary
     assert.throws(
       () =>
         execFileSync('bash', [exportScript, '--bin-path', binDir, '--profdata', profdata, '--output', output], {
@@ -175,7 +174,6 @@ test('export-coverage.sh fails visibly when test binary, profdata, or LCOV outpu
       (err) => err.status !== 0 && /test binary/i.test(err.stderr),
     );
 
-    // 2. Missing profdata
     const testBin = path.join(binDir, 'BarTuneTests.xctest/Contents/MacOS/BarTuneTests');
     fs.mkdirSync(path.dirname(testBin), { recursive: true });
     fs.writeFileSync(testBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -190,7 +188,6 @@ test('export-coverage.sh fails visibly when test binary, profdata, or LCOV outpu
       (err) => err.status !== 0 && /profdata/i.test(err.stderr),
     );
 
-    // 3. Empty LCOV output
     fs.writeFileSync(profdata, 'mock-profdata');
     const mockBin = createMockBinDir(tmp, '  exit 0');
     assert.throws(

@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Diff-scoped mutation check for Swift sources and XCTest suites.
-
-For each guard, if, early return, or standalone call added under Sources/
-between --base and --head (capped at --max-mutants), deletes that statement,
-rebuilds tests incrementally, and runs the test methods added or changed in
-the diff. Fails if any mutant survives or if a killing test fails to kill the
-mutant consistently across --flaky-reruns isolated runs.
-"""
 
 from __future__ import annotations
 
@@ -24,6 +16,11 @@ from typing import Sequence
 
 EXEMPT_PATTERN = re.compile(
     r"//\s*mutation-exempt:\s*(?P<reason>.+?)\s*(?:,|—|-)\s*expires\s+(?P<expires>\d{4}-\d{2}-\d{2})\s*,\s*approved by\s+(?P<approver>@[A-Za-z0-9_-]+)\s*$"
+)
+EXEMPT_FORM = "// mutation-exempt: <reason>, expires YYYY-MM-DD, approved by @TrigrD3"
+EXEMPT_HINT = (
+    f"ask @TrigrD3 to mark the line {EXEMPT_FORM} "
+    "(reason: 80 characters or fewer, no comma; Sources/ only)"
 )
 XCTEST_FAILED_PATTERN = re.compile(
     r"Test Case '-\[BarTuneTests\.(\w+) (\w+)\]' failed"
@@ -126,7 +123,7 @@ TYPE_DECL_KEYWORDS = frozenset({"struct", "class", "enum", "protocol", "extensio
 
 @dataclass(frozen=True)
 class Token:
-    kind: str  # 'ident', 'punct', 'op', 'string', 'other'
+    kind: str
     value: str
     start: int
     end: int
@@ -137,7 +134,7 @@ class Token:
 @dataclass(frozen=True)
 class CandidateMutant:
     file: str
-    kind: str  # 'guard', 'if', 'early_return', 'standalone_call'
+    kind: str
     start_line: int
     end_line: int
     start_offset: int
@@ -178,13 +175,12 @@ class ClassInfo:
 
 
 def tokenize_swift(source: str) -> list[Token]:
-    """Tokenizes Swift code while skipping comments and string interiors."""
     tokens: list[Token] = []
     n = len(source)
     i = 0
     line = 1
     line_start = 0
-    interp_stack: list[int] = []  # paren depth inside \(...) interpolations
+    interp_stack: list[int] = []
 
     def advance_char(idx: int) -> tuple[int, int, int]:
         nonlocal line, line_start
@@ -310,7 +306,6 @@ def tokenize_swift(source: str) -> list[Token]:
             i = j
             continue
 
-        # Multi-char operators
         matched_op = None
         for op in ("??", "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "<<", ">>"):
             if source.startswith(op, i):
@@ -354,9 +349,8 @@ def find_matching_paren(tokens: Sequence[Token], open_idx: int) -> int | None:
 
 
 def compute_token_depths(tokens: Sequence[Token]) -> list[tuple[int, int, int, bool]]:
-    """Returns (brace_depth, paren_depth, bracket_depth, is_code_block) before each token."""
     depths: list[tuple[int, int, int, bool]] = []
-    brace_stack: list[bool] = []  # True if code block, False if type/decl block
+    brace_stack: list[bool] = []
     paren = 0
     bracket = 0
 
@@ -372,7 +366,6 @@ def compute_token_depths(tokens: Sequence[Token]) -> list[tuple[int, int, int, b
         elif tok.value == "]":
             bracket = max(0, bracket - 1)
         elif tok.value == "{":
-            # Determine if this '{' opens a type declaration (struct/class/enum/protocol/extension/actor)
             is_type_block = False
             lookback = idx - 1
             while lookback >= 0 and tokens[lookback].value not in ("{", "}", ";"):
@@ -406,7 +399,6 @@ def compute_token_depths(tokens: Sequence[Token]) -> list[tuple[int, int, int, b
 def check_exemption(
     lines: Sequence[str], start_line: int, file_path: str
 ) -> tuple[bool, ExemptionError | None]:
-    """Checks same-line and immediately preceding comment lines for // mutation-exempt:."""
     candidate_lines: list[int] = [start_line]
     cursor = start_line - 1
     while cursor >= 1:
@@ -428,7 +420,7 @@ def check_exemption(
                 ExemptionError(
                     file_path,
                     line_no,
-                    f"{file_path}:{line_no}: malformed // mutation-exempt: comment; expected '// mutation-exempt: <reason>, expires YYYY-MM-DD, approved by @<handle>'",
+                    f"{file_path}:{line_no}: malformed // mutation-exempt: comment; expected '{EXEMPT_FORM}'",
                 ),
             )
         reason = match.group("reason").strip()
@@ -479,9 +471,7 @@ def is_statement_start(tokens: Sequence[Token], depths: Sequence[tuple[int, int,
     if prev.value in ("{", ";"):
         return True
     if prev.value == "}":
-        # '}' closed a sub-block or statement; new statement unless continuation like .map / ) / ,
         return tok.value not in (".", "(", "[")
-    # Must be on a new line at the block's own paren/bracket depth
     if tok.line == prev.line:
         return False
     if prev.value in ("(", "[", "{"):
@@ -494,7 +484,6 @@ def is_statement_start(tokens: Sequence[Token], depths: Sequence[tuple[int, int,
         return False
     if tok.value == "." or (tok.kind == "op" and tok.value in ("&&", "||", "??", "?", ":")):
         return False
-    # Check that current token is at the enclosing block's paren/bracket depth (same as the opening '{')
     for j in range(idx - 1, -1, -1):
         jb, jp, jbr, _ = depths[j]
         if tokens[j].value == "{" and jb == brace - 1:
@@ -517,7 +506,6 @@ def statement_end_index(
     depths: Sequence[tuple[int, int, int, bool]],
     start_idx: int,
 ) -> int:
-    """Finds the inclusive last token index of a simple expression/return statement."""
     base_brace, base_paren, base_bracket, _ = depths[start_idx]
     idx = start_idx
     while idx + 1 < len(tokens):
@@ -528,7 +516,6 @@ def statement_end_index(
             return idx + 1
         if nxt.value == "}" and nxt_brace == base_brace and nxt_paren == base_paren and nxt_bracket == base_bracket:
             return idx
-        # If next token is on a new line at the base depth and is not a continuation:
         if (
             nxt.line > cur.line
             and nxt_brace == base_brace
@@ -539,7 +526,6 @@ def statement_end_index(
                 idx += 1
                 continue
             if cur.value in ("(", "[", "{", ",", ":", "return"):
-                # 'return' alone on a line ends if next token starts a statement at same indent/depth
                 if cur.value == "return" and nxt.value in NON_CALL_START_KEYWORDS | {"}", "case", "default"}:
                     return idx
                 if cur.value == "return" and nxt.line > cur.line:
@@ -553,7 +539,6 @@ def statement_end_index(
                 idx += 1
                 continue
             return idx
-        # Check same-line statement boundaries after '}'
         if cur.value == "}" and nxt_brace == base_brace and nxt_paren == base_paren and nxt_bracket == base_bracket:
             if nxt.value not in (".", "(", "[", "else", "catch", ")"):
                 return idx
@@ -566,7 +551,6 @@ def find_guard_end_index(
     depths: Sequence[tuple[int, int, int, bool]],
     guard_idx: int,
 ) -> tuple[int, bool] | None:
-    """Returns (end_token_idx, has_binding) for a guard statement."""
     base_brace, base_paren, base_bracket, _ = depths[guard_idx]
     has_binding = False
     idx = guard_idx + 1
@@ -591,7 +575,6 @@ def find_if_span(
     depths: Sequence[tuple[int, int, int, bool]],
     if_idx: int,
 ) -> tuple[int, int, int | None, bool, bool] | None:
-    """Returns (open_brace_idx, close_brace_idx, else_idx_or_none, has_binding, is_availability)."""
     base_brace, base_paren, base_bracket, _ = depths[if_idx]
     has_binding = False
     is_availability = False
@@ -613,7 +596,6 @@ def find_if_span(
                     return None
                 last_open_brace = idx
                 last_close_brace = close_idx
-                # Look at token after close_idx to see if condition continued (e.g. trailing closure)
                 after = close_idx + 1
                 if after < len(tokens) and tokens[after].value == "else":
                     return last_open_brace, last_close_brace, after, has_binding, is_availability
@@ -641,13 +623,11 @@ def is_early_return(
     nxt_brace, _, _, _ = depths[nxt]
     if nxt_brace == base_brace and nxt_tok.value not in ("}", "case", "default"):
         return True
-    # Also an early return if it ends a single-branch `if` block followed by more statements in the outer block.
     if nxt_tok.value == "}" and nxt_brace == base_brace:
         after = nxt + 1
         if after < len(tokens) and tokens[after].value != "else":
             after_brace, _, _, _ = depths[after]
             if after_brace == base_brace - 1 and tokens[after].value not in ("}", "case", "default"):
-                # Confirm the enclosing block was an `if` (not a `func` or `else`)
                 for j in range(start_idx - 1, -1, -1):
                     if tokens[j].value == "{" and depths[j][0] == base_brace - 1:
                         if j > 0 and tokens[j - 1].value == "else":
@@ -669,7 +649,6 @@ def is_single_expr_function_body(
     start_idx: int,
     end_idx: int,
 ) -> bool:
-    """True when statement is the sole expression in a non-void function or closure (possible implicit return)."""
     base_brace = depths[start_idx][0]
     prev_tok = tokens[start_idx - 1] if start_idx > 0 else None
     nxt_tok = tokens[end_idx + 1] if end_idx + 1 < len(tokens) else None
@@ -679,7 +658,6 @@ def is_single_expr_function_body(
         for j in range(start_idx - 1, -1, -1):
             if tokens[j].value == "{" and depths[j][0] == base_brace - 1:
                 if prev_tok and prev_tok.value == "{":
-                    # Trailing closure `{ foo() }` (preceded by `)` or identifier on call, not `if`/`else`/`for`/`do`/`func`)
                     if j > 0 and tokens[j - 1].value not in ("else", "do") and tokens[j - 1].kind != "ident":
                         return True
                 for k in range(j - 1, max(-1, j - 30), -1):
@@ -692,7 +670,6 @@ def is_single_expr_function_body(
 
 
 def line_span_offsets(source: str, start_line: int, end_line: int) -> tuple[int, int]:
-    """Returns byte/char offsets [start, end) covering full lines start_line..end_line (1-based)."""
     line_starts = [0]
     for i, ch in enumerate(source):
         if ch == "\n":
@@ -712,13 +689,12 @@ def extract_mutants_for_file(
     source: str,
     added_lines: set[int],
 ) -> tuple[list[CandidateMutant], list[ExemptionError]]:
-    """Extracts candidate mutants and exemption errors for a Swift source file."""
     lines = source.splitlines()
     tokens = tokenize_swift(source)
     depths = compute_token_depths(tokens)
     mutants: list[CandidateMutant] = []
     errors: list[ExemptionError] = []
-    covered_ranges: list[tuple[int, int]] = []  # (start_line, end_line) already mutated as a block
+    covered_ranges: list[tuple[int, int]] = []
 
     def is_inside_covered(line_no: int) -> bool:
         return any(s <= line_no <= e for s, e in covered_ranges)
@@ -738,7 +714,6 @@ def extract_mutants_for_file(
 
         base_brace, base_paren, base_bracket, _ = depths[idx]
 
-        # 1. guard
         if tok.kind == "ident" and tok.value == "guard":
             res = find_guard_end_index(tokens, depths, idx)
             if res is None:
@@ -770,7 +745,6 @@ def extract_mutants_for_file(
             idx = end_idx + 1
             continue
 
-        # 2. if condition
         if tok.kind == "ident" and tok.value == "if":
             prev_tok = tokens[idx - 1] if idx > 0 else None
             if prev_tok and prev_tok.value in ("=", "return", "else", "(", ",", ":"):
@@ -806,11 +780,9 @@ def extract_mutants_for_file(
                             statement_preview=lines[tok.line - 1].strip(),
                         )
                     )
-                    # If the if-body only contains one return/call, cover it so we don't duplicate
                     if end_line - tok.line <= 3:
                         covered_ranges.append((tok.line, end_line))
                 elif not has_binding:
-                    # Replace condition between 'if' and '{' with 'false'
                     cond_start = tokens[idx + 1].start
                     cond_end = tokens[open_b].start
                     cond_chunk = source[cond_start:cond_end]
@@ -830,7 +802,6 @@ def extract_mutants_for_file(
             idx += 1
             continue
 
-        # 3. early return
         if tok.kind == "ident" and tok.value == "return":
             end_idx = statement_end_index(tokens, depths, idx)
             if is_early_return(tokens, depths, idx, end_idx, base_brace):
@@ -858,7 +829,6 @@ def extract_mutants_for_file(
             idx = end_idx + 1
             continue
 
-        # 4. standalone call
         if tok.kind == "directive" or (tok.kind == "ident" and tok.value in NON_CALL_START_KEYWORDS):
             idx += 1
             continue
@@ -905,7 +875,6 @@ def extract_mutants_for_file(
 
 
 def parse_diff_changed_lines(diff_text: str) -> dict[str, set[int]]:
-    """Parses `git diff -U0` into {rel_path: set_of_head_line_numbers}."""
     changed: dict[str, set[int]] = {}
     current_file: str | None = None
     hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -927,7 +896,6 @@ def parse_diff_changed_lines(diff_text: str) -> dict[str, set[int]]:
             start = int(m.group(1))
             count = int(m.group(2)) if m.group(2) is not None else 1
             if count == 0:
-                # Deletion-only hunk: map to the line after deletion in head
                 changed.setdefault(current_file, set()).add(max(1, start))
             else:
                 changed.setdefault(current_file, set()).update(range(start, start + count))
@@ -935,7 +903,6 @@ def parse_diff_changed_lines(diff_text: str) -> dict[str, set[int]]:
 
 
 def parse_diff_added_lines(diff_text: str) -> dict[str, set[int]]:
-    """Parses `git diff -U0` into {rel_path: set_of_added_line_numbers} (count > 0)."""
     added: dict[str, set[int]] = {}
     current_file: str | None = None
     hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -964,14 +931,13 @@ def parse_diff_added_lines(diff_text: str) -> dict[str, set[int]]:
 def parse_test_file_structure(
     source: str,
 ) -> tuple[list[ClassInfo], list[TestMethodInfo], list[HelperMethodInfo]]:
-    """Finds XCTestCase classes/extensions and their test/helper methods."""
     tokens = tokenize_swift(source)
     classes: list[ClassInfo] = []
     test_methods: list[TestMethodInfo] = []
     helper_methods: list[HelperMethodInfo] = []
 
     brace_depth = 0
-    class_stack: list[tuple[ClassInfo, int]] = []  # (info, opening_brace_depth)
+    class_stack: list[tuple[ClassInfo, int]] = []
 
     i = 0
     n = len(tokens)
@@ -983,7 +949,6 @@ def parse_test_file_structure(
         if tok.kind == "ident" and tok.value in ("class", "extension") and brace_depth == 0:
             if i + 1 < n and tokens[i + 1].kind == "ident":
                 cls_name = tokens[i + 1].value
-                # Find '{'
                 j = i + 2
                 is_test_case = tok.value == "extension"
                 while j < n and tokens[j].value != "{":
@@ -1004,7 +969,6 @@ def parse_test_file_structure(
         ):
             if i + 1 < n and tokens[i + 1].kind == "ident":
                 func_name = tokens[i + 1].value
-                # Find opening '{' of func body (skipping '->' types)
                 j = i + 2
                 paren = 0
                 bracket = 0
@@ -1029,7 +993,6 @@ def parse_test_file_structure(
                             test_methods.append(TestMethodInfo(cls_name, func_name, tok.line, tokens[close_b].line))
                         else:
                             helper_methods.append(HelperMethodInfo(cls_name, func_name, tok.line, tokens[close_b].line))
-                        # Jump past func body
                         i = close_b + 1
                         continue
 
@@ -1046,7 +1009,6 @@ def discover_target_tests(
     repo_root: Path,
     changed_test_lines: dict[str, set[int]],
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
-    """Returns (direct_methods, extra_helper_caller_methods, whole_classes) for changed test files."""
     direct_methods: set[tuple[str, str]] = set()
     helper_callers: set[tuple[str, str]] = set()
     whole_classes: set[str] = set()
@@ -1177,7 +1139,6 @@ def run_selected_tests(
 
 
 def sample_mutants(mutants: list[CandidateMutant], max_mutants: int) -> list[CandidateMutant]:
-    """Caps candidate mutants at max_mutants, prioritizing guard > if/early_return > standalone_call."""
     if len(mutants) <= max_mutants:
         return mutants
 
@@ -1308,7 +1269,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     selected = sample_mutants(all_mutants, args.max_mutants)
-    # Keep remaining candidates as backups if any selected mutant fails to compile.
     selected_set = set(selected)
     backups = [m for m in all_mutants if m not in selected_set]
 
@@ -1329,7 +1289,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(
             f"error: {first.file}:{first.start_line}: deleting \"{first.statement_preview}\" "
             f"has no added or changed tests to kill it; add a test that fails without it, "
-            f"or mark the line // mutation-exempt: <reason>, expires YYYY-MM-DD, approved by @<handle>",
+            f"or {EXEMPT_HINT}",
             file=sys.stderr,
         )
         return 1
@@ -1348,7 +1308,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     base_output = base_test_res.stdout + base_test_res.stderr
     executed = parse_executed_count(base_output)
     if executed == 0 and target_methods:
-        # Fallback to enclosing classes if method-level filter matched nothing
         whole_classes = sorted({cls for cls, _ in target_methods} | set(whole_classes))
         target_methods = []
         target_desc = ", ".join(f"{cls}/*" for cls in whole_classes)
@@ -1361,7 +1320,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: baseline target tests failed or executed 0 tests (executed={executed})", file=sys.stderr)
         return 1
 
-    # Track active file restoration on signal / exception
     active_backup: tuple[Path, str] | None = None
 
     def restore_active() -> None:
@@ -1413,8 +1371,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if m_test.returncode == 0:
                 msg = (
                     f'{mutant.file}:{mutant.start_line}: deleting "{mutant.statement_preview}" '
-                    f"leaves {target_desc} green; make a test fail without it, or mark the line "
-                    f"// mutation-exempt: <reason>, expires YYYY-MM-DD, approved by @<handle>"
+                    f"leaves {target_desc} green; make a test fail without it, or {EXEMPT_HINT}"
                 )
                 print(f"  [SURVIVOR] {msg}")
                 survivors.append(msg)

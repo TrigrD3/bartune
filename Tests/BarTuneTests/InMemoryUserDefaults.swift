@@ -1,11 +1,5 @@
 import Foundation
 
-/// In-memory `UserDefaults` substitute for isolated unit tests.
-///
-/// Using `UserDefaults(suiteName: ...)` with per-test UUIDs causes `cfprefsd` to persist
-/// an empty plist file in `~/Library/Preferences/` even after
-/// `removePersistentDomain(forName:)`. This subclass keeps all values in memory so test
-/// runs never touch `~/Library/Preferences` or `defaults domains`.
 final class InMemoryUserDefaults: UserDefaults {
     private let lock = NSLock()
     private var storage: [String: Any] = [:]

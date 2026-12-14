@@ -71,7 +71,6 @@ final class MenuBarPetSpritesTests: XCTestCase {
         XCTAssertNotEqual(lightBytes, darkBytes)
         XCTAssertNotEqual(darkBytes, flippedBytes)
 
-        // Verify exact horizontal mirror on every row.
         let w = MenuBarPetSprites.pixelWidth
         let h = MenuBarPetSprites.pixelHeight
         for y in 0..<h {
@@ -98,7 +97,6 @@ final class MenuBarPetSpritesTests: XCTestCase {
         }
         XCTAssertEqual(shapes.count, MenuBarPetParticleKind.allCases.count)
 
-        // The sleep z and dust follow the menu bar's appearance; the second note takes each pet's colour.
         for kind in [MenuBarPetParticleKind.sleepZ, .dust] {
             let light = try rgbaBytes(from: XCTUnwrap(MenuBarPetSprites.renderParticleImage(kind: kind, character: .cat, isDarkAppearance: false)))
             let dark = try rgbaBytes(from: XCTUnwrap(MenuBarPetSprites.renderParticleImage(kind: kind, character: .cat, isDarkAppearance: true)))
@@ -176,7 +174,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertEqual(reduced.behavior, .sleeping)
         XCTAssertEqual(reduced.pose, .sleep)
 
-        // Wake up with live sound, then stay silent past silenceSleepDelay (1.5 s) -> sleeps again.
         let awake = engine.advance(
             dt: 0.1,
             input: MenuBarPetInput(
@@ -199,7 +196,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertEqual(last.pose, .sleep)
     }
 
-    /// A song for live-audio tests: beats every 0.5 s, a quiet verse, then the drop into a loud chorus at `dropAt`.
     private func song(at seconds: Double, dropAt: Double = 6) -> VisualizerLevels {
         let beatCount = UInt32(seconds * 2)
         let loudness: Float = seconds < dropAt ? 0.15 : 0.9
@@ -242,21 +238,17 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertTrue(Set(states.filter { $0.behavior == .sprinting }.map(\.pose)).contains(.dash))
         XCTAssertTrue(Set(states.filter { $0.behavior == .chilling }.map(\.pose)).isSuperset(of: [.blink, .walkA]))
 
-        // Jams headbang both ways; the cat's drop trick is a full backflip.
         let jamTilts = states.filter { $0.behavior == .jamming }.map(\.rotationZ)
         XCTAssertGreaterThan(jamTilts.max() ?? 0, 0.1)
         XCTAssertLessThan(jamTilts.min() ?? 0, -0.1)
         let tricks = states.filter { $0.behavior == .trick }
         XCTAssertGreaterThan(tricks.map { abs($0.rotationZ) }.max() ?? 0, .pi)
-        // Each trick crouches, then leaps; beat hops land with a squash.
         XCTAssertLessThan(tricks.first?.scaleY ?? 1, 0.9)
         XCTAssertGreaterThan(tricks.map(\.hopOffsetY).max() ?? 0, 3)
         XCTAssertGreaterThan(states.filter { $0.behavior == .jamming }.map(\.scaleX).max() ?? 0, 1.15)
-        // A loud jam pops a fresh sparkle every fourth beat.
         XCTAssertTrue(states.contains { state in
             state.behavior == .jamming && (0..<3).contains { state.particles[$0]?.kind == .sparkle && (state.particles[$0]?.age ?? 1) < 0.04 }
         })
-        // Sprints are at least the 6 s cooldown apart; chilling looks both ways.
         let sprintStarts = zip(states, states.dropFirst()).enumerated()
             .filter { $1.0.behavior != .sprinting && $1.1.behavior == .sprinting }
             .map { Double($0.offset) / 30 }
@@ -264,7 +256,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertTrue(zip(sprintStarts, sprintStarts.dropFirst()).allSatisfy { $1 - $0 >= 6 }, "\(sprintStarts)")
         XCTAssertEqual(Set(states.filter { $0.behavior == .chilling }.map(\.facingLeft)), [false, true])
 
-        // Chills only in the quiet verse; sprints lean into the run.
         let sprintLean = states.filter { $0.behavior == .sprinting }.map { abs($0.rotationZ) }.max() ?? 0
         XCTAssertGreaterThan(sprintLean, 0.15)
         let kinds = Set(states.flatMap { state in (0..<3).compactMap { state.particles[$0]?.kind } })
@@ -280,7 +271,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertTrue(verse.contains { $0.behavior == .chilling }, "quiet verse should chill")
         XCTAssertFalse(verse.contains { $0.behavior == .trick || $0.behavior == .sprinting })
 
-        // The drop at 6 s fires a trick within a beat; the 3 s cooldown keeps the next 2 s of chorus trick-free.
         let afterDrop = Array(states.suffix(from: 6 * 15))
         let trickStart = afterDrop.firstIndex { $0.behavior == .trick }
         XCTAssertNotNil(trickStart)
@@ -301,7 +291,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         }
         _ = engine.advance(dt: 0.05, input: input(0))
         let start = engine.beatCountTotal
-        // The gated beat counter never moves; a rising bass pulse is the only beat signal.
         _ = engine.advance(dt: 0.3, input: input(0.9))
         XCTAssertEqual(engine.beatCountTotal, start + 1)
         _ = engine.advance(dt: 0.05, input: input(0.9))
@@ -383,11 +372,8 @@ final class MenuBarPetEngineTests: XCTestCase {
         func peakWalkHop(_ states: [MenuBarPetRenderState]) -> CGFloat {
             states.filter { $0.behavior == .walking }.map(\.hopOffsetY).max() ?? 0
         }
-        // The frog hops along on every stride; the cat barely bobs.
         XCTAssertGreaterThan(peakWalkHop(frog), peakWalkHop(cat) + 1)
-        // The slime squashes hardest on landing.
         XCTAssertGreaterThan(slime.map(\.scaleX).max() ?? 0, (cat.map(\.scaleX).max() ?? 0) + 0.05)
-        // The duck waddles while sprinting; the slime rolls forward where the cat flips backward.
         let duckSway = duck.filter { $0.behavior == .sprinting }.map(\.rotationZ)
         XCTAssertGreaterThan((duckSway.max() ?? 0) - (duckSway.min() ?? 0), 0.3)
         XCTAssertTrue(duck.contains { $0.behavior == .trick && $0.pose == .hype }, "duck hovers with flapping wings")
@@ -398,7 +384,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         }
         XCTAssertGreaterThan(firstFlipDirection(cat), 0)
         XCTAssertLessThan(firstFlipDirection(slime), 0)
-        // The dog sprints fastest.
         func sprintSpeed(_ states: [MenuBarPetRenderState]) -> CGFloat {
             zip(states, states.dropFirst())
                 .filter { $0.behavior == .sprinting && $1.behavior == .sprinting && $0.facingLeft == $1.facingLeft }
@@ -424,7 +409,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertGreaterThan(peak(tight), 22)
         XCTAssertLessThanOrEqual(peak(tight), 24.001)
 
-        // Notes rise over the head on a roomy bar, and come off the shoulder on a 24 pt bar.
         func firstNote(_ states: [MenuBarPetRenderState]) -> (MenuBarPetRenderState, MenuBarPetParticle)? {
             for state in states {
                 for slot in 0..<3 {
@@ -582,7 +566,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertTrue(sawRightward)
         XCTAssertTrue(sawLeftward)
 
-        // Enter crossingNotch on a 2-segment track, then switch to 1-segment track -> recovers cleanly.
         let twoSeg = MenuBarWalkTrack(
             windowFrame: CGRect(x: 0, y: 945, width: 300, height: 37),
             segments: [
@@ -604,7 +587,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         let petWidth = MenuBarWalkTrack.spriteSize.width
         let margin = MenuBarWalkTrack.blockedFrameMargin
 
-        // Non-notched 1440x900 with standard left lyrics pill (38 ..< 604.8).
         let leftLyrics = CGRect(x: 38, y: 877, width: 566.8, height: 22)
         let nonNotchedBlocked = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
@@ -618,7 +600,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertEqual(rightOnly.minX, leftLyrics.maxX + margin, accuracy: 0.001)
         XCTAssertEqual(rightOnly.maxX, 1440 - petWidth - MenuBarWalkTrack.trailingEdgeInset, accuracy: 0.001)
 
-        // Middle blocked pill splits a non-notched bar into two walkable segments.
         let middleLyrics = CGRect(x: 400, y: 877, width: 300, height: 22)
         let splitTrack = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
@@ -634,8 +615,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertEqual(splitLeft.maxX, middleLyrics.minX - margin - petWidth, accuracy: 0.001)
         XCTAssertEqual(splitRight.minX, middleLyrics.maxX + margin, accuracy: 0.001)
 
-        // Sliver narrower than petWidth * 2 is dropped when a wider segment exists.
-        // Left space is [38, 66 - 8 = 58] -> width 20 (fits petWidth=18, but < 36), right space is wide.
         let sliverLeftTrack = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
             visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
@@ -647,8 +626,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         let sliverOnly = try XCTUnwrap(sliverLeftTrack.segments.first)
         XCTAssertEqual(sliverOnly.minX, 266 + margin, accuracy: 0.001)
 
-        // Sliver strictly narrower than petWidth is always dropped, while a single [petWidth, petWidth * 2) fallback survives.
-        // Left space [38, 48] = 10 pt (< 18 -> dropped); right space [1404, 1428] = 24 pt (18 <= 24 < 36 -> fallback kept).
         let narrowFallbackTrack = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
             visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
@@ -661,7 +638,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertEqual(narrowOnly.minX, 1404, accuracy: 0.001)
         XCTAssertEqual(narrowOnly.maxX, 1428 - petWidth, accuracy: 0.001)
 
-        // Zero walkable space when blocked frame covers the whole menu bar.
         let fullyBlocked = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
             visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
@@ -671,7 +647,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         )
         XCTAssertTrue(fullyBlocked.segments.isEmpty)
 
-        // Empty or vertically non-overlapping (other display) blocked frames are ignored.
         let ignoredBlocked = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
             visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
@@ -685,7 +660,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         )
         XCTAssertEqual(ignoredBlocked.segments, nonNotchedTrack.segments)
 
-        // Notched display with full left-of-notch lyrics pill keeps only right-of-notch segment.
         let notchedFullLeft = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
             visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 945),
@@ -697,7 +671,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         let notchedRightOnly = try XCTUnwrap(notchedFullLeft.segments.first)
         XCTAssertGreaterThan(notchedRightOnly.minX, 862)
 
-        // Notched display with narrower lyrics pill keeps both the gap before the notch and right-of-notch.
         let notchedPartialLeft = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
             visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 945),
@@ -712,7 +685,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertLessThan(notchedGap.maxX, 650)
         XCTAssertGreaterThan(notchedRight.minX, 862)
 
-        // Secondary monitor with non-zero screenFrame.minX maps screen coords into local window coords.
         let secondaryBlocked = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 1440, y: 0, width: 1440, height: 900),
             visibleFrame: CGRect(x: 1440, y: 0, width: 1440, height: 876),
@@ -729,7 +701,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         let petWidth = MenuBarWalkTrack.spriteSize.width
         let margin = MenuBarWalkTrack.blockedFrameMargin
 
-        // Single right-hand segment beside left lyrics pill.
         let leftLyrics = CGRect(x: 38, y: 877, width: 566, height: 22)
         let rightTrack = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
@@ -763,7 +734,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertTrue(sawLeftward)
         XCTAssertTrue(bouncedOffLyricsBoundary)
 
-        // Two segments separated by a blocked lyrics pill in the middle: hops never enter the blocked range.
         let centerLyrics = CGRect(x: 200, y: 877, width: 220, height: 22)
         let splitTrack = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 640, height: 900),
@@ -802,14 +772,12 @@ final class MenuBarPetEngineTests: XCTestCase {
         let petWidth = MenuBarWalkTrack.spriteSize.width
         let margin = MenuBarWalkTrack.blockedFrameMargin
 
-        // Walk pet into the left region while lyrics are hidden.
         var engine = MenuBarPetEngine()
         for _ in 0..<40 {
             _ = engine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: nonNotchedTrack))
         }
         XCTAssertLessThan(engine.x, 300)
 
-        // Lyrics appear over the pet -> immediate relocation clear of the lyrics pill on dt = 0.
         let leftLyrics = CGRect(x: 38, y: 877, width: 566, height: 22)
         let blockedTrack = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
@@ -821,7 +789,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         let relocated = engine.advance(dt: 0, input: MenuBarPetInput(isPlaying: true, track: blockedTrack))
         XCTAssertGreaterThanOrEqual(relocated.x, leftLyrics.maxX + margin - 0.001)
 
-        // Lyrics widen further while paused/sleeping -> sleeping pet still relocates clear of lyrics.
         let widerLyrics = CGRect(x: 38, y: 877, width: 760, height: 22)
         let widerBlockedTrack = MenuBarWalkTrack.make(
             screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
@@ -834,7 +801,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertEqual(sleepingRelocated.behavior, .sleeping)
         XCTAssertGreaterThanOrEqual(sleepingRelocated.x, widerLyrics.maxX + margin - 0.001)
 
-        // Nearest-segment selection when lyrics split a bar around the pet's current X.
         var splitEngine = MenuBarPetEngine()
         let singleNearRight = MenuBarWalkTrack(
             windowFrame: CGRect(x: 0, y: 876, width: 1440, height: 24),
@@ -854,7 +820,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertEqual(splitEngine.segmentIndex, 1)
         XCTAssertEqual(nearest.x, 660, accuracy: 0.001)
 
-        // Pet already inside the second segment stays put without jumping when a split occurs to its left.
         var stayEngine = MenuBarPetEngine()
         _ = stayEngine.advance(
             dt: 0,
@@ -870,7 +835,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertEqual(stayEngine.segmentIndex, 1)
         XCTAssertEqual(stayed.x, 900, accuracy: 0.001)
 
-        // Mid-crossing recovery when the destination segment vanishes due to newly appeared lyrics.
         let twoSeg = MenuBarWalkTrack(
             windowFrame: CGRect(x: 0, y: 945, width: 600, height: 37),
             segments: [
@@ -892,7 +856,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertEqual(recovered.behavior, .walking)
         XCTAssertGreaterThanOrEqual(recovered.x, 300)
 
-        // Zero walkable space hides pet cleanly (opacity 0, sleeping) and recovers when space returns.
         let emptyTrack = MenuBarWalkTrack(
             windowFrame: CGRect(x: 0, y: 876, width: 1440, height: 24),
             segments: []
@@ -901,7 +864,6 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertEqual(hidden.opacity, 0)
         XCTAssertEqual(hidden.behavior, .sleeping)
 
-        // Restoring full track when lyrics hide allows walking back into the left region.
         let restored = engine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: nonNotchedTrack))
         XCTAssertEqual(restored.opacity, 1)
         XCTAssertEqual(restored.behavior, .wakingUp)
@@ -1002,7 +964,6 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         XCTAssertEqual(view.lastRenderState, state)
 
         let darkContents = view.spriteLayer.contents as AnyObject?
-        // Calling apply again with the exact same pose/appearance hits the sprite cache.
         view.apply(character: .slime, renderState: state)
         XCTAssertIdentical(darkContents, view.spriteLayer.contents as AnyObject?)
 
@@ -1026,7 +987,6 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         var particleContents: [AnyObject] = []
         for _ in 0..<900 {
             let state = view.tick(dt: 1.0 / 30.0, input: MenuBarPetInput(isPlaying: true, track: track, character: .cat))
-            // The layer's own frame (bounds through scale and rotation) is exactly the engine's clamped extent.
             let drawn = view.spriteLayer.frame
             XCTAssertEqual(drawn.minX, state.spriteFrame.minX, accuracy: 0.01)
             XCTAssertEqual(drawn.minY, state.spriteFrame.minY, accuracy: 0.01)
@@ -1053,7 +1013,6 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         XCTAssertTrue(sawParticle)
         XCTAssertEqual(view.particleLayers.map(ObjectIdentifier.init), originalLayers)
         XCTAssertEqual(view.layer?.sublayers?.count, 4)
-        // Cached particle images: one per kind seen, not one per frame.
         XCTAssertLessThanOrEqual(particleContents.count, MenuBarPetParticleKind.allCases.count)
     }
 
@@ -1087,12 +1046,10 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         XCTAssertEqual(panel.level, MenuBarPetWindowController.petWindowLevel)
         XCTAssertFalse(controller.isTimerRunning)
 
-        // Enabling pet while playing starts timer and renders sprite.
         state.showMenuBarPet = true
         await waitUntil { controller.isTimerRunning }
         XCTAssertEqual(controller.hostView?.currentCharacter, .dog)
 
-        // Stepping live animation reads from visualizerLevels when live.
         state.visualizerMotion = .reactsToMusic
         state.visualizerAudioStatus = .live
         state.visualizerLevels.append([VisualizerFrame(
@@ -1104,7 +1061,6 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         XCTAssertNotEqual(controller.hostView?.lastRenderState?.behavior, .sleeping)
         XCTAssertGreaterThan(controller.hostView?.engine.fastEnergy ?? 0, 0)
 
-        // Switching to a notched screen via notification updates currentTrack to 2 segments.
         screenMetrics = MenuBarPetWindowController.PetScreenMetrics(
             frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
             visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 945),
@@ -1114,13 +1070,11 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         appCenter.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         await waitUntil { controller.currentTrack.segments.count == 2 }
 
-        // Reduce Motion stops timer and puts pet to sleep.
         reduceMotion = true
         workspaceCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         await waitUntil { !controller.isTimerRunning }
         XCTAssertEqual(controller.hostView?.lastRenderState?.pose, .sleep)
 
-        // Restore motion, then simulate fullscreen (non-notched, zero menu bar height) -> hides pet.
         reduceMotion = false
         workspaceCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         await waitUntil { controller.isTimerRunning }
@@ -1134,14 +1088,12 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         XCTAssertTrue(MenuBarPetWindowController.isFullscreenHidden(hideInFullscreen: true, screen: screenMetrics))
         XCTAssertFalse(MenuBarPetWindowController.isFullscreenHidden(hideInFullscreen: false, screen: screenMetrics))
 
-        // Nil screen metrics uses safe fallback track.
         let fallback = MenuBarPetWindowController.computeTrack(screen: nil)
         XCTAssertEqual(fallback.segments.count, 1)
 
         controller.tearDown()
         XCTAssertFalse(controller.isTimerRunning)
 
-        // After tearDown, screen notifications no longer reposition the track.
         screenMetrics = MenuBarPetWindowController.PetScreenMetrics(
             frame: NSRect(x: 0, y: 0, width: 1920, height: 1080),
             visibleFrame: NSRect(x: 0, y: 0, width: 1920, height: 1056)
@@ -1191,7 +1143,6 @@ final class MenuBarPetIntegrationTests: XCTestCase {
             reduceMotionProvider: { false }
         )
 
-        // Starts immediately clear of the visible lyrics pill.
         XCTAssertEqual(pet.blockedLyricsFrame, initialOverlayFrame)
         let blockedMinX = try XCTUnwrap(pet.currentTrack.segments.first?.minX)
         XCTAssertEqual(blockedMinX, initialOverlayFrame.maxX + MenuBarWalkTrack.blockedFrameMargin, accuracy: 0.001)
@@ -1199,12 +1150,10 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(initialPetX, blockedMinX - 0.001)
         XCTAssertTrue(pet.isTimerRunning)
 
-        // Updating with the identical blocked frame is a no-op (zero redundant screen lookups).
         let queriesBeforeNoOp = screenQueryCount
         pet.updateBlockedLyricsFrame(initialOverlayFrame)
         XCTAssertEqual(screenQueryCount, queriesBeforeNoOp)
 
-        // OverlayWindowController deduplicates redundant frame publications when nothing changed.
         var overlayPublishCount = 0
         let existingCallback = overlay.onVisibleOverlayFrameChange
         overlay.onVisibleOverlayFrameChange = { frame in
@@ -1214,18 +1163,15 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         overlay.refreshVisibility()
         XCTAssertEqual(overlayPublishCount, 0)
 
-        // Turning Show Lyrics OFF frees the full menu bar.
         state.isEnabled = false
         await waitUntil { pet.blockedLyricsFrame == nil }
         XCTAssertEqual(pet.currentTrack.segments.first?.minX ?? -1, MenuBarWalkTrack.appleLogoInset, accuracy: 0.001)
 
-        // Turning Show Lyrics ON immediately moves the pet clear of the lyrics pill again.
         state.isEnabled = true
         await waitUntil { pet.blockedLyricsFrame == initialOverlayFrame }
         let relocatedX = try XCTUnwrap(pet.hostView?.lastRenderState?.x)
         XCTAssertGreaterThanOrEqual(relocatedX, initialOverlayFrame.maxX + MenuBarWalkTrack.blockedFrameMargin - 0.001)
 
-        // Resizing the display updates overlay bounds and propagates dynamically to the pet controller.
         screenFrame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
         visibleFrame = NSRect(x: 0, y: 0, width: 1920, height: 1056)
         overlay.repositionPanel()
@@ -1238,18 +1184,15 @@ final class MenuBarPetIntegrationTests: XCTestCase {
             accuracy: 0.001
         )
 
-        // Zero walkable space hides the pet and stops its timer instead of overlapping lyrics.
         pet.updateBlockedLyricsFrame(NSRect(x: 0, y: 1056, width: 1920, height: 24))
         XCTAssertTrue(pet.currentTrack.segments.isEmpty)
         XCTAssertFalse(pet.isTimerRunning)
         XCTAssertFalse(MenuBarPetWindowController.shouldDisplayPet(showMenuBarPet: true, isHiddenByFullscreen: false, hasWalkableSpace: false))
 
-        // Clearing the full-bar block restores visibility and timer.
         pet.updateBlockedLyricsFrame(nil)
         XCTAssertFalse(pet.currentTrack.segments.isEmpty)
         XCTAssertTrue(pet.isTimerRunning)
 
-        // Tearing down detaches from overlay callbacks.
         pet.tearDown()
         state.isEnabled = false
         await assertStaysTrue(for: .milliseconds(50)) { pet.blockedLyricsFrame == nil }
@@ -1273,7 +1216,6 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         XCTAssertTrue(host.isTimerRunning)
         let firstTimer = try XCTUnwrap(host.timer)
 
-        // A second update while already animating reuses the existing timer instead of recreating it.
         host.update(animatedProps)
         XCTAssertIdentical(host.timer, firstTimer)
         host.layout()
@@ -1294,7 +1236,6 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         XCTAssertEqual(host.frameInterval, 1.0 / 30.0, accuracy: 0.0001)
         let fullRateTimer = try XCTUnwrap(host.timer)
 
-        // Low CPU mode restarts the preview at the menu bar pet's 15 fps.
         host.update(MenuBarPetPreviewView(
             character: .duck,
             isAnimating: true,

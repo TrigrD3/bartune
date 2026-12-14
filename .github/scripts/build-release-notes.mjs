@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-/**
- * Builds human-readable GitHub Release notes for a BarTune stable release by combining
- * each merged PR's `## Release note` or plain-language `## Summary` (falling back to
- * `## What changed and why` or the commit body) with an Install/Upgrade guide, the full list of merged PRs, and the
- * compare link from the previous stable `v*` tag.
- */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -20,9 +14,6 @@ const CATEGORY_ORDER = [
 const VERSION_BUMP_RE = /^chore(?:\(build\))?:\s*(?:bump version|release)\b/i;
 const CONVENTIONAL_RE = /^([a-z]+)(?:\([^)]+\))?(!)?:\s*(.+)$/i;
 
-/**
- * Extracts the plain-language text of a markdown `## <Heading>` section, stripping HTML comments.
- */
 export function extractMarkdownSection(body, heading) {
   if (!body || typeof body !== 'string') return '';
   const lines = body.replace(/\r\n/g, '\n').split('\n');
@@ -50,11 +41,7 @@ export function extractMarkdownSection(body, heading) {
     .trim();
 }
 
-/**
- * Extracts a concise, user-facing description from a PR body or commit body.
- */
 export function extractReleaseSummary({ body, commitBody } = {}) {
-  // An explicit release note wins: maintainers edit it on a merged PR when a later PR made the Summary stale.
   const fromReleaseNote = extractMarkdownSection(body, 'Release note');
   if (fromReleaseNote) {
     return fromReleaseNote
@@ -91,7 +78,6 @@ export function extractReleaseSummary({ body, commitBody } = {}) {
 }
 
 function collapseParagraphs(markdown) {
-  // Keep the first paragraph (or bullet list block) so release highlights stay scannable.
   const blocks = markdown
     .split(/\n{2,}/)
     .map((block) => block.trim())
@@ -135,10 +121,6 @@ export function isIgnoredForRelease(labels = []) {
 const STALE_CHECK_IGNORED_RE = /(^|\/)Tests\/|\.md$/;
 const STALE_SURVIVAL_RATIO = 0.5;
 
-/**
- * Lists PR entries most of whose added source lines (tests and Markdown ignored) no longer exist
- * at the release ref: a later PR in the same release rewrote them, so the note may be stale.
- */
 export function findPossiblyStaleNotes(entries) {
   return entries
     .filter((entry) => entry.number && !isIgnoredForRelease(entry.labels) && !isVersionBumpEntry(entry.title))
@@ -150,9 +132,6 @@ export function formatStaleNoteWarning({ number, addedLines, survivingLines }) {
   return `::warning title=Release note may be stale::Only ${survivingLines} of the ${addedLines} source lines #${number} added survive in this release, so a later PR rewrote it. Check its note, and add a "## Release note" section to #${number} to correct it.`;
 }
 
-/**
- * Renders complete release notes markdown from structured inputs.
- */
 export function renderReleaseNotes({
   version,
   tag,
@@ -241,7 +220,6 @@ export function findPreviousStableTag(currentTag, currentRef = 'HEAD') {
   return tags[0] || '';
 }
 
-/** Source lines a commit added, per file (tests, Markdown and binary files ignored). */
 function listAddedSourceLines(sha) {
   const added = new Map();
   for (const line of git(['show', '--numstat', '--format=', sha]).split('\n')) {
@@ -252,7 +230,6 @@ function listAddedSourceLines(sha) {
   return added;
 }
 
-/** Sets each entry's addedLines and survivingLines (its added lines git blame still attributes to it at currentRef). */
 function measureLineSurvival(entries, currentRef) {
   const entryBySha = new Map();
   const files = new Set();
@@ -276,7 +253,7 @@ function measureLineSurvival(entries, currentRef) {
         stdio: ['ignore', 'pipe', 'ignore'],
       });
     } catch {
-      continue; // Deleted by currentRef: none of its lines survive.
+      continue;
     }
     for (const match of blame.matchAll(/^([0-9a-f]{40}) \d+ \d+/gm)) {
       const entry = entryBySha.get(match[1]);
@@ -387,7 +364,6 @@ async function main() {
   const entries = await collectReleaseEntries({ repo, previousTag, currentRef, token });
   const markdown = renderReleaseNotes({ version, tag, previousTag, repo, entries });
 
-  // Workflow commands go to stdout, unless stdout carries the notes themselves.
   const warn = outputPath ? console.log : console.error;
   for (const stale of findPossiblyStaleNotes(entries)) warn(formatStaleNoteWarning(stale));
 

@@ -3,7 +3,6 @@ set -euo pipefail
 
 APP_NAME="BarTune"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# Verification builds (.agents/skills/verify-bartune) package a debug copy beside the installed app with these.
 BUNDLE_ID="${BARTUNE_BUNDLE_ID:-com.arya.BarTune}"
 BUILD_CONFIGURATION="${BARTUNE_BUILD_CONFIGURATION:-release}"
 APP_BUNDLE="${BARTUNE_APP_BUNDLE:-$SCRIPT_DIR/$APP_NAME.app}"
@@ -16,7 +15,6 @@ if ! BASE_VERSION="$(tr -d '[:space:]' < "$SCRIPT_DIR/VERSION")" || [[ -z "$BASE
     echo "error: cannot read the app version from $SCRIPT_DIR/VERSION" >&2
     exit 1
 fi
-# Versions from main count commits since the last stable tag, which a shallow clone cannot see.
 if [[ "$(git -C "$SCRIPT_DIR" rev-parse --is-shallow-repository 2>/dev/null)" == "true" ]]; then
     echo "error: shallow clone; run 'git fetch --unshallow --tags' so build.sh can count commits" >&2
     exit 1
@@ -26,13 +24,10 @@ GIT_COMMIT="$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null || echo un
 if [[ -n "$(git -C "$SCRIPT_DIR" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
     GIT_COMMIT="$GIT_COMMIT-dirty"
 fi
-# Stable releases (BARTUNE_RELEASE=1, set by release.yml for v* tags) carry VERSION. Every other build
-# follows the newest stable tag: vX.Y.Z plus N commits is X.Y.(Z+N), restarting when the next release is tagged.
 if [[ "${BARTUNE_RELEASE:-}" == "1" ]]; then
     VERSION="$BASE_VERSION"
     RELEASE_CHANNEL="stable"
 else
-    # Only plain vX.Y.Z tags count; v0.5.0-rc.1 and similar are skipped.
     LAST_TAG="$(git -C "$SCRIPT_DIR" tag --merged HEAD --list 'v*' --sort=-v:refname 2>/dev/null \
         | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | head -n 1 || true)"
     if [[ -z "$LAST_TAG" ]] && git -C "$SCRIPT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
@@ -105,8 +100,6 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# macOS ties permission grants to the signing certificate (or, ad hoc, to the
-# exact binary), so keep the certificate the installed app already carries.
 installed_cert_sha1() {
     local dir hash=""
     dir="$(mktemp -d)"

@@ -13,7 +13,6 @@ final class OverlayContrastTests: XCTestCase {
         return out
     }
 
-    /// `foreground` drawn over an opaque `backdrop`.
     private func composited(_ foreground: NSColor, over backdrop: NSColor) -> NSColor {
         let a = foreground.alphaComponent
         return NSColor(
@@ -28,7 +27,6 @@ final class OverlayContrastTests: XCTestCase {
         XCTAssertEqual(ContrastRatio.ratio(.black, .white), 21, accuracy: 0.01)
         XCTAssertEqual(ContrastRatio.ratio(.white, .black), 21, accuracy: 0.01)
         XCTAssertEqual(ContrastRatio.ratio(.white, .white), 1, accuracy: 0.0001)
-        // #767676 is the lightest gray that passes 4.5:1 on white.
         let gray = NSColor(srgbRed: 118.0 / 255, green: 118.0 / 255, blue: 118.0 / 255, alpha: 1)
         XCTAssertEqual(ContrastRatio.ratio(gray, .white), 4.54, accuracy: 0.01)
     }
@@ -55,7 +53,6 @@ final class OverlayContrastTests: XCTestCase {
     }
 
     func testAlbumAccentReachesTextContrastOnlyWithIncreaseContrast() throws {
-        // A yellow accent as the extractor tunes it: saturated and bright.
         let colors = ExtractedAlbumColors(
             accentR: 0.92, accentG: 0.85, accentB: 0.2,
             backdropR: 0.2, backdropG: 0.18, backdropB: 0.05

@@ -46,7 +46,7 @@ final class LyricsTranslatorTests: XCTestCase {
         XCTAssertEqual(state.currentText, "おはよう")
 
         state.setTranslatedLines(translated)
-        XCTAssertEqual(state.currentText, "おはよう") // Toggle is off by default
+        XCTAssertEqual(state.currentText, "おはよう")
 
         state.translateLyrics = true
         XCTAssertEqual(state.currentText, "Good morning")
@@ -130,8 +130,6 @@ final class LyricsTranslatorTests: XCTestCase {
             let url = try XCTUnwrap(request.url)
             let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let query = components?.queryItems?.first(where: { $0.name == "q" })?.value ?? ""
-            // Batches run concurrently, so pick the failing request by content, not arrival order:
-            // the 1-line trailing batch fails with 503 the first time only.
             if query == "linea 25", stubState.nextCall() == 1 {
                 let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil))
                 return (Data(), response)
@@ -191,8 +189,6 @@ final class LyricsTranslatorTests: XCTestCase {
         let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
         let stubState = StubState()
 
-        // Each batch stays blocked until its worker is cancelled, then answers in full. A request that
-        // is never cancelled fails instead of succeeding, so a slow runner can't start the 5th batch early.
         let translator = LyricsTranslator(diskCache: diskCache) { request in
             stubState.recordCall()
             let deadline = Date().addingTimeInterval(10)
@@ -210,7 +206,6 @@ final class LyricsTranslatorTests: XCTestCase {
             return (Data(json.utf8), response)
         }
 
-        // 5 batches of 25 lines: 4 start at once, the 5th only after one of them finishes.
         let source = (0..<125).map { LyricLine(id: $0, timestamp: Double($0), duration: 1.0, text: "linea \($0)") }
         let trackId = "spotify:track:cancel"
         let cacheKey = LyricsTranslator.cacheKey(trackId: trackId, targetLanguage: .english, lines: source)
@@ -235,7 +230,6 @@ final class LyricsTranslatorTests: XCTestCase {
             .appendingPathComponent("BarTuneTranslatorWordTimingTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        // The first batch (25 lines) translates; the second batch (1 line) fails.
         let translator = LyricsTranslator(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
             let url = try XCTUnwrap(request.url)
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?
@@ -284,7 +278,6 @@ final class LyricsTranslatorTests: XCTestCase {
             .appendingPathComponent("BarTuneTranslatorJapaneseFallbackTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        // Every batch fails, so the translator hands back the source lines unchanged.
         let translator = LyricsTranslator(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
             let url = try XCTUnwrap(request.url)
             let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil))
@@ -317,7 +310,6 @@ final class LyricsTranslatorTests: XCTestCase {
         XCTAssertEqual(state.activeLine?.text, "こんにちは世界", "A failed translation must fall back to the source lines")
         XCTAssertEqual(state.activeLine?.words, source[0].words)
 
-        // Audio sync shifts the source timing; the fallback must survive it.
         state.applyAudioSyncedLines(source.map {
             LyricLine(id: $0.id, timestamp: $0.timestamp + 0.5, duration: $0.duration, text: $0.text, words: $0.words)
         })
@@ -387,7 +379,6 @@ final class LyricsTranslatorTests: XCTestCase {
             LyricLine(id: 1, timestamp: 8.0, duration: 3.5, text: "二"),
         ]
 
-        // Case 1: translation arrives before audio alignment
         let state = LyricsState(userDefaults: ud)
         state.romanizeJapanese = false
         state.romanizeChinese = false
@@ -407,7 +398,6 @@ final class LyricsTranslatorTests: XCTestCase {
         XCTAssertEqual(state.activeLine?.timestamp, 8.0)
         XCTAssertEqual(state.activeLine?.duration, 3.5)
 
-        // Case 2: translation arrives after audio alignment (e.g. cached or in-flight with old timestamps)
         let stateAfter = LyricsState(userDefaults: ud)
         stateAfter.romanizeJapanese = false
         stateAfter.romanizeChinese = false
@@ -460,8 +450,6 @@ final class LyricsTranslatorTests: XCTestCase {
         state.updatePlayback(isPlaying: true, position: 8.5)
         XCTAssertEqual(state.currentText, "Transcribed line")
 
-        // A later alignment restoring the original text must restore the genuine translation,
-        // not display the earlier replacement fallback as if it were a translation.
         let restored = [
             LyricLine(id: 0, timestamp: 1.0, duration: 4.0, text: "一"),
             LyricLine(id: 1, timestamp: 8.0, duration: 3.0, text: "二"),
@@ -485,7 +473,6 @@ final class LyricsTranslatorTests: XCTestCase {
             LyricLine(id: 1, timestamp: 5.0, duration: 3.0, text: "Two"),
         ]
 
-        // Timing-only change while translation was in flight must still apply the translation.
         let timingOnly = [
             LyricLine(id: 0, timestamp: 1.5, duration: 3.5, text: "一"),
             LyricLine(id: 1, timestamp: 6.0, duration: 3.5, text: "二"),
@@ -501,7 +488,6 @@ final class LyricsTranslatorTests: XCTestCase {
         XCTAssertEqual(state.currentText, "Two")
         XCTAssertEqual(state.activeLine?.timestamp, 6.0)
 
-        // Text replacement while translation was in flight must be rejected.
         let replaced = [
             LyricLine(id: 0, timestamp: 1.5, duration: 3.5, text: "一"),
             LyricLine(id: 1, timestamp: 6.0, duration: 3.5, text: "Transcribed line"),
@@ -516,8 +502,6 @@ final class LyricsTranslatorTests: XCTestCase {
         stateStale.updatePlayback(isPlaying: true, position: 6.5)
         XCTAssertEqual(stateStale.currentText, "Transcribed line")
     }
-
-    // MARK: - On-device translation
 
     private final class CallCounter: @unchecked Sendable {
         private let lock = NSLock()
@@ -609,8 +593,6 @@ final class LyricsTranslatorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let googleCalls = CallCounter()
         let onDeviceCalls = CallCounter()
-        // The stub blocks until the batch is really cancelled, so the only way a Google request
-        // can follow it is through the Task.isCancelled check in LyricsTranslator.translateBatch.
         let translator = makeTranslator(cacheDirectory: tempDir, googleCalls: googleCalls) { _, _ in
             onDeviceCalls.increment()
             try await Task.sleep(nanoseconds: 30_000_000_000)
@@ -620,7 +602,6 @@ final class LyricsTranslatorTests: XCTestCase {
         let task = Task {
             await translator.translate(lines: onDeviceSource, trackId: "t:cancel", targetLanguage: .korean)
         }
-        // Bounded so a regression that never reaches the stub fails instead of hanging.
         let deadline = Date().addingTimeInterval(10)
         while onDeviceCalls.value == 0 && Date() < deadline {
             await Task.yield()
@@ -688,8 +669,6 @@ final class LyricsTranslatorTests: XCTestCase {
         XCTAssertEqual(googleCalls.value, 0)
     }
 
-    // MARK: - On-device routing rule (LyricsTranslator.onDeviceSource)
-
     func testOnDeviceSourceDetectsADifferentLanguage() {
         let source = LyricsTranslator.onDeviceSource(for: ["사랑해", "너를 원해"], target: .english)
         XCTAssertEqual(source?.languageCode, "ko")
@@ -746,7 +725,6 @@ final class LyricsTranslatorTests: XCTestCase {
         let translator = makeTranslator(cacheDirectory: tempDir, googleCalls: googleCalls) { texts, _ in
             texts.map { "DEVICE:\($0)" }
         }
-        // 26 lines: two 25-line-chunk batches that run in order on the on-device path.
         let source = (0..<26).map { LyricLine(id: $0, timestamp: Double($0), duration: 1.0, text: "linea \($0)") }
         let expected = (0..<26).map { "DEVICE:linea \($0)" }
 

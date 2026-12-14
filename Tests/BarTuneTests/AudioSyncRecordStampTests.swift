@@ -25,7 +25,6 @@ final class AudioSyncRecordStampTests: XCTestCase {
             let record = Self.record(trackId: "track-\(version)-\(model ?? "none")", algorithmVersion: version, alignmentModel: model)
             let data = try savedBytes(of: record)
 
-            // The byte search relies on `JSONEncoder`'s compact output.
             XCTAssertNotNil(data.range(of: Data(#""algorithmVersion":\#(version)"#.utf8)), "\(version) \(model ?? "nil")")
             XCTAssertEqual(record.stamp, AudioSyncRecordStamp(algorithmVersion: version, alignmentModel: model))
             XCTAssertEqual(AudioSyncRecordStamp(encodedRecord: data), record.stamp, "\(version) \(model ?? "nil")")
@@ -49,7 +48,6 @@ final class AudioSyncRecordStampTests: XCTestCase {
     }
 
     func testStampReadsARecordBodyThatIsNotJSON() {
-        // JSONDecoder rejects this body, so the test fails if the byte search is swapped for decoding (#401).
         let body = Data(#"not json {{ "alignmentModel":"gpu" ]] "algorithmVersion":3 trailing"#.utf8)
 
         XCTAssertEqual(AudioSyncRecordStamp(encodedRecord: body), AudioSyncRecordStamp(algorithmVersion: 3, alignmentModel: "gpu"))
@@ -148,7 +146,6 @@ final class AudioSyncRecordStampTests: XCTestCase {
         )
     }
 
-    /// Saves through the cache, so the bytes are the ones the app writes.
     private func savedBytes(of record: AudioSyncedLyricsRecord) throws -> Data {
         let cache = AudioSyncedLyricsCache(directory: tempDir)
         cache.save(record)

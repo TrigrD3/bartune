@@ -2,8 +2,6 @@ import AppKit
 @testable import BarTune
 import XCTest
 
-/// Without a Dock icon, opening BarTune again (Finder, Spotlight, `open -a`) is the only way back in
-/// besides the menu bar icon, so it must show Settings.
 @MainActor
 final class ReopenOpensSettingsTests: XCTestCase {
     func testReopeningBarTuneShowsSettingsWhetherOrNotWindowsAreVisible() {

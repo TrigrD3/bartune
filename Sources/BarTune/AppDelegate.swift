@@ -4,7 +4,6 @@ import os
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
-    /// Interpolated track clock vs player position on every poll; `scripts/playback-clock-report.py` summarizes it.
     private static let clockLogger = Logger(subsystem: "com.arya.BarTune", category: "playback-clock")
     private let state: LyricsState
     private let spotifyMonitor: SpotifyMonitor
@@ -25,12 +24,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var lastFetchedLines: [LyricLine] = []
     private var customLyricsGeneration: [String: Int] = [:]
 
-    /// Reads a track's custom lyrics off the main actor; tests replace it to hold a read open.
     var customLyricsReader: @Sendable (String, CustomLyricsStore) async -> [LyricLine]? = { trackId, store in
         await Task.detached(priority: .userInitiated) { store.load(trackId: trackId)?.lines }.value
     }
 
-    /// A custom-lyrics read handed to `resolvedAction`: `.read(nil)` means the read found no record.
     private enum CustomLinesRead {
         case read([LyricLine]?)
         case notRead
@@ -49,7 +46,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var colorTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
 
-    /// The last lyrics retry delay repeats until lyrics load or the track changes.
     init(
         state: LyricsState? = nil,
         spotifyMonitor: SpotifyMonitor? = nil,
@@ -405,8 +401,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         self.statusItem = item
     }
 
-    /// Windows get ⌘, ⌘Q ⌘W ⌘M, and text fields ⌘Z, ⌘X, ⌘C, ⌘V and ⌘A, only through main-menu items;
-    /// an accessory app never shows this menu.
     static func makeMainMenu() -> NSMenu {
         let appMenu = NSMenu(title: "BarTune")
         appMenu.addItem(withTitle: "Settings…", action: #selector(AppDelegate.openSettings), keyEquivalent: ",")
@@ -456,7 +450,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             fetchTask?.cancel()
             translateTask?.cancel()
             colorTask?.cancel()
-            // Playback often ends here with the track, so its last lines still need the audio heard so far.
             audioSyncManager.handleTrackChanged()
             state.audioSyncStatus = .idle
             state.setTrack(nil, lyrics: [])
@@ -524,7 +517,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func loadLyrics(for track: TrackInfo) async {
-        // Apply Custom lyrics immediately when selected, without waiting for network fetch.
         let initialGeneration = customLyricsGeneration[track.id]
         let initialCustomLines = await readCustomLines(for: track.id)
         let resolvedInitialGeneration = customLyricsGeneration[track.id]
@@ -546,10 +538,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                   !(track.id.hasPrefix("browser:") && !state.browserMusicEnabled)
             else { return }
             guard let lyrics = lookup else {
-                // A provider failed transiently (e.g. offline), so retry while this track stays current.
                 if retries == 0 {
-                    // Meanwhile show a cached audio sync record, as a confirmed miss would.
-                    // Reread only if custom lyrics may have been saved/deleted while the lookup ran.
                     let currentCustomLines = (customLyricsGeneration[track.id] == resolvedInitialGeneration && initialGeneration == resolvedInitialGeneration)
                         ? initialCustomLines
                         : await readCustomLines(for: track.id)
@@ -580,7 +569,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Rereads when a save or delete for this track lands mid-read, so a stale file never wins.
     private func readCustomLines(for trackId: String) async -> [LyricLine]? {
         while true {
             let generation = customLyricsGeneration[trackId]
@@ -614,7 +602,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         switch action {
         case let .useDefault(lines), let .useCustom(lines):
             state.setTrack(track, lyrics: lines, isCustom: action == .useCustom(lines))
-            // The previous track's tail finalizer may still be saving, so end only the live session.
             audioSyncManager.stopLiveSession()
             state.audioSyncStatus = action.skippedSyncStatus(audioSyncEngine: state.audioSyncEngine) ?? .idle
             state.refreshActiveLineForCurrentPosition()
@@ -797,7 +784,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// True while a translation for `trackId`/`targetLang` still belongs to the current track.
     private func isCurrentTranslationTrack(_ trackId: String, _ targetLang: TranslationLanguage) -> Bool {
         lastFetchedTrackId == trackId
             && state.translationLanguage == targetLang
@@ -839,7 +825,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         state.offsetSeconds = 0.0
     }
 
-    /// Asks before discarding the pending track's saved audio sync; tests replace it.
     var confirmResyncAudio: (String) -> Bool = { message in
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
@@ -861,7 +846,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         SettingsView.resyncAudioIfTrackMatches(pendingTrackId: pendingTrack.id, in: state)
     }
 
-    /// The menu bar offset header; Custom lyrics ignore the offset, so it reads Off rather than a stale value.
     static func offsetMenuTitle(offset: Double, showsCustomLyrics: Bool) -> String {
         if showsCustomLyrics { return "Lyrics Offset: Off for Custom Lyrics" }
         let sign = offset > 0 ? "+" : ""
@@ -883,7 +867,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         lyricTimingEditorController?.show()
     }
 
-    /// Shows the Settings window; tests replace it.
     lazy var showSettings: () -> Void = { [weak self] in
         self?.settingsController?.show()
     }
@@ -892,7 +875,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         showSettings()
     }
 
-    /// Opening BarTune again (Finder, Spotlight, `open -a`) shows Settings, since the app has no Dock icon.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         openSettings()
         return false

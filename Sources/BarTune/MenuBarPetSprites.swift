@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 
-/// Playable pixel-art companions that walk across the menu bar and jam to the beat.
 enum MenuBarPetCharacter: String, CaseIterable, Identifiable, Sendable {
     case cat
     case dog
@@ -22,7 +21,6 @@ enum MenuBarPetCharacter: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Animation poses shared by every menu bar pet character.
 enum MenuBarPetPose: String, CaseIterable, Sendable {
     case sleep
     case walkA
@@ -30,15 +28,11 @@ enum MenuBarPetPose: String, CaseIterable, Sendable {
     case beatLeft
     case beatRight
     case hype
-    /// Eyes closed: blinks on a walk, grooms while chilling, and the first frame of waking up.
     case blink
-    /// Low, stretched stride for sprints and pounces.
     case dash
-    /// Limbs tucked or spread for leaps, flips, and notch crossings.
     case air
 }
 
-/// Code-baked 18x16 pixel-art sprite tables and RGBA CGImage renderer with adaptive Light/Dark outlines.
 enum MenuBarPetSprites {
     struct RGBA: Equatable, Sendable {
         let r: UInt8
@@ -116,7 +110,6 @@ enum MenuBarPetSprites {
         }
     }
 
-    /// Renders an 18x16 RGBA CGImage directly from the character's static pixel grid.
     static func renderImage(
         character: MenuBarPetCharacter,
         pose: MenuBarPetPose,
@@ -132,7 +125,6 @@ enum MenuBarPetSprites {
         )
     }
 
-    /// Renders a 6x6 particle icon, tinted with the character's palette where the icon uses it.
     static func renderParticleImage(
         kind: MenuBarPetParticleKind,
         character: MenuBarPetCharacter,
@@ -248,8 +240,6 @@ enum MenuBarPetSprites {
         case .slime: return slimeGrid(for: pose)
         }
     }
-
-    // MARK: - Cat (Orange Tabby / Bongo Cat)
 
     private static func catGrid(for pose: MenuBarPetPose) -> [String] {
         switch pose {
@@ -427,8 +417,6 @@ enum MenuBarPetSprites {
         }
     }
 
-    // MARK: - Dog (Shiba Inu)
-
     private static func dogGrid(for pose: MenuBarPetPose) -> [String] {
         switch pose {
         case .sleep:
@@ -604,8 +592,6 @@ enum MenuBarPetSprites {
             ]
         }
     }
-
-    // MARK: - Duck (Sunny Yellow Duck)
 
     private static func duckGrid(for pose: MenuBarPetPose) -> [String] {
         switch pose {
@@ -783,8 +769,6 @@ enum MenuBarPetSprites {
         }
     }
 
-    // MARK: - Frog (Leafy Green Frog)
-
     private static func frogGrid(for pose: MenuBarPetPose) -> [String] {
         switch pose {
         case .sleep:
@@ -960,8 +944,6 @@ enum MenuBarPetSprites {
             ]
         }
     }
-
-    // MARK: - Slime (Juicy Sky-Cyan Jelly)
 
     private static func slimeGrid(for pose: MenuBarPetPose) -> [String] {
         switch pose {

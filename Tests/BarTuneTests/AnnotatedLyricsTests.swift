@@ -133,7 +133,6 @@ final class AnnotatedLyricsFetchTests: XCTestCase {
 
         let lines = await fetcher(exact: nil, search: nil, defaultStatusCode: 503).lookupLyrics(for: track)
         XCTAssertEqual(lines?.map(\.text), ["頭", "アイリスアウト"])
-        // Preserve the annotated disk entry so a later online play can still upgrade to plain lyrics.
         XCTAssertEqual(disk.load(trackId: track.id)?.map(\.text), cachedAnnotated.map(\.text))
     }
 

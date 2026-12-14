@@ -1,9 +1,6 @@
 #if DEBUG
 import Foundation
 
-/// Debug builds only: `BARTUNE_DEBUG_FIXTURE=<path to JSON>` replaces every player with one fixture track and
-/// seeds its lyrics into the lyrics cache, so the verify-bartune skill can drive the overlay and timing editor
-/// without sending AppleScript to the Spotify or Music the Mac's owner is listening to.
 struct DebugPlaybackFixture: Decodable, Sendable {
     static let environmentKey = "BARTUNE_DEBUG_FIXTURE"
     static let trackId = "spotify:track:bartune-debug-fixture"
@@ -12,9 +9,7 @@ struct DebugPlaybackFixture: Decodable, Sendable {
     let artist: String
     let album: String?
     let duration: Double
-    /// Seconds into the track at launch; playback advances in real time and loops at `duration`.
     let position: Double?
-    /// LRC, enhanced (`<mm:ss.xx>` word stamps) or plain.
     let lrc: String
 
     static func fromEnvironment(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Self? {
@@ -26,7 +21,6 @@ struct DebugPlaybackFixture: Decodable, Sendable {
         }
     }
 
-    /// The fixture plays in "Spotify"; Play/Pause pauses and resumes it, other transport commands do nothing.
     func monitorDependencies(
         now: @escaping @Sendable () -> PlaybackClock.Instant = { PlaybackClock.now() }
     ) -> SpotifyMonitor.Dependencies {
@@ -49,7 +43,6 @@ struct DebugPlaybackFixture: Decodable, Sendable {
         )
     }
 
-    /// What Spotify's AppleScript block returns, duration in milliseconds.
     func pollResult(elapsed: TimeInterval, isPlaying: Bool = true) -> String {
         let seconds = ((position ?? 0) + elapsed).truncatingRemainder(dividingBy: duration)
         return ["SPOTIFY", isPlaying ? "playing" : "paused", Self.trackId, title, artist, album ?? "", String(duration * 1000), String(seconds), ""]
@@ -60,7 +53,6 @@ struct DebugPlaybackFixture: Decodable, Sendable {
         cache.save(trackId: Self.trackId, lines: LRCParser.parse(lrc), title: title, artist: artist)
     }
 
-    /// The fixture's stand-in for analyzed audio: the same levels at the same time into listening, every run.
     static func visualizerLevels(at seconds: Double) -> VisualizerLevels {
         let bands = (0..<VisualizerLevels.bandCount).map { band -> Float in
             let offset = Double(band)
@@ -69,7 +61,7 @@ struct DebugPlaybackFixture: Decodable, Sendable {
             return Float(0.5 + 0.45 * wave)
         }
         let loudness: Double = 0.6 + 0.3 * sin(seconds)
-        let beat = max(0, seconds) * 2 // 120 bpm
+        let beat = max(0, seconds) * 2
         let beatCount = UInt32(beat.rounded(.down))
         let sinceBeat: Double = beat - Double(beatCount)
         let pulse = Float(exp(-sinceBeat * 4))
@@ -83,7 +75,6 @@ struct DebugPlaybackFixture: Decodable, Sendable {
     }
 }
 
-/// The fixture player's play/pause state: seconds played stop counting while it is paused.
 final class FixtureTransport: @unchecked Sendable {
     private let lock = NSLock()
     private var pausedAt: Double?
@@ -107,8 +98,6 @@ final class FixtureTransport: @unchecked Sendable {
     }
 }
 
-/// Feeds the visualizer `DebugPlaybackFixture.visualizerLevels` instead of tapping a player, so BarTune Dev
-/// never records the audio of the Spotify the Mac's owner is listening to.
 final class FixtureVisualizerCapture: VisualizerCapturing {
     static let frameInterval = 1.0 / 30
     private var timer: Timer?
@@ -121,7 +110,6 @@ final class FixtureVisualizerCapture: VisualizerCapturing {
             let levels = DebugPlaybackFixture.visualizerLevels(at: now - started)
             handlers.onFrames([VisualizerFrame(uptime: now, levels: levels, isAudible: true)])
         }
-        // Like a real tap, the start hands control back before the first sound arrives.
         await Task.yield()
         handlers.onFirstAudible()
     }

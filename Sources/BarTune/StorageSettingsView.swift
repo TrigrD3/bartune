@@ -1,11 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Settings → Storage. It observes only the cache stats, so playback updates to `LyricsState` don't redraw it (#401).
 struct StorageSettingsView: View {
     @ObservedObject var cacheStats: OfflineCacheStatsModel
     let cacheRemover: OfflineCacheRemover
-    /// Held unobserved: only `CacheLimitPicker` re-renders when `LyricsState` publishes.
     let state: LyricsState
     let cacheLimit: LyricsCacheLimit
 
@@ -48,7 +46,6 @@ struct StorageSettingsView: View {
         }
     }
 
-    /// Shown while any song is outdated, and kept while Outdated is selected so a refresh can't strand an empty list.
     static func showsSyncFilter(outdatedCount: Int, filter: CachedSongsFilter) -> Bool {
         outdatedCount > 0 || filter == .outdated
     }
@@ -60,8 +57,6 @@ struct StorageSettingsView: View {
     var body: some View {
         let songs = Self.filteredSongs(cachedSongs, query: cacheSearchQuery, showing: syncFilter)
         let outdatedCount = cachedSongs.filter { $0.syncState == .outdated }.count
-        // Lay out the controls in a non-scrolling VStack above a top-level List:
-        // nesting a List inside a grouped Form disables vertical scrolling on macOS (#409).
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Cache Summary")
@@ -177,7 +172,6 @@ struct StorageSettingsView: View {
                     }
                 }
 
-                // Own row: a segmented control gives every segment the widest label's width, too wide for the heading row.
                 if Self.showsSyncFilter(outdatedCount: outdatedCount, filter: syncFilter) {
                     Picker("Show", selection: $syncFilter) {
                         Text("All").tag(CachedSongsFilter.all)
@@ -194,7 +188,6 @@ struct StorageSettingsView: View {
                 } else if songs.isEmpty {
                     emptyListCard("No cached songs match the filter.")
                 } else {
-                    // Top-level List builds only the rows in view and keeps native vertical scrolling active.
                     List(songs) { song in
                         cachedSongRow(song)
                     }
@@ -215,7 +208,6 @@ struct StorageSettingsView: View {
         .sheet(item: $inspectingSong) { song in
             CachedSongFileSheet(song: song)
         }
-        // `actions:`/`message:` stay labeled: scripts/mutation-check.py reads `} message: {` as the end of a statement.
         .alert(
             "Clear Offline Cache?",
             isPresented: $showClearCacheConfirmation,
@@ -239,7 +231,6 @@ struct StorageSettingsView: View {
                 Button("Clear Audio Sync Cache", role: .destructive) {
                     let remover = cacheRemover
                     Task {
-                        // Deleting files off the main thread keeps Settings responsive on a large cache.
                         await Task.detached { await remover.removeAllAudioSync() }.value
                         refreshCacheStats()
                     }
@@ -382,9 +373,7 @@ enum CachedSongsFilter: Hashable {
     case outdated
 }
 
-/// A cached song's audio-sync badge. An unreadable record keeps the plain engine badge, since its state is unknown.
 struct CachedSongSyncBadge: View {
-    /// nil when the song has no audio-sync record.
     let state: AudioSyncCacheState?
 
     static func title(for state: AudioSyncCacheState) -> String {
@@ -426,7 +415,6 @@ struct CachedSongSyncBadge: View {
     }
 }
 
-/// The only part of Storage that observes `LyricsState`, so its publishes re-render just this picker.
 private struct CacheLimitPicker: View {
     @ObservedObject var state: LyricsState
     let onCacheChanged: @MainActor () -> Void

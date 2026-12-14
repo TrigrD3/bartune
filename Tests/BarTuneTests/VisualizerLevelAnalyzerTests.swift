@@ -24,8 +24,6 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         try XCTUnwrap(VisualizerLevelAnalyzer(sampleRate: sampleRate))
     }
 
-    // MARK: - Bands
-
     func testBassToneLightsTheLowBandAndLeavesTheTrebleDark() throws {
         let analyzer = try makeAnalyzer()
         let frames = analyzer.process(tone(50, windows: 30), firstSampleUptime: 10)
@@ -62,7 +60,6 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         let quiet = analyzer.process(silence(windows: 30), firstSampleUptime: 10 + 30 * windowSeconds)
         let firstFall = try XCTUnwrap(quiet.first)
         XCTAssertFalse(firstFall.isAudible)
-        // One window rises most of the way but falls only a little.
         XCTAssertGreaterThan(firstRise, 0.4)
         XCTAssertGreaterThan(firstFall.levels.bands[0], peak - 0.2)
         let settled = try XCTUnwrap(quiet.last).levels
@@ -92,20 +89,17 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         _ = analyzer.process(silence(windows: 5), firstSampleUptime: 10)
         var t = 10 + 5 * windowSeconds
 
-        // Mid-band snare/clap hit (~420 Hz) triggers a beat even without sub-bass.
         let hit1 = analyzer.process(tone(420, windows: 2), firstSampleUptime: t)
         t += 2 * windowSeconds
         XCTAssertEqual(hit1.first?.levels.beatCount, 1)
         XCTAssertEqual(hit1.first?.levels.beatPulse ?? 0, 1, accuracy: 1e-6)
 
-        // Short gap + second hit inside the 200 ms refractory window (~85 ms later) must not double-trigger.
         _ = analyzer.process(silence(windows: 2), firstSampleUptime: t)
         t += 2 * windowSeconds
         let blocked = analyzer.process(tone(420, windows: 2), firstSampleUptime: t)
         t += 2 * windowSeconds
         XCTAssertEqual(blocked.last?.levels.beatCount, 1)
 
-        // Wait past the 200 ms refractory gate (~256 ms of silence) -> beatPulse decays and next hit triggers.
         let decayed = analyzer.process(silence(windows: 12), firstSampleUptime: t)
         t += 12 * windowSeconds
         XCTAssertLessThan(try XCTUnwrap(decayed.last).levels.beatPulse, 0.35)
@@ -126,13 +120,11 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(totalBeats, 4)
         XCTAssertLessThanOrEqual(totalBeats, 16)
 
-        // Sampling every 3rd frame (~15 fps) still observes beat count steps.
         let sampled = stride(from: 0, to: counts.count, by: 3).map { counts[$0] }
         let observedSteps = zip(sampled, sampled.dropFirst()).filter { $0.1 > $0.0 }.count
         XCTAssertGreaterThanOrEqual(observedSteps, 4)
     }
 
-    /// Deterministic loudness-compressed broadband mix (pink-weighted bed, 120 BPM kicks, snares, mid melody, soft limiter).
     private func broadbandPopMix(windows: Int, gain: Float = 1.0, startWindow: Int = 0) -> [Float] {
         let count = windows * VisualizerLevelAnalyzer.windowSize
         let offset = startWindow * VisualizerLevelAnalyzer.windowSize
@@ -254,8 +246,6 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         XCTAssertGreaterThan(peakBand, 0.65)
     }
 
-    // MARK: - Windows and timestamps
-
     func testEachFullWindowBecomesAFrameStampedWithItsLastSample() throws {
         let analyzer = try makeAnalyzer()
         let size = VisualizerLevelAnalyzer.windowSize
@@ -272,7 +262,6 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         let analyzer = try makeAnalyzer()
         let size = VisualizerLevelAnalyzer.windowSize
         XCTAssertTrue(analyzer.process([Float](repeating: 0.1, count: 1000), firstSampleUptime: 100).isEmpty)
-        // A continuous buffer would complete the window; one arriving after a gap starts a new one.
         let afterGap = analyzer.process([Float](repeating: 0.1, count: size - 1000), firstSampleUptime: 105)
         XCTAssertTrue(afterGap.isEmpty)
         let completed = analyzer.process([Float](repeating: 0.1, count: 1000), firstSampleUptime: 105 + Double(size - 1000) / sampleRate)
@@ -297,7 +286,6 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         XCTAssertTrue(bins.allSatisfy { !$0.isEmpty })
         XCTAssertLessThan(bins[1].count, bins[6].count)
 
-        // A low sample rate stops the top band just under Nyquist.
         let low = VisualizerLevelAnalyzer.bandBins(sampleRate: 8000, windowSize: 1024, bandCount: 8)
         XCTAssertLessThanOrEqual(low.last?.upperBound ?? 0, 512)
         XCTAssertGreaterThan(low.last?.upperBound ?? 0, 480)
@@ -308,8 +296,6 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         XCTAssertEqual(VisualizerLevelAnalyzer.monoMix([[0.5, 0.25]]), [0.5, 0.25])
         XCTAssertEqual(VisualizerLevelAnalyzer.monoMix([]), [])
     }
-
-    // MARK: - Timeline
 
     private func frame(_ uptime: Double, _ level: Float) -> VisualizerFrame {
         VisualizerFrame(
@@ -343,8 +329,6 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         store.reset()
         XCTAssertNil(store.levels(at: 5.1))
     }
-
-    // MARK: - Poses
 
     func testBandGroupsTakeTheLoudestBandOfEachGroup() {
         let bands: [Float] = [0.1, 0.9, 0.2, 0.3, 0.8, 0.4, 0.5, 0.6]
@@ -388,7 +372,6 @@ final class VisualizerLevelAnalyzerTests: XCTestCase {
         let wavelength = VisualizerPose.waveLength(width: 20)
         XCTAssertEqual(points.last?.x ?? 0, 20 + wavelength, accuracy: 1e-6)
         XCTAssertEqual(points.map(\.y).max() ?? 0, 10, accuracy: 0.2)
-        // One cycle later the line repeats, so scrolling by a wavelength loops seamlessly.
         let oneCycleLater = try XCTUnwrap(points.firstIndex { abs($0.x - wavelength) < 1e-6 })
         XCTAssertEqual(points[0].y, points[oneCycleLater].y, accuracy: 1e-6)
         XCTAssertEqual(VisualizerPose.wavePointCount(width: 20), 21)

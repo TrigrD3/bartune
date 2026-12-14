@@ -155,7 +155,6 @@ final class LineTransitionTests: XCTestCase {
         let popLayer = try XCTUnwrap(scrollLayer.sublayers?.first { $0.animation(forKey: "popShadowOpacity") != nil })
         XCTAssertNotNil(popLayer.animation(forKey: "popTransform"), "words lift without Reduce Motion")
 
-        // Turning Reduce Motion on mid-line reschedules from the system notification.
         reduceMotion = true
         workspaceCenter.post(
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,

@@ -19,7 +19,6 @@ final class LyricsStatePerformanceTests: XCTestCase {
             LyricLine(id: 1, timestamp: 15.0, duration: 5.0, text: "Second line"),
         ]
         state.setTrack(track, lyrics: lines)
-        // Enter playing state on line 0
         state.updatePlayback(isPlaying: true, position: 10.2)
 
         var changeCount = 0
@@ -28,7 +27,6 @@ final class LyricsStatePerformanceTests: XCTestCase {
         }
         defer { cancellable.cancel() }
 
-        // Simulate 100 interpolation ticks within the same lyric line
         for step in 1...100 {
             let pos = 10.2 + Double(step) * 0.04
             state.updatePlayback(isPlaying: true, position: pos)

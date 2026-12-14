@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Summarizes BarTune's playback-clock log per track: how far the overlay's clock was from the
-player's reported position on each poll.
-
-    log stream --level debug --predicate 'subsystem == "com.arya.BarTune" AND category == "playback-clock"' > clock.log
-    python3 scripts/playback-clock-report.py clock.log
-"""
 
 import re
 import statistics
 import sys
 
+USAGE = """Summarizes BarTune's playback-clock log per track: how far the overlay's clock was from the
+player's reported position on each poll.
+
+    log stream --level debug --predicate 'subsystem == "com.arya.BarTune" AND category == "playback-clock"' > clock.log
+    python3 scripts/playback-clock-report.py clock.log
+"""
 SAMPLE = re.compile(r"clock track=(\S+) error_ms=(-?[\d.]+) rtt_ms=([\d.]+) reanchored=(\w+)")
 
 
@@ -50,5 +50,5 @@ def row(name, samples):
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit(__doc__)
+        sys.exit(USAGE)
     main(sys.argv[1])

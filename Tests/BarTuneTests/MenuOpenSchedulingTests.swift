@@ -1,14 +1,8 @@
 @testable import BarTune
 import XCTest
 
-/// #300: an open `NSMenu` moves the main run loop into
-/// `RunLoop.Mode.eventTracking`, so `.default`-only timers and
-/// `receive(on: RunLoop.main)` deliveries pause until the menu closes.
 @MainActor
 final class MenuOpenSchedulingTests: XCTestCase {
-    /// Spins the main run loop in the mode an open `NSMenu` tracks events in.
-    /// The first such spin in a fresh process can return without servicing
-    /// sources, so keep spinning until `condition` holds or `deadline` passes.
     private func spinInMenuTrackingMode(until condition: () -> Bool, deadline: Date) {
         while !condition(), Date() < deadline {
             RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(0.05))
@@ -49,7 +43,6 @@ final class MenuOpenSchedulingTests: XCTestCase {
         )
         XCTAssertEqual(interpolationTimer.timeInterval, 0.08, accuracy: 0.001)
 
-        // A menu tracks events with the main run loop in .eventTracking.
         let beforeTracking = updateCount
         spinInMenuTrackingMode(
             until: { updateCount > beforeTracking },

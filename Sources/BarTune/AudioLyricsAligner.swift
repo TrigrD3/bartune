@@ -35,21 +35,16 @@ struct OverlaySyncBadge: Equatable, Sendable {
 enum AudioSyncStatus: Equatable, Sendable {
     case idle
     case cached(AudioSyncEngine)
-    /// `resumesSavedSync`: this play fills in a sync saved by an earlier play. The label is set when the
-    /// play starts, so a first play reads Listening throughout and never flips to Syncing mid-song.
     case syncing(engine: AudioSyncEngine, alignedLines: Int, totalLines: Int, resumesSavedSync: Bool = false)
-    /// Lyrics Alignment stopped listening: another play would hear the same audio, so it can't lock more lines.
     case settled(engine: AudioSyncEngine, lockedLines: Int, totalLines: Int)
     case permissionRequired(String)
     case unavailable(String)
-    /// The song's lyric source overrides the enabled engine.
     case offForTrack(TrackLyricSource)
 
     static let processTapNoAudioWarning = AudioSyncStatus.permissionRequired(
         "No audio detected. Check player volume or System Audio Recording in Privacy & Security."
     )
 
-    /// No longer listening: the sync is as complete as the audio allows.
     var isFinished: Bool {
         switch self {
         case .cached, .settled: return true
@@ -114,9 +109,7 @@ struct RecognizedAudioWord: Equatable, Codable, Sendable {
     let startTime: Double
     let duration: Double
     let confidence: Double
-    /// Lyrics Alignment: the word's syllables when it has more than one; their texts spell `text`.
     var syllables: [Syllable]?
-    /// Lyrics Alignment: originating `LyricLine.id` from forced alignment so wide windows never steal adjacent lines' words.
     var sourceLineId: Int?
 
     var endTime: Double { startTime + max(0.04, duration) }
@@ -127,13 +120,10 @@ struct AudioAlignmentResult: Equatable, Sendable {
     let matchedLineCount: Int
     let matchedWordCount: Int
     let medianOffset: Double?
-    /// IDs of the lines whose timing came from recognized audio, in line order.
     var matchedLineIDs: [Int] = []
-    /// Lines shortened after their matched words ran well past the next expected row.
     var clampedRunawayLineIDs: Set<Int> = []
 }
 
-/// The two fields of a saved audio sync that decide whether it is outdated; playback and Settings → Storage share its rule.
 struct AudioSyncRecordStamp: Equatable, Sendable {
     private static let algorithmVersionKey = Data(#""algorithmVersion":"#.utf8)
     private static let alignmentModelKey = Data(#""alignmentModel":""#.utf8)
@@ -146,10 +136,7 @@ struct AudioSyncRecordStamp: Equatable, Sendable {
         self.alignmentModel = alignmentModel
     }
 
-    /// Reads the stamp from a record as `JSONEncoder` wrote it, by byte search rather than decoding its ~100 KB of lines (#401).
-    /// Its keys come in any order, so the whole record is searched; a quote inside lyric text is escaped and never matches.
     init(encodedRecord data: Data) {
-        // A record without the field predates it, as `AudioSyncedLyricsRecord.init(from:)` reads it.
         var algorithmVersion = 1
         if let key = data.range(of: Self.algorithmVersionKey) {
             let digits = data[key.upperBound...].prefix { (UInt8(ascii: "0") ... UInt8(ascii: "9")).contains($0) }
@@ -162,24 +149,18 @@ struct AudioSyncRecordStamp: Equatable, Sendable {
         self.init(algorithmVersion: algorithmVersion, alignmentModel: alignmentModel)
     }
 
-    /// True when an older algorithm, or another model than the known `activeModel`, produced the record.
     func needsRefresh(activeModel: String?) -> Bool {
         algorithmVersion < AudioSyncedLyricsRecord.currentAlgorithmVersion || (activeModel != nil && alignmentModel != activeModel)
     }
 }
 
-/// How a cached song's audio sync compares with the model and algorithm in use, as Settings → Storage shows it.
 enum AudioSyncCacheState: Equatable, Sendable {
     case upToDate
-    /// The next play with Audio Sync on re-syncs it.
     case outdated
-    /// The record could not be read, so its state is unknown.
     case unreadable
 }
 
 struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
-    /// Bump when an alignment accuracy improvement should transparently re-sync older cached
-    /// tracks on their next play (while still displaying the old cached alignment immediately).
     static let currentAlgorithmVersion = 3
 
     let trackId: String
@@ -190,21 +171,14 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
     let alignedLineIDs: [Int]?
     let sourceLineCount: Int?
     let lines: [LyricLine]
-    /// Words heard so far, so a later play can add to a partial sync instead of starting over.
     let heardWords: [RecognizedAudioWord]?
-    /// Lyrics Alignment: lines aligned confidently enough that later plays keep them as they are.
     let lockedLineIDs: [Int]?
-    /// Lyrics Alignment: unlocked lines whose audio was heard since the locked set last grew.
     let attemptedLineIDs: [Int]?
-    /// Lyrics Alignment: how many lines were locked when the play that saved this record began.
     let lockedAtPlayStart: Int?
-    /// Lyrics Alignment: lines newly locked during the play that saved this record.
     let newlyLockedLineIDs: [Int]?
     let chromaTemplates: [ChorusSelfSimilarity.CachedTemplate]?
     var usedVocalIsolation: Bool
-    /// Alignment algorithm version that produced this record (`1` for legacy records without this field).
     let algorithmVersion: Int
-    /// The model that produced this record, as `LyricsAlignerModel.activeModelID` names it; nil for older records.
     let alignmentModel: String?
 
     init(
@@ -270,27 +244,20 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         AudioSyncRecordStamp(algorithmVersion: algorithmVersion, alignmentModel: alignmentModel)
     }
 
-    /// True when an older algorithm, or another model than the known `activeModel`, produced this record.
     func needsRefresh(activeModel: String?) -> Bool {
         stamp.needsRefresh(activeModel: activeModel)
     }
 
-    /// Evaluates whether a cached alignment is trustworthy enough to skip live re-syncing.
-    /// Rejects incomplete transcript-only caches (fewer non-empty lines than the source lyrics),
-    /// single-line partial matches on multi-line tracks, offsets beyond 5 s (8 s with two Lyrics Alignment locks), and
-    /// duplicate/inverted line timestamps from cross-line bleed.
     var isReliable: Bool {
         isReliable(expectedSourceLineCount: nil)
     }
 
-    /// Share of lyric lines that must be heard before a sync counts as complete and stops listening.
     static let completeLineFraction = 0.6
 
     static func linesNeededForCompletion(of lineCount: Int) -> Int {
         max(1, Int((Double(lineCount) * completeLineFraction).rounded(.up)))
     }
 
-    /// False when the lyrics changed since this record was aligned (e.g. a different version was fetched).
     func matchesSource(_ sourceLines: [LyricLine]) -> Bool {
         func texts(_ lines: [LyricLine]) -> [String] {
             lines.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -302,9 +269,6 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         return texts(lines) == source
     }
 
-    /// Rebuilds the cached alignment onto `sourceLines`'s exact row layout and IDs (plus remapping
-    /// heard-word `sourceLineId`, locked, and attempted IDs) when `matchesSource(sourceLines)` holds
-    /// but blank rows shifted `LRCParser`'s row IDs.
     func remapped(to sourceLines: [LyricLine]) -> AudioSyncedLyricsRecord {
         let cachedNonEmpty = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let sourceNonEmpty = sourceLines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -388,12 +352,8 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         )
     }
 
-    /// Settlement rule: a newly locked line reopens attempted lines up to this many non-empty lines away on each side.
     static let lockReopenRadius = 3
 
-    /// Attempted lines that stay settled after a play.
-    /// Reopens every attempted line when the play established the first anchors on the track,
-    /// and otherwise only reopens lines within `lockReopenRadius` non-empty lines of a newly locked line.
     static func settledLineIDs(
         attemptedIDs: Set<Int>,
         newlyLockedIDs: Set<Int>,
@@ -418,7 +378,6 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         return attemptedIDs.subtracting(reopened)
     }
 
-    /// Lyrics Alignment: attempted lines that stay settled after the play that saved this record.
     var settledLineIDs: Set<Int> {
         guard let lockedAtPlayStart else { return [] }
         let attempted = Set(attemptedLineIDs ?? [])
@@ -443,11 +402,9 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
     static func hasLowYieldLocks(lockedIDs: Set<Int>, attemptedIDs: Set<Int>) -> Bool {
         guard (1...4).contains(lockedIDs.count) else { return false }
         let missed = attemptedIDs.subtracting(lockedIDs).count
-        // Wait for a substantial sample, then reject locks on fewer than one in five heard lines.
         return missed >= 10 && missed > lockedIDs.count * 4
     }
 
-    /// A reliable record that matched enough lines to skip listening again on the next play.
     func isComplete(expectedSourceLineCount: Int?) -> Bool {
         guard isReliable(expectedSourceLineCount: expectedSourceLineCount) else { return false }
         let nonEmpty = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
@@ -459,7 +416,6 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         isReliable(expectedSourceLineCount: expectedSourceLineCount, minimumAlignedLineCount: 2)
     }
 
-    /// A single timed line can resume live fill-in when the record tracks locks.
     func canResumePartial(expectedSourceLineCount: Int?) -> Bool {
         guard engine == .lyricsAlignment, lockedLineIDs != nil,
               lines.contains(where: { !$0.words.isEmpty && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
@@ -481,7 +437,6 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
         if let offset = medianOffset, abs(offset) > offsetLimit {
             return false
         }
-        // Lyrics Alignment schedules section tags as markers, so only lyrics need the minimum gap.
         let lyrics = engine == .lyricsAlignment ? nonEmpty.filter { !ForcedAlignmentText.isStructuralTag($0.text) } : nonEmpty
         var prevTimestampByRole: [VocalRole: Double] = [:]
         for line in lyrics {
@@ -491,7 +446,6 @@ struct AudioSyncedLyricsRecord: Equatable, Codable, Sendable {
             }
             prevTimestampByRole[role] = line.timestamp
         }
-        // Playback lookup binary-searches each role's track, so timestamps must be non-decreasing per role.
         var lastTimestampByRole: [VocalRole: Double] = [:]
         for line in lines {
             let role = line.effectiveVocalRole
@@ -515,7 +469,6 @@ struct AudioSyncedLyricsCache: Sendable {
     private static let mtimeTouchThreshold: TimeInterval = 3600
 
     let directory: URL
-    /// Maximum cached audio-sync records (`0` means unlimited).
     let maxEntries: Int
 
     private struct EngineHeader: Decodable {
@@ -548,7 +501,6 @@ struct AudioSyncedLyricsCache: Sendable {
     func load(trackId: String) -> AudioSyncedLyricsRecord? {
         var url = fileURL(for: trackId)
         guard let data = try? Data(contentsOf: url) else { return nil }
-        // A record that no longer decodes (e.g. from the removed Apple Speech engine) is dropped so the song syncs fresh.
         guard let record = try? JSONDecoder().decode(AudioSyncedLyricsRecord.self, from: data) else {
             try? FileManager.default.removeItem(at: url)
             return nil
@@ -596,8 +548,6 @@ struct AudioSyncedLyricsCache: Sendable {
         return AudioSyncEngine(rawValue: rawEngine)
     }
 
-    /// Each saved record's state by cache key, from its stamp alone: decoding every ~100 KB record made Storage slow (#401).
-    /// Reads one file at a time, so memory stays flat on a large cache.
     func syncStates(activeModel: String?) -> [String: AudioSyncCacheState] {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directory,
@@ -606,7 +556,6 @@ struct AudioSyncedLyricsCache: Sendable {
         ) else { return [:] }
         var states: [String: AudioSyncCacheState] = [:]
         for file in files where file.pathExtension == "json" {
-            // A newer Settings refresh cancels this scan; its result is discarded anyway.
             guard !Task.isCancelled else { break }
             let cacheKey = file.deletingPathExtension().lastPathComponent
             guard let data = try? Data(contentsOf: file) else {
@@ -672,7 +621,6 @@ struct AudioSyncedLyricsCache: Sendable {
 }
 
 enum LyricsLanguageDetector {
-    /// Detects the lyric language from fetched lyrics for Japanese, Korean, Chinese, or other non-English songs.
     static func detectSpeechLocale(for lines: [LyricLine]) -> Locale {
         guard !lines.isEmpty else { return .current }
         let nonEmpty = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -682,7 +630,6 @@ enum LyricsLanguageDetector {
                 || ChineseRomanizer.containsHan($0.text)
         }
         let cjkLines = nonEmpty.filter(isCJK)
-        // A few CJK lines in a mostly Latin song must not pick a CJK recognizer.
         if !cjkLines.isEmpty, cjkLines.count * 2 >= nonEmpty.count {
             if JapaneseRomanizer.isJapaneseTrack(cjkLines) {
                 return Locale(identifier: "ja-JP")
@@ -733,9 +680,6 @@ enum LyricsAudioAligner {
         }
     }
 
-    /// Recognizers can return Japanese and Chinese as single characters or whole phrases.
-    /// Each unspaced CJK run is re-split with the lyric tokenizer, timing each character by interpolation
-    /// inside its recognized word, so recognized words line up with lyric tokens.
     static func regroupCJKWords(_ words: [RecognizedAudioWord], maxGap: Double = 1.0) -> [RecognizedAudioWord] {
         var out: [RecognizedAudioWord] = []
         var run: [RecognizedAudioWord] = []
@@ -795,8 +739,6 @@ enum LyricsAudioAligner {
         return spaceCount * 4 < text.count
     }
 
-    /// Splits a lyric line into tokens while preserving exact text so joining `.display` reproduces `text`.
-    /// Uses `CFStringTokenizer` for CJK text without spaces so Japanese/Chinese words align accurately.
     static func tokenizeLine(_ text: String) -> [DisplayToken] {
         guard !text.isEmpty else { return [] }
         if containsCJKWithoutSpaces(text) {
@@ -891,8 +833,6 @@ enum LyricsAudioAligner {
         cjkTokenizer.tokenize(text, normalize: normalizeToken)
     }
 
-    /// Aligns fetched lyric lines against recognized audio words to produce precise word-level karaoke timings.
-    /// With `splitsSyllables`, a matched word that carries syllables is timed one syllable at a time.
     static func align(
         lines: [LyricLine],
         recognizedWords: [RecognizedAudioWord],
@@ -916,7 +856,6 @@ enum LyricsAudioAligner {
                 return norm.isEmpty ? nil : (word, norm)
             }
             .sorted { $0.word.startTime < $1.word.startTime }
-        // Lyric tokens from Lyrics Alignment keep their own boundaries; joining across lines would break them.
         let recognizedTokens: [RecognizedToken]
         if regroupsCJKWords {
             let regrouped = regroupCJKWords(heardEntries.map(\.word))
@@ -934,7 +873,6 @@ enum LyricsAudioAligner {
         }
         let tokensByLine = Dictionary(grouping: recognizedTokens, by: \.word.sourceLineId)
         var consumedUnownedIDs = Set<Int>()
-        // Try forced-aligned words before legacy words so a replay cannot consume another line's onset.
         func sources(for lineId: Int, excludingConsumedUnowned: Bool = false) -> [[RecognizedToken]] {
             let unowned: [RecognizedToken]? = tokensByLine[nil].flatMap { list in
                 let filtered = excludingConsumedUnowned
@@ -973,7 +911,6 @@ enum LyricsAudioAligner {
             }
         }
 
-        // Pass 1: estimate global offset from confident, temporally coherent line matches.
         let maxOwnedOffset = min(searchWindow, Self.maxOwnedOffset)
         var offsetSamples: [Double] = []
         var ownedOffsetSamples: [Double] = []
@@ -1021,7 +958,6 @@ enum LyricsAudioAligner {
         let hasWordTimedTrack = lines.contains { $0.words.count > 1 }
         let localPadding = min(searchWindow, regroupsCJKWords ? (medianOffset != nil ? 1.5 : 2.0) : 3.0)
         let maxLineShift = regroupsCJKWords ? 2.5 : 3.5
-        // Before corroboration, a confident tagged onset can land in the coarse search's outer range.
         let maxConfidentOwnedShift = medianOffset == nil ? 5.5 : 4.0
         var alignedLines: [LyricLine] = []
         alignedLines.reserveCapacity(lines.count)
@@ -1029,16 +965,12 @@ enum LyricsAudioAligner {
         var matchedLineIDs: [Int] = []
         var clampedRunawayLineIDs = Set<Int>()
         var matchedWordCount = 0
-        /// Later lines only match words starting after this: just past the last matched word's start, not
-        /// its end, because a stretched last word can run right up to the next line's first word.
-        /// Tagged matches are already isolated by line ID and can reconcile an overlapping predecessor.
         var lastConsumedWordStartByRole: [VocalRole: Double] = [:]
         var previousLineEndByRole: [VocalRole: Double] = [:]
         var previousEmittedTimestampByRole: [VocalRole: Double] = [:]
         var previousBlankTimestamp: Double?
         var previousMatchByRole: [VocalRole: (fallbackEnd: Double?, offsetBeforeMatch: Double)] = [:]
 
-        // Pass 2: align each line inside a monotonic window so adjacent lines never steal words or overlap.
         lineLoop: for (lineIdx, line) in lines.enumerated() {
             let lineRole = line.effectiveVocalRole
             let lastConsumedWordStart = lastConsumedWordStartByRole[lineRole] ?? 0.0
@@ -1049,8 +981,6 @@ enum LyricsAudioAligner {
             let isNonEmpty = !isEmptyLine(line) && !structuralRows[lineIdx]
             let nextNonEmptyTs = nextNonEmptyTimestamp[lineIdx]
             let nominalEndTs = nextNonEmptyTs ?? (line.timestamp + max(5.0, line.duration ?? 5.0))
-            // An early explicit `duration` or early blank marker in the fetched lyrics must not stop
-            // Lyrics Alignment from matching words that continue through the actual vocal end.
             let rawLineDur: Double = if regroupsCJKWords {
                 max(0.4, line.duration ?? (nominalEndTs - line.timestamp))
             } else {
@@ -1064,24 +994,17 @@ enum LyricsAudioAligner {
                 ? lines[lineIdx + 1].timestamp
                 : nil
             let nextUntaggedBound = nextAnyTs.map { max(0, $0 + shift) } ?? nextShiftedStart
-            // A blank marker only needs to stay ordered, so it adds no lyric spacing.
             let spacingFloor = max(
                 previousEmittedTimestamp.map { $0 + 0.25 } ?? 0,
                 previousBlankTimestamp.map { $0 + 0.01 } ?? 0
             )
             let minAllowedStart = max(spacingFloor, previousLineEnd)
-            // Give tagged lines room for the phrase after an eligible late onset. Untagged matches use the
-            // tighter next-row bound so adjacent lines cannot claim the same words.
             let untaggedWindowEnd = min(shiftedEnd + localPadding, nextUntaggedBound + 0.4)
             let latestOwnedOnset = min(
                 line.timestamp + maxOwnedOffset,
                 max(max(shiftedStart, line.timestamp) + maxLineShift, ownedShiftedStart + maxConfidentOwnedShift)
             )
             let ownedWindowEnd = max(max(shiftedStart, ownedShiftedStart, line.timestamp) + localPadding, latestOwnedOnset) + rawLineDur
-            // The previous non-empty line's end (a held-note tail or an unmatched line's fetched duration)
-            // can run past where this line's vocal actually begins, even across an intervening blank marker.
-            // Allow a relaxed floor back to the previous line's last heard word (or timestamp + 0.25 s if
-            // unmatched) and reconcile its tail + any intervening blanks when relaxing recovers earlier words.
             let trimmablePreviousIndex = alignedLines.indices.last {
                 !isEmptyLine(alignedLines[$0]) && !structuralRows[$0] && alignedLines[$0].effectiveVocalRole == lineRole
             }
@@ -1095,8 +1018,6 @@ enum LyricsAudioAligner {
                     let relaxed = relaxedBase + Double(interveningBlankCount) * 0.01
                     if relaxed < minAllowedStart { result.append(relaxed) }
                 } else if !alignedLines.isEmpty, minAllowedStart > 0 {
-                    // Leading blank markers before the first lyric line must not block early vocals;
-                    // `reconcilePrecedingBoundary` pulls those blanks back before `best.start`.
                     result.append(0.0)
                 }
                 return result
@@ -1143,7 +1064,6 @@ enum LyricsAudioAligner {
 
                     let firstMatchedWord = firstMeaningfulTokenIndex.flatMap { matchMap[$0] }
                     let hasFirstToken = firstMatchedWord != nil
-                    // Leading display tokens can start before the first owned word is sung.
                     let onsetForOffset = (isLineOwnedMatch ? firstMatchedWord?.startTime : nil) ?? newLineStart
                     let rawOffset = onsetForOffset - line.timestamp
                     let confidenceMatches: [TokenMatch] = if isLineOwnedMatch {
@@ -1223,7 +1143,6 @@ enum LyricsAudioAligner {
                 let maxMatchedStart = (best.matches.map(\.word.startTime).max() ?? best.start) + 0.001
                 lastConsumedWordStartByRole[lineRole] = max(lastConsumedWordStart, maxMatchedStart)
                 if !regroupsCJKWords {
-                    // Keep the full tail until the next lyric's actual onset or fallback is known.
                     let boundary = nextAnyTs.map { nextTimestamp in
                         !hasWordTimedTrack || lines[lineIdx + 1].words.isEmpty
                             ? predictedFallbackStart(at: nextTimestamp, medianOffset: medianOffset)
@@ -1232,7 +1151,6 @@ enum LyricsAudioAligner {
                     let fallbackEnd = boundary.flatMap { best.end > $0 + localPadding ? max(best.start + 0.3, $0) : nil }
                     previousMatchByRole[lineRole] = (fallbackEnd, recentOwnedOffset)
                 }
-                // A pickup well before the first LRC row can have a different offset from the verse.
                 if best.isLineOwned, best.hasFirstToken, clampedEnd == best.end, best.hasConfidentLead,
                    lineIdx != firstLyricIndex || best.rawOffset >= -localPadding {
                     recentOwnedOffset = best.rawOffset
@@ -1259,7 +1177,6 @@ enum LyricsAudioAligner {
                 recentOwnedOffset = match.offsetBeforeMatch
                 previousMatchByRole[lineRole] = nil
             }
-            // A lyric's fallback timestamp can cut short the previous match and move provisional markers.
             let fallbackStart: Double = if canTrimPreviousMatch {
                 max(baseStart, previousEmittedTimestamp.map { $0 + 0.25 } ?? 0)
             } else if previousEmittedTimestamp != nil || previousBlankTimestamp != nil {
@@ -1346,14 +1263,9 @@ enum LyricsAudioAligner {
         )
     }
 
-    /// How far a matched line's onset may stray from the provider timing its agreeing neighbours share.
     static let maxNeighborOffsetDeviation = 0.6
-    /// Matched lines each side a line is judged against, so a few neighbouring bad matches can't outvote the rest.
     private static let neighborCount = 4
 
-    /// Weakly heard matched lines next to a backing echo whose onset moves away from the provider time by much
-    /// more than their neighbours' do, as when an echo sung over the next line is taken for that line's start.
-    /// Such a line keeps its provider time, which the neighbours show is closer to the singing.
     static func offsetOutlierLineIDs(
         _ aligned: [LyricLine], sourceLines: [LyricLine], matchedLineIDs: [Int], heardConfidence: [Int: Double],
         backingIndices: Set<Int>
@@ -1364,18 +1276,14 @@ enum LyricsAudioAligner {
             offsets[index] = (aligned[index].words.first?.timestamp ?? aligned[index].timestamp) - sourceLines[index].timestamp
         }
         var outliers = Set<Int>()
-        // Only a line with a backing echo in or beside it can be thrown off by one.
         for (index, offset) in offsets where !backingIndices.isDisjoint(with: (index - 1)...(index + 1)) {
             let before = aligned.indices[..<index].reversed().compactMap { offsets[$0] }.prefix(neighborCount)
             let after = aligned.indices[(index + 1)...].compactMap { offsets[$0] }.prefix(neighborCount)
             let neighbours = Array(before) + Array(after)
-            // Only neighbours that agree with each other set the offset this line is judged against.
             guard neighbours.count >= 2, let center = LyricsForcedAligner.median(neighbours),
                   neighbours.filter({ abs($0 - center) <= maxNeighborOffsetDeviation / 2 }).count >= 2,
                   abs(offset - center) > maxNeighborOffsetDeviation,
-                  // A line the model clearly heard there keeps its timing.
                   (heardConfidence[aligned[index].id] ?? 0) < LyricsForcedAligner.onsetLockConfidence,
-                  // The provider time must still fall between the lines around it.
                   index == 0 || sourceLines[index].timestamp > aligned[index - 1].timestamp,
                   index + 1 == aligned.count || sourceLines[index].timestamp < aligned[index + 1].timestamp
             else { continue }
@@ -1389,7 +1297,6 @@ enum LyricsAudioAligner {
         return abs(shift) >= 0.15 ? max(0, timestamp + shift) : timestamp
     }
 
-    /// `line` cut to end at `end`, with any word running past it shortened to fit.
     static func trimmed(_ line: LyricLine, toEnd end: Double) -> LyricLine {
         let clampedEnd = max(line.timestamp, end)
         return LyricLine(
@@ -1412,8 +1319,6 @@ enum LyricsAudioAligner {
         )
     }
 
-    /// Trims the preceding non-empty line (and pulls back any intervening blank markers) when a newly
-    /// aligned or recovered line starts before the preceding line's end or an intervening blank's timestamp.
     static func reconcilePrecedingBoundary(
         in lines: inout [LyricLine],
         before targetIndex: Int,
@@ -1468,8 +1373,6 @@ enum LyricsAudioAligner {
             for offset in stride(from: blankCount - 1, through: 0, by: -1) {
                 let idx = blankIndices[offset]
                 let maxAllowed = max(prev.timestamp, ceiling - eps)
-                // Also clamp stale blanks sitting below `prevEnd` up into `[prev.timestamp, maxAllowed]`
-                // so a shifted preceding line is never crushed down to an unadjusted earlier blank timestamp.
                 let minAllowed = min(maxAllowed, max(prev.timestamp, prevEnd) + Double(offset) * eps)
                 let currentTs = lines[idx].timestamp
                 let adjusted: Double? = if currentTs > maxAllowed || currentTs >= ceiling {
@@ -1545,7 +1448,6 @@ enum LyricsAudioAligner {
         expectedStart: Double
     ) -> [TokenMatch] {
         guard !source.isEmpty else { return [] }
-        // `source` is sorted by `word.startTime`; binary search for the lower bound.
         var lo = 0
         var hi = source.count
         while lo < hi {
@@ -1607,8 +1509,6 @@ enum LyricsAudioAligner {
             return suffix
         }
 
-        // Try starting from each candidate matching the first meaningful token (plus cursor 0 fallback)
-        // and pick the temporally coherent run with the most matches, breaking ties by proximity to expectedStart.
         var startIndices: [Int] = [candidates.startIndex]
         if let firstTokenIdx = lineTokens.firstIndex(where: { !$0.normalized.isEmpty }) {
             let firstNorm = lineTokens[firstTokenIdx].normalized
@@ -1691,7 +1591,6 @@ enum LyricsAudioAligner {
             }
         }
 
-        // Fill leading unmatched tokens before firstAnchor.
         if firstAnchor > 0 {
             let anchorStart = starts[firstAnchor]
             let step = max(0.08, min(0.35, avgWordDur))
@@ -1702,7 +1601,6 @@ enum LyricsAudioAligner {
             }
         }
 
-        // Fill gaps between consecutive anchors without pushing words past the following anchor.
         for pairIdx in 0..<max(0, anchorIndices.count - 1) {
             let left = anchorIndices[pairIdx]
             let right = anchorIndices[pairIdx + 1]
@@ -1718,7 +1616,6 @@ enum LyricsAudioAligner {
             }
         }
 
-        // Fill trailing unmatched tokens after lastAnchor.
         if lastAnchor < tokens.count - 1 {
             let anchorEnd = ends[lastAnchor]
             let trailingCount = tokens.count - 1 - lastAnchor
@@ -1726,9 +1623,6 @@ enum LyricsAudioAligner {
             let trailingRange = (lastAnchor + 1)..<tokens.count
             let isTrailingBacking = trailingRange.contains { backingTokenIndices.contains($0) }
             if isTrailingBacking {
-                // Inline backing vocals were stripped from CTC alignment, so the last lead word often
-                // absorbs their tail energy. Place them proportionally inside the line span instead of
-                // appending after `anchorEnd` where the next line's boundary crushes them to 0s.
                 let lineStart = starts[0]
                 let leadCharCount = tokens[0...lastAnchor].reduce(0) { $0 + $1.display.count }
                 let totalCharCount = max(1, tokens.reduce(0) { $0 + $1.display.count })
@@ -1786,8 +1680,6 @@ enum LyricsAudioAligner {
         }
     }
 
-    /// A word's syllables kept inside its `start...end`, the last one carrying the token's trailing text;
-    /// nil when the syllables don't spell the start of `display`.
     private static func syllableTimestamps(
         _ syllables: [RecognizedAudioWord.Syllable],
         display: String,
@@ -1812,8 +1704,6 @@ enum LyricsAudioAligner {
         }
     }
 
-    /// A line's timed words grouped into the tokens `tokenizeLine` splits its text into, so the
-    /// syllables of one word come back together; nil when the words don't spell those tokens.
     static func tokenGroups(of line: LyricLine) -> [[WordTimestamp]]? {
         tokenGroups(of: line, tokens: tokenizeLine(line.text))
     }
@@ -1836,7 +1726,6 @@ enum LyricsAudioAligner {
         return index == line.words.count ? groups : nil
     }
 
-    /// Timed lead words for audio anchors and confidence checks. Backing vocals keep their display timings.
     static func leadTokenGroups(of line: LyricLine) -> [[WordTimestamp]] {
         guard !ForcedAlignmentText.isStructuralTag(line.text) else { return [] }
         let groups = tokenGroups(of: line) ?? line.words.map { [$0] }
@@ -1855,9 +1744,6 @@ enum LyricsAudioAligner {
     static let defaultTrackOffsetTolerance = 0.20
     static let minLockedLinesForTrackOffset = 4
 
-    /// True when a provider word-timed line shows corruption signs: invalid/non-monotonic times,
-    /// a run of >=2 consecutive words with identical durations spanning most of the line,
-    /// an intra-line gap >= `maxTrustworthyIntraLineGap` (2.5 s), or words running past `nextLineTimestamp`.
     static func hasCorruptedWordTiming(_ line: LyricLine, nextLineTimestamp: Double?) -> Bool {
         guard !line.words.isEmpty else { return false }
         for word in line.words {
@@ -1898,14 +1784,6 @@ enum LyricsAudioAligner {
         return false
     }
 
-    /// Keeps provider timing on word-timed lines that look trustworthy, replacing corrupted lines,
-    /// locked lines disagreeing by more than `lockedStartTolerance`, and (when `minLockedLinesForTrackOffset`
-    /// locked lines show a median offset beyond `trackOffsetTolerance`) globally offset-shifted lines.
-    /// Gives each unaligned line without its own duration the time the song's aligned lines take to sing
-    /// as many characters, when that ends its sweep sooner than the default share of the gap to the next row.
-    /// With an envelope, the sweep still runs until the voice band last drops, so a held note keeps its time.
-    /// Where between the quiet and loud ends of the voice band a frame counts as a held note; the mix keeps
-    /// the band busy between lines, so only a level close to the loud end is trusted.
     static let heldVoiceShare = 0.9
 
     static func pacingUnalignedLines(_ lines: [LyricLine], matchedLineIDs: Set<Int>, envelope: VocalEnvelope? = nil) -> [LyricLine] {
@@ -1917,7 +1795,6 @@ enum LyricsAudioAligner {
             let span = last.timestamp + (last.duration ?? 0) - first.timestamp
             return span > 0 ? span / Double(line.text.count) : nil
         }
-        // A pace needs a few aligned lines, or one odd line would set it.
         guard paces.count >= 3, let pace = LyricsForcedAligner.median(paces) else { return lines }
         let voiceThreshold = envelope?.percentiles(0.1, 0.9).map { $0.0 + Float(heldVoiceShare) * ($0.1 - $0.0) }
         return lines.enumerated().map { idx, line in
@@ -1940,8 +1817,6 @@ enum LyricsAudioAligner {
         }
     }
 
-    /// The end of the last voice-band frame at or above `threshold` in `[from, to]`, `from` when there is none,
-    /// or nil when the envelope doesn't cover the range.
     private static func lastVoicedTime(in envelope: VocalEnvelope, from: Double, to: Double, threshold: Float) -> Double? {
         guard from < to, let segment = envelope.segment(covering: from...to) else { return from < to ? nil : from }
         let low = max(0, segment.frame(at: from))
@@ -2032,7 +1907,6 @@ enum LyricsAudioAligner {
                 prevNonEmpty.duration.map { prevNonEmpty.timestamp + $0 } ?? prevNonEmpty.timestamp,
                 prevNonEmpty.words.last.map { $0.timestamp + ($0.duration ?? 0) } ?? prevNonEmpty.timestamp
             )
-            // Keep existing untouched spans between kept lines unless the preceding tail actually overlaps this successor.
             if !keptSourceIDs.contains(prevNonEmpty.id) || prevEnd > targetStart {
                 reconcilePrecedingBoundary(
                     in: &output,
@@ -2105,11 +1979,6 @@ enum LyricsAudioAligner {
         return output
     }
 
-    /// An unlocked line whose guessed start strays further than the providers' own agreement
-    /// (`LyricsFetcher.corroborationTolerance`) from a provider start that a second provider corroborates,
-    /// shifted by the track offset its locked lines establish, returns to that start with its guessed word
-    /// spacing: two agreeing providers outweigh a guess the aligner could not lock. Unlocked guesses never
-    /// set the offset, since they can share one error.
     static func anchoringUnlockedGuesses(
         in lines: [LyricLine],
         sourceLines: [LyricLine],
