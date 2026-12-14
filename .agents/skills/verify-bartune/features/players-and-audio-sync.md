@@ -8,7 +8,7 @@ BarTune follows what Spotify, Apple Music or a supported browser tab is playing,
 - `players-browser` follows YouTube Music, Spotify Web, SoundCloud and Apple Music Web tabs in Chrome, Arc, Brave, Edge and Safari.
 - `lyrics-fetch` fetches lyrics for a real track from NetEase and LRCLIB.
 - `lyrics-translate` adds a translated line (Settings → `Lyrics` → `Translate Lyrics`).
-- `audio-sync` aligns lyrics to captured audio (Settings → `Audio Sync` → `Sync lyrics to the song's audio`).
+- `audio-sync` aligns lyrics to captured audio (Settings → `Audio Sync` → `Sync Lyrics to Audio`).
 
 ## How to get to it (user POV)
 

@@ -22,7 +22,7 @@ enum HoverMode: String, CaseIterable, Identifiable {
         case .spotlight:
             return "Reveals only the menu item under your cursor while keeping the rest of the lyrics visible."
         case .hideAll:
-            return "Fades out the entire lyrics strip on hover to reveal File, Edit, View, Window, and Help."
+            return "Fades out the lyrics bar to show app menus."
         }
     }
 }
@@ -63,7 +63,7 @@ enum ThemeMode: String, CaseIterable, Identifiable {
         case .system:
             return "Matches your standard macOS menu bar appearance."
         case .albumAccent:
-            return "Highlights sung lyrics and equalizer bars using the current album's vibrant color."
+            return "Uses the album's accent color for sung lyrics and the visualizer."
         case .albumTint:
             return "Tints the menu bar strip with the current album's color palette."
         }
@@ -322,7 +322,7 @@ enum LyricsColorPreset: String, CaseIterable, Identifiable {
         case .mintNeon: return "Mint Neon"
         case .roseQuartz: return "Rose Quartz"
         case .pureWhite: return "Pure White"
-        case .custom: return "Custom Color"
+        case .custom: return "Custom"
         }
     }
 

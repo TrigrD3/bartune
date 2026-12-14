@@ -46,7 +46,7 @@ enum AudioSyncStatus: Equatable, Sendable {
     case offForTrack(TrackLyricSource)
 
     static let processTapNoAudioWarning = AudioSyncStatus.permissionRequired(
-        "No audio detected — check player volume or System Audio Recording permission in Privacy & Security"
+        "No audio detected. Check player volume or System Audio Recording in Privacy & Security."
     )
 
     /// No longer listening: the sync is as complete as the audio allows.
@@ -84,22 +84,22 @@ enum AudioSyncStatus: Equatable, Sendable {
         switch self {
         case .idle:
             return "Idle"
-        case let .cached(engine):
-            return "Cached (\(engine.title))"
-        case let .settled(engine, locked, total):
-            return "Cached (\(engine.title), \(locked)/\(total) lines locked)"
-        case let .syncing(engine, aligned, total, resumesSavedSync):
+        case .cached:
+            return "Synced (cached)"
+        case let .settled(_, locked, total):
+            return "Synced (\(locked)/\(total) lines)"
+        case let .syncing(_, aligned, total, resumesSavedSync):
             let verb = resumesSavedSync ? "Syncing" : "Listening"
             if aligned > 0 {
-                return "\(verb) via \(engine.title) (\(aligned)/\(total) lines)…"
+                return "\(verb) (\(aligned)/\(total) lines)…"
             }
-            return "\(verb) via \(engine.title)…"
+            return "\(verb)…"
         case let .permissionRequired(detail):
             return detail
         case let .unavailable(detail):
             return detail
         case let .offForTrack(source):
-            return "Off for this song (\(source.title) lyrics selected)"
+            return "Off for this song (\(source.title) lyrics)"
         }
     }
 }

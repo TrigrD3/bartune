@@ -729,7 +729,7 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         XCTAssertEqual(transcribeCalls.withValue { $0 }, 0)
         XCTAssertEqual(manager.bufferedSampleCount, 0)
         if case let .permissionRequired(detail) = state.audioSyncStatus {
-            XCTAssertEqual(detail, "No audio detected — check player volume or System Audio Recording permission in Privacy & Security")
+            XCTAssertEqual(detail, "No audio detected. Check player volume or System Audio Recording in Privacy & Security.")
         } else {
             XCTFail("Expected .permissionRequired after sustained silence, got \(state.audioSyncStatus)")
         }
@@ -793,6 +793,46 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
             XCTFail("Silence while paused should not trigger permissionRequired")
         }
         manager.stop()
+    }
+
+    func testCaptureErrorsReadPlainlyAndKeepTheStatusCodeForLogs() {
+        let denied = ProcessTapCaptureError.tapCreationFailed(kAudioDevicePermissionsError)
+        XCTAssertEqual(denied.localizedDescription, "System Audio Recording is off.")
+        let failed = ProcessTapCaptureError.tapCreationFailed(-4)
+        XCTAssertEqual(failed.localizedDescription, "Couldn't capture player audio.")
+        XCTAssertTrue(String(describing: failed).contains("-4"), "logs print the case with its OSStatus")
+    }
+
+    @MainActor
+    func testInitialTapCreationFailureLogsOperationAndStatusWhileUIStaysPlain() async throws {
+        let backend = MockProcessTapBackend(
+            processes: [AudioProcessSnapshot(objectID: 42, pid: 1000, bundleIdentifier: "com.spotify.client")],
+            runningBundles: ["com.spotify.client"]
+        )
+        backend.configure { $0.failTapWith = ProcessTapCaptureError.tapCreationFailed(-4) }
+        let logged = LockedBox<[String]>([])
+        let capture = ProcessTapAudioCapture(
+            backend: backend,
+            rebuildDebounceSeconds: 0,
+            excludedPID: 99999,
+            logError: { message in logged.withValue { $0.append(message) } }
+        )
+
+        do {
+            try await capture.start(targetBundleIds: ["com.spotify.client"])
+            XCTFail("Expected tapCreationFailed")
+        } catch let error as ProcessTapCaptureError {
+            XCTAssertEqual(error, .tapCreationFailed(-4))
+            XCTAssertEqual(error.localizedDescription, "Couldn't capture player audio.")
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        let messages = logged.withValue { $0 }
+        XCTAssertEqual(messages.count, 1)
+        let message = try XCTUnwrap(messages.first)
+        XCTAssertTrue(message.contains("tapCreationFailed"))
+        XCTAssertTrue(message.contains("-4"))
     }
 
     @MainActor
@@ -1360,6 +1400,7 @@ final class MockProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
         var failNextProcessSnapshot = false
         var onNextProcessSnapshot: (@Sendable () -> Void)?
         var onIOProcStop: (@Sendable () -> Void)?
+        var failTapWith: Error?
         var failAggregateWith: Error?
         var failIOProcWith: Error?
         var formatDuringSubscription: AudioStreamBasicDescription?
@@ -1491,9 +1532,10 @@ final class MockProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
         return runningBundles
     }
 
-    func createTap(processObjectIDs: [AudioObjectID]) -> (tapID: AudioObjectID, tapUID: String, format: AudioStreamBasicDescription) {
+    func createTap(processObjectIDs: [AudioObjectID]) throws -> (tapID: AudioObjectID, tapUID: String, format: AudioStreamBasicDescription) {
         lock.lock()
         defer { lock.unlock() }
+        if let err = configuration.failTapWith { throw err }
         nextID += 1
         let id = nextID
         state.createdTapProcessIDs.append(processObjectIDs)

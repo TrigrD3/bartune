@@ -29,25 +29,25 @@ enum ProcessTapCaptureError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case let .tapCreationFailed(status):
+        case .tapCreationFailed:
             if isPermissionError {
-                return "System Audio Recording permission denied (OSStatus \(status))."
+                return "System Audio Recording is off."
             }
-            return "Could not create audio process tap (OSStatus \(status))."
-        case let .aggregateDeviceCreationFailed(status):
-            return "Could not create private audio aggregate device (OSStatus \(status))."
-        case let .ioProcCreationFailed(status):
-            return "Could not attach audio capture callback (OSStatus \(status))."
-        case let .deviceStartFailed(status):
-            return "Could not start audio tap device (OSStatus \(status))."
+            return "Couldn't capture player audio."
+        case .aggregateDeviceCreationFailed:
+            return "Couldn't capture player audio."
+        case .ioProcCreationFailed:
+            return "Couldn't capture player audio."
+        case .deviceStartFailed:
+            return "Couldn't capture player audio."
         case .invalidStreamFormat:
-            return "Audio tap reported an unsupported stream format."
+            return "Unsupported player audio format."
         case .processListListenerUnavailable:
-            return "Could not monitor Core Audio processes for the selected player."
+            return "Couldn't monitor the music player's audio."
         case .routeListenerUnavailable:
-            return "Could not monitor audio output route changes for process tap capture."
+            return "Couldn't track audio output changes."
         case .formatListenerUnavailable:
-            return "Could not monitor audio tap stream format changes."
+            return "Couldn't track audio format changes."
         }
     }
 }
@@ -961,8 +961,18 @@ final class ProcessTapAudioCapture: AudioCaptureProviding, @unchecked Sendable {
     }
 
     /// A capture with its own hub, for tests.
-    convenience init(backend: ProcessTapBackend, rebuildDebounceSeconds: Double = 0.2, excludedPID: pid_t = getpid()) {
-        self.init(hub: ProcessTapHub(backend: backend, rebuildDebounceSeconds: rebuildDebounceSeconds, excludedPID: excludedPID))
+    convenience init(
+        backend: ProcessTapBackend,
+        rebuildDebounceSeconds: Double = 0.2,
+        excludedPID: pid_t = getpid(),
+        logError: @escaping ProcessTapHub.ErrorLogger = ProcessTapHub.defaultErrorLogger
+    ) {
+        self.init(hub: ProcessTapHub(
+            backend: backend,
+            rebuildDebounceSeconds: rebuildDebounceSeconds,
+            excludedPID: excludedPID,
+            logError: logError
+        ))
     }
 
     deinit {
@@ -1004,8 +1014,10 @@ protocol ProcessTapBufferSink: AnyObject, Sendable {
 final class ProcessTapHub: @unchecked Sendable {
     typealias SinkFactory = @Sendable (AudioStreamBasicDescription) -> ProcessTapBufferSink?
     typealias FailureHandler = @Sendable (Error) -> Void
+    typealias ErrorLogger = @Sendable (String) -> Void
 
     static let shared = ProcessTapHub()
+    static let defaultErrorLogger: ErrorLogger = { SharedProcessTap.logStartError($0) }
     private static let clientCounter = OSAllocatedUnfairLock(initialState: UInt64(0))
 
     static func makeClientID() -> UInt64 {
@@ -1021,6 +1033,7 @@ final class ProcessTapHub: @unchecked Sendable {
     private let ioQueue = DispatchQueue(label: "com.arya.bartune.processtap.io", qos: .userInitiated)
     private let rebuildDebounceSeconds: Double
     private let excludedPID: pid_t
+    private let logError: ErrorLogger
 
     // Confined to `controlQueue`.
     private var taps: [Set<String>: SharedProcessTap] = [:]
@@ -1029,11 +1042,13 @@ final class ProcessTapHub: @unchecked Sendable {
     init(
         backend: ProcessTapBackend = LiveProcessTapBackend(),
         rebuildDebounceSeconds: Double = 0.2,
-        excludedPID: pid_t = getpid()
+        excludedPID: pid_t = getpid(),
+        logError: @escaping ErrorLogger = ProcessTapHub.defaultErrorLogger
     ) {
         self.backend = backend
         self.rebuildDebounceSeconds = rebuildDebounceSeconds
         self.excludedPID = excludedPID
+        self.logError = logError
     }
 
     deinit {
@@ -1086,7 +1101,8 @@ final class ProcessTapHub: @unchecked Sendable {
                 controlQueue: controlQueue,
                 ioQueue: ioQueue,
                 rebuildDebounceSeconds: rebuildDebounceSeconds,
-                excludedPID: excludedPID
+                excludedPID: excludedPID,
+                logError: logError
             )
             tap.onTerminated = { [weak self] terminated in
                 self?.forget(terminated)
@@ -1195,6 +1211,10 @@ private final class SharedProcessTap: @unchecked Sendable {
 
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.arya.BarTune", category: "process-tap")
 
+    static func logStartError(_ message: String) {
+        logger.error("\(message, privacy: .public)")
+    }
+
     let targetBundleIds: Set<String>
     var onTerminated: ((SharedProcessTap) -> Void)?
 
@@ -1203,6 +1223,7 @@ private final class SharedProcessTap: @unchecked Sendable {
     private let ioQueue: DispatchQueue
     private let rebuildDebounceSeconds: Double
     private let excludedPID: pid_t
+    private let logError: ProcessTapHub.ErrorLogger
     private let resources = HALResources()
     private var processSnapshotRetryDelay: Double { max(rebuildDebounceSeconds, 0.2) }
 
@@ -1220,7 +1241,8 @@ private final class SharedProcessTap: @unchecked Sendable {
         controlQueue: DispatchQueue,
         ioQueue: DispatchQueue,
         rebuildDebounceSeconds: Double,
-        excludedPID: pid_t
+        excludedPID: pid_t,
+        logError: @escaping ProcessTapHub.ErrorLogger
     ) {
         self.targetBundleIds = targetBundleIds
         self.backend = backend
@@ -1228,6 +1250,7 @@ private final class SharedProcessTap: @unchecked Sendable {
         self.ioQueue = ioQueue
         self.rebuildDebounceSeconds = rebuildDebounceSeconds
         self.excludedPID = excludedPID
+        self.logError = logError
     }
 
     func start(client: UInt64, consumer: Consumer) throws {
@@ -1255,6 +1278,7 @@ private final class SharedProcessTap: @unchecked Sendable {
                 scheduleProcessSnapshotRetryOnQueue(session: currentSession)
             }
         } catch {
+            logError("Process tap start failed: \(String(describing: error))")
             teardownAllOnQueue()
             throw error
         }
@@ -1361,7 +1385,8 @@ private final class SharedProcessTap: @unchecked Sendable {
                 resources.tappedProcessIDs = matched
                 return
             } catch {
-                Self.logger.debug("Updating tap process list failed (\(error.localizedDescription)); rebuilding tap")
+                // mutation-exempt: log message literal; unit tests do not read the unified log, expires 2027-06-13, approved by @TrigrD3
+                Self.logger.debug("Updating tap process list failed (\(String(describing: error), privacy: .public)); rebuilding tap")
             }
         }
 
@@ -1393,7 +1418,8 @@ private final class SharedProcessTap: @unchecked Sendable {
             do {
                 try self.buildPipelineOnQueue(processObjectIDs: matched, session: session)
             } catch {
-                Self.logger.error("Process tap rebuild (\(reason)) failed: \(error.localizedDescription)")
+                // mutation-exempt: log message literal; unit tests do not read the unified log, expires 2027-06-13, approved by @TrigrD3
+                Self.logger.error("Process tap rebuild (\(reason, privacy: .public)) failed: \(String(describing: error), privacy: .public)")
                 let failureHandlers = self.consumers.values.compactMap(\.onFailure)
                 self.teardownAllOnQueue()
                 self.onTerminated?(self)

@@ -7,6 +7,15 @@ final class AudioSyncDiagnosticsTests: XCTestCase {
         RecognizedAudioWord(text: text, startTime: start, duration: 0.3, confidence: 0.8)
     }
 
+    @MainActor
+    func testRecentWordsTextSaysNoWordsAlignedUntilAWordArrives() {
+        let content = AudioSyncDiagnosticsContent(model: AudioSyncDiagnosticsModel(), statusLabel: "Idle")
+        var diagnostics = AudioSyncDiagnostics(engine: .lyricsAlignment, trackDescription: "A — B")
+        XCTAssertEqual(content.recentWordsText(diagnostics), "No words aligned yet.")
+        diagnostics.record(words: [word("hello", 1)], replacing: false)
+        XCTAssertTrue(content.recentWordsText(diagnostics).hasSuffix("hello"))
+    }
+
     func testAppendedWordsKeepOnlyTheNewestUpToTheCap() {
         var diagnostics = AudioSyncDiagnostics(engine: .lyricsAlignment, trackDescription: "A — B")
         let first = (0..<150).map { word("a\($0)", Double($0)) }
@@ -48,7 +57,8 @@ final class AudioSyncDiagnosticsTests: XCTestCase {
         XCTAssertEqual(diagnostics.lineResults.map(\.matched), [true, false])
         XCTAssertEqual(diagnostics.lineResults[0].alignedTimestamp, 10.4, accuracy: 0.001)
         let report = diagnostics.report()
-        XCTAssertTrue(report.contains("Locale: en-US"))
+        XCTAssertFalse(report.contains("Locale:"))
+        XCTAssertTrue(report.contains("Chunks aligned: 1"))
         XCTAssertTrue(report.contains("Lines matched: 1/2"))
         XCTAssertTrue(report.contains("Measured offset:"))
         XCTAssertTrue(report.contains("✓ 10.00s → 10.40s  Hello world from test"))

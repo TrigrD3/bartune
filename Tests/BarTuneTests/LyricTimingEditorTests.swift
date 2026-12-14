@@ -309,7 +309,7 @@ final class CustomLyricsStoreAndSourceResolverTests: XCTestCase {
         XCTAssertEqual(ResolvedLyricAction.useDefault(lines).skippedSyncStatus(audioSyncEngine: .off), .idle)
 
         let status = AudioSyncStatus.offForTrack(.defaultSource)
-        XCTAssertEqual(status.label, "Off for this song (Default lyrics selected)")
+        XCTAssertEqual(status.label, "Off for this song (Default lyrics)")
         XCTAssertFalse(status.allowsResync)
         XCTAssertNil(status.overlayBadge)
         XCTAssertTrue(AudioSyncStatus.idle.allowsResync)

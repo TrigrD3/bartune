@@ -339,7 +339,7 @@ struct StorageSettingsView: View {
                     .font(.caption)
             }
             .buttonStyle(.borderless)
-            .help("Inspect cached file & lyrics")
+            .help("Inspect lyrics")
             .accessibilityLabel(SettingsAccessibility.inspectCachedSongLabel(title: song.title))
 
             Button {
@@ -349,7 +349,7 @@ struct StorageSettingsView: View {
                     .font(.caption)
             }
             .buttonStyle(.borderless)
-            .help("Reveal file in Finder")
+            .help("Reveal in Finder")
             .accessibilityLabel(SettingsAccessibility.revealCachedSongLabel(title: song.title))
 
             Button(role: .destructive) {
@@ -447,8 +447,7 @@ private struct CacheLimitPicker: View {
             .fixedSize()
         }
         .help(
-            "Fetched lyrics are stored locally so repeat plays load instantly and work offline. "
-                + "When a limit is set, oldest entries are pruned automatically once reached."
+            "Stores lyrics locally for offline play. Past the limit, the oldest songs are removed."
         )
         .alert(
             "Lower Cache Limit?",

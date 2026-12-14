@@ -9,7 +9,7 @@ The Settings window has a sidebar of seven tabs and is titled with the selected 
 - `settings-general` holds startup, media sources and Automation permissions, display and hover behaviour.
 - `settings-appearance` holds theme, sung text colour, bar (opacity, corner radius, `Show Track Title in Bar`, `Show Elapsed Time`), text and visualizer settings (Show, Animate, Motion `Animated` / `Reacts to Music` with its status, Style, Color, Width).
 - `settings-animation` holds the karaoke sweep, line transitions and smoothness.
-- `settings-lyrics` holds translation, romanization, the per-track lyrics offset and the `Edit Lyric Timing…` button.
+- `settings-lyrics` holds translation, romanization, the per-track lyrics offset and the `Open Editor…` button.
 - `settings-audio-sync` turns audio sync on and manages its models.
 - `settings-storage` summarizes and lists cached songs and clears caches behind a confirmation.
 - `settings-about` shows the version, update channel and `Check for Updates`.
@@ -26,7 +26,7 @@ Preconditions:
 - Baseline from the [map](./README.md); no full screen app in front (`$V doctor`).
 
 - **Open.** Run `$V click "Settings…"`, then `$V windows`. A window titled `General` is listed. Run `$V shot settings-general General`.
-- **Read a tab.** Run `$V describe General`. The outline lists the tab's controls with their values, such as `Hide in Fullscreen / auto-hidden menu bar` = 1.
+- **Read a tab.** Run `$V describe General`. The outline lists the tab's controls with their values, such as `Hide in Fullscreen` = 1.
 - **Switch tab.** Run `$V press General Appearance`. `$V windows` now lists the window as `Appearance`.
 - **Change the overlay.** Run `$V shot settings-appearance-before` (the overlay), then `$V press Appearance "Show Track Title in Bar"`, then `$V shot settings-appearance-after`. The after screenshot has no track title, and `$V describe Appearance` shows the checkbox at 0. Press it again to restore it.
 - **Storage lists the fixture.** Run `$V press Appearance Storage`, then `$V describe Storage`. The cached songs list holds `Verify Fixture` by `BarTune Dev`.
@@ -41,4 +41,4 @@ Preconditions:
 - `Launch BarTune at Login` would register BarTune Dev as a login item; leave it alone.
 - `Install & Relaunch` in About would replace BarTune Dev's own bundle with a release download; stop at `Check for Updates`.
 - Model downloads under `Audio Sync` land in the run's home folder and are deleted at cleanup; they are large.
-- With the fixture, `Lyrics Offset (this track)` applies to `BarTune Dev — Verify Fixture`.
+- With the fixture, `Lyrics Offset` applies to `BarTune Dev — Verify Fixture`.

@@ -80,7 +80,7 @@ final class LyricsStateTests: XCTestCase {
         appDelegate.perform(action)
         XCTAssertEqual(resyncCount, 0, "Cancelling the confirmation keeps the saved sync")
         XCTAssertEqual(confirmMessages.count, 1)
-        XCTAssertTrue(confirmMessages[0].contains("Midnight City – M83"))
+        XCTAssertTrue(confirmMessages[0].contains("Midnight City — M83"))
 
         appDelegate.confirmResyncAudio = { message in
             confirmMessages.append(message)
@@ -89,7 +89,7 @@ final class LyricsStateTests: XCTestCase {
         appDelegate.perform(action)
         XCTAssertEqual(resyncCount, 1)
         XCTAssertEqual(confirmMessages.count, 2)
-        XCTAssertTrue(confirmMessages[1].contains("Midnight City – M83"))
+        XCTAssertTrue(confirmMessages[1].contains("Midnight City — M83"))
 
         let otherTrack = TrackInfo(
             id: "track-2",
@@ -108,7 +108,7 @@ final class LyricsStateTests: XCTestCase {
         appDelegate.perform(action)
         XCTAssertEqual(resyncCount, 1, "Track changed before confirmation returned: must not re-sync the new song")
         XCTAssertEqual(confirmMessages.count, 3)
-        XCTAssertTrue(confirmMessages[2].contains("Midnight City – M83"))
+        XCTAssertTrue(confirmMessages[2].contains("Midnight City — M83"))
 
         SettingsView.resyncAudioIfTrackMatches(pendingTrackId: otherTrack.id, in: state)
         XCTAssertEqual(resyncCount, 2, "Matching pending track id should re-sync")
@@ -119,13 +119,13 @@ final class LyricsStateTests: XCTestCase {
         let namedMessage = SettingsView.resyncAudioConfirmationMessage(title: "Midnight City", artist: "M83")
         XCTAssertEqual(
             namedMessage,
-            "This deletes the saved audio sync for \"Midnight City – M83\" and aligns it again as it plays. Fetched and custom lyrics are kept."
+            "Deletes the saved audio sync for \"Midnight City — M83\" and aligns it again as it plays. Fetched and custom lyrics are kept."
         )
 
         let soloMessage = SettingsView.resyncAudioConfirmationMessage(title: "Solo", artist: "")
         XCTAssertEqual(
             soloMessage,
-            "This deletes the saved audio sync for \"Solo\" and aligns it again as it plays. Fetched and custom lyrics are kept."
+            "Deletes the saved audio sync for \"Solo\" and aligns it again as it plays. Fetched and custom lyrics are kept."
         )
     }
 

@@ -4134,7 +4134,7 @@ final class AudioSyncManagerTests: XCTestCase {
             XCTFail("Expected the resampling failure to be surfaced")
             return
         }
-        XCTAssertTrue(message.contains("resample"))
+        XCTAssertEqual(message, "Audio format error. Retries on the next track.")
     }
 
     @MainActor

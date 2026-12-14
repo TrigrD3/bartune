@@ -210,10 +210,10 @@ enum AppUpdateError: LocalizedError, Equatable, Sendable {
     var errorDescription: String? {
         switch self {
         case .invalidEndpoint:
-            return "Invalid GitHub release endpoint URL."
+            return "Invalid update URL."
         case let .httpError(statusCode):
             if statusCode == 403 || statusCode == 429 {
-                return "GitHub API rate limit reached (HTTP \(statusCode)). Please try again later."
+                return "GitHub rate limit reached. Try again later."
             }
             return "Update check failed with HTTP \(statusCode)."
         case .invalidResponse:
@@ -225,11 +225,11 @@ enum AppUpdateError: LocalizedError, Equatable, Sendable {
         case .missingInstallerAsset:
             return "The latest release does not contain a macOS .dmg installer."
         case .invalidChecksumFile:
-            return "Could not parse the release SHA-256 checksum file."
+            return "Couldn't read the release checksum."
         case .missingChecksum:
-            return "The release has no SHA-256 checksum, so the installer was not downloaded."
+            return "Release has no checksum, so it wasn't downloaded."
         case .checksumMismatch:
-            return "Downloaded installer failed SHA-256 verification and was discarded."
+            return "Download failed verification and was discarded."
         case .unsignedUpdate:
             return "This update isn't signed by BarTune, so it wasn't installed."
         case .unsupportedArchitecture:
@@ -744,8 +744,8 @@ enum UpdateChannel: String, CaseIterable, Identifiable, Sendable {
 
     var summary: String {
         switch self {
-        case .stable: return "Tagged GitHub releases. Recommended."
-        case .main: return "A build of every change merged to main. Newer, but less tested."
+        case .stable: return "Official releases. Recommended."
+        case .main: return "Newest builds, before release. Less tested."
         }
     }
 }
