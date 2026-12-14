@@ -7,7 +7,7 @@ VERSION                    # App version (single source of truth, read by build.
 Package.swift              # SwiftPM manifest (macOS 14.2+, BarTune executable + BarTuneTests)
 Sources/BarTune/           # Native Swift macOS menu-bar app
   main.swift               # App entry point
-  DebugPlaybackFixture.swift # Debug builds only: `BARTUNE_DEBUG_FIXTURE` plays one fixture track in place of every player, seeds its lyrics, and feeds the visualizer a repeatable level pattern instead of tapping a player, for the verify-bartune skill
+  DebugPlaybackFixture.swift # Debug builds only: `BARTUNE_DEBUG_FIXTURE` plays one fixture track in place of every player (Play/Pause pauses it; skip and seek do nothing), seeds its lyrics, and feeds the visualizer a repeatable level pattern instead of tapping a player, for the verify-bartune skill
   AppDelegate.swift        # Menu bar status item, hidden main menu routing ⌘,/⌘Q/⌘W/⌘M and Edit shortcuts (⌘Z/⌘X/⌘C/⌘V/⌘A), app lifecycle
   OverlayWindowController.swift # Left-of-notch overlay window (auxiliaryTopLeftArea) & hover/spotlight mask
   LyricsOverlayView.swift  # Menu bar overlay container, line transitions, spotlight mask, visualizer (Core Animation: Animated loop, or live levels eased at 15/30 fps), and track marquee
