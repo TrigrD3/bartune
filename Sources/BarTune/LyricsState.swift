@@ -644,8 +644,9 @@ final class LyricsState: ObservableObject {
     @Published var albumColors: ExtractedAlbumColors?
     @Published var audioSyncStatus: AudioSyncStatus = .idle
     @Published private(set) var hasSourceLyrics: Bool = false
+    @Published var alignmentModelInstalled: Bool = true
     var canResyncCurrentTrack: Bool {
-        audioSyncEngine != .off && hasSourceLyrics && audioSyncStatus.allowsResync
+        audioSyncEngine != .off && hasSourceLyrics && audioSyncStatus.allowsResync && alignmentModelInstalled
     }
     @Published var systemAudioCapturePermission: SystemAudioCapturePermission = .unknown {
         didSet {

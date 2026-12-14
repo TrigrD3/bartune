@@ -119,6 +119,24 @@ final class AudioSyncManagerTests: XCTestCase {
         XCTAssertEqual(freshEngine.shutdownCount, 0)
     }
 
+    @MainActor
+    func testHandleTrackLoadedPublishesWhetherAnAlignmentModelIsInstalled() {
+        let state = LyricsState(userDefaults: defaults)
+        state.audioSyncEngine = .lyricsAlignment
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        let installedModelID = LockedBox<String?>(nil)
+        var deps = makeDependencies(capture: FakeAudioCapture(), launchAligner: { _, _ in nil })
+        deps.activeAlignmentModel = { installedModelID.withLock { $0 } }
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        XCTAssertFalse(state.alignmentModelInstalled, "A Mac with no model on disk must not publish one as installed")
+
+        installedModelID.withLock { $0 = "mms" }
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        XCTAssertTrue(state.alignmentModelInstalled, "An installed model re-enables re-sync")
+    }
+
     func testRecognitionLevelRaisesQuietAudioAndLeavesSilenceAlone() {
         let quiet: [Float] = [0.02, -0.024, 0.01, 0]
         let raised = AudioLevel.normalizedForRecognition(quiet)

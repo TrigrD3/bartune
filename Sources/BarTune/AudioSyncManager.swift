@@ -868,6 +868,7 @@ final class AudioSyncManager {
         baseLines = rawLines
         clearSessionAlignment()
         sessionAlignmentModel = dependencies.activeAlignmentModel()
+        state.alignmentModelInstalled = sessionAlignmentModel != nil
         chromaProfile = AudioChromaProfile()
         recognitionSpanGain = nil
         rawMixBuffer = RawMixBuffer()

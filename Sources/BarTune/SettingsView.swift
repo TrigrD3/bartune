@@ -220,6 +220,12 @@ struct SettingsView: View {
             + "and aligns it again as it plays. Fetched and custom lyrics are kept."
     }
 
+    static func resyncAudioHelpText(modelInstalled: Bool) -> String {
+        modelInstalled
+            ? "Clears cached audio sync for this track and re-aligns it."
+            : "Download the alignment model in Settings → Audio Sync → Models."
+    }
+
     static func resyncAudioIfTrackMatches(pendingTrackId: String, in state: LyricsState) {
         guard state.currentTrack?.id == pendingTrackId else { return }
         state.onResyncCurrentTrack?()
@@ -948,7 +954,7 @@ struct SettingsView: View {
                             resyncPendingTrack = state.currentTrack
                         }
                         .disabled(!state.canResyncCurrentTrack || state.currentTrack == nil)
-                        .help("Clears cached audio sync for this track and re-aligns it.")
+                        .help(Self.resyncAudioHelpText(modelInstalled: state.alignmentModelInstalled))
                     }
                 }
             } header: {
@@ -1489,8 +1495,17 @@ struct SettingsView: View {
     }
 
     private func refreshLyricsAlignerStatus() {
-        installedAlignerVariants = Set(AlignerModelVariant.allCases.filter { LyricsAlignerModel.isInstalled($0) })
-        legacyAlignerInstalled = LyricsAlignerModel.isLegacyInstalled()
+        (installedAlignerVariants, legacyAlignerInstalled) = Self.publishInstalledAligners(to: state)
+    }
+
+    static func publishInstalledAligners(
+        to state: LyricsState,
+        in directory: URL = LyricsAlignerModel.directory
+    ) -> (variants: Set<AlignerModelVariant>, legacy: Bool) {
+        let variants = Set(AlignerModelVariant.allCases.filter { LyricsAlignerModel.isInstalled($0, in: directory) })
+        let legacy = LyricsAlignerModel.isLegacyInstalled(in: directory)
+        state.alignmentModelInstalled = !variants.isEmpty || legacy
+        return (variants, legacy)
     }
 
     private func downloadLyricsAligner(_ variant: AlignerModelVariant) {
