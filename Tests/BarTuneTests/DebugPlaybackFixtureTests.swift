@@ -68,6 +68,36 @@ final class DebugPlaybackFixtureTests: XCTestCase {
         XCTAssertEqual(snapshot?.position ?? 0, 30, accuracy: 1)
     }
 
+    func testPlayPauseFreezesPositionAndResumesWhereItStopped() {
+        let transport = FixtureTransport()
+        XCTAssertEqual(transport.played(at: 4).seconds, 4)
+        XCTAssertTrue(transport.played(at: 4).isPlaying)
+
+        transport.togglePlayPause(at: 5)
+        XCTAssertEqual(transport.played(at: 9).seconds, 5)
+        XCTAssertFalse(transport.played(at: 9).isPlaying)
+        XCTAssertEqual(fixture.pollResult(elapsed: 5, isPlaying: false).components(separatedBy: "\u{1F}")[1], "paused")
+
+        transport.togglePlayPause(at: 10)
+        XCTAssertEqual(transport.played(at: 12).seconds, 7)
+        XCTAssertTrue(transport.played(at: 12).isPlaying)
+    }
+
+    @MainActor
+    func testMonitorPausesTheFixtureOnPlayPause() async {
+        let monitor = SpotifyMonitor(dependencies: fixture.monitorDependencies())
+        var latest: PlaybackSnapshot?
+        monitor.onUpdate = { latest = $0 }
+        monitor.start()
+        await waitUntil { latest?.isPlaying == true }
+
+        monitor.sendCommand(.playPause, expectedTrackId: DebugPlaybackFixture.trackId)
+        await waitUntil { latest?.isPlaying == false }
+        monitor.sendCommand(.playPause, expectedTrackId: DebugPlaybackFixture.trackId)
+        await waitUntil { latest?.isPlaying == true }
+        monitor.stop()
+    }
+
     func testSeededLyricsLoadWithoutNetwork() async {
         let cache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
         fixture.seedLyrics(into: cache)

@@ -26,25 +26,33 @@ struct DebugPlaybackFixture: Decodable, Sendable {
         }
     }
 
-    /// The fixture always plays in "Spotify"; transport commands do nothing.
+    /// The fixture plays in "Spotify"; Play/Pause pauses and resumes it, other transport commands do nothing.
     func monitorDependencies(
         now: @escaping @Sendable () -> PlaybackClock.Instant = { PlaybackClock.now() }
     ) -> SpotifyMonitor.Dependencies {
         let start = now()
+        let transport = FixtureTransport()
         return SpotifyMonitor.Dependencies(
             runningBundleIds: { ["com.spotify.client"] },
-            executeNativeScript: { [self] in pollResult(elapsed: now().timeIntervalSince(start)) },
+            executeNativeScript: { [self] in
+                let played = transport.played(at: now().timeIntervalSince(start))
+                return pollResult(elapsed: played.seconds, isPlaying: played.isPlaying)
+            },
             pollBrowser: { _, _ in nil },
-            executeTransportScript: { _ in },
+            executeTransportScript: { source in
+                if source.contains("playpause") {
+                    transport.togglePlayPause(at: now().timeIntervalSince(start))
+                }
+            },
             now: now,
             observeSystemNotifications: false
         )
     }
 
     /// What Spotify's AppleScript block returns, duration in milliseconds.
-    func pollResult(elapsed: TimeInterval) -> String {
+    func pollResult(elapsed: TimeInterval, isPlaying: Bool = true) -> String {
         let seconds = ((position ?? 0) + elapsed).truncatingRemainder(dividingBy: duration)
-        return ["SPOTIFY", "playing", Self.trackId, title, artist, album ?? "", String(duration * 1000), String(seconds), ""]
+        return ["SPOTIFY", isPlaying ? "playing" : "paused", Self.trackId, title, artist, album ?? "", String(duration * 1000), String(seconds), ""]
             .joined(separator: "\u{1F}")
     }
 
@@ -72,6 +80,30 @@ struct DebugPlaybackFixture: Decodable, Sendable {
             beatPulse: pulse,
             beatCount: beatCount
         )
+    }
+}
+
+/// The fixture player's play/pause state: seconds played stop counting while it is paused.
+final class FixtureTransport: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pausedAt: Double?
+    private var pausedTotal = 0.0
+
+    func togglePlayPause(at elapsed: Double) {
+        lock.withLock {
+            if let pausedAt {
+                pausedTotal += elapsed - pausedAt
+                self.pausedAt = nil
+            } else {
+                pausedAt = elapsed
+            }
+        }
+    }
+
+    func played(at elapsed: Double) -> (seconds: Double, isPlaying: Bool) {
+        lock.withLock {
+            ((pausedAt ?? elapsed) - pausedTotal, pausedAt == nil)
+        }
     }
 }
 
