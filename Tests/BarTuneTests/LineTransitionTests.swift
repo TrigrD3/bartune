@@ -46,6 +46,25 @@ final class LineTransitionTests: XCTestCase {
         XCTAssertEqual(state.lineTransitionDuration, 0.15, accuracy: 0.0001)
     }
 
+    func testSliderStepMakesTheDefaultAndBothEndsReachable() {
+        let range = LyricsState.lineTransitionDurationRange
+        let step = LyricsState.lineTransitionDurationStep
+        let stopCandidates = [
+            LyricsState.lineTransitionDurationDefault,
+            range.lowerBound,
+            range.upperBound,
+        ]
+        for value in stopCandidates {
+            let steps = (value - range.lowerBound) / step
+            XCTAssertEqual(
+                steps,
+                steps.rounded(),
+                accuracy: 1e-9,
+                "\(value) is not a stop of the slider"
+            )
+        }
+    }
+
     func testStartEarlyShowsTheNextLineOneTransitionAhead() {
         let state = LyricsState(userDefaults: defaults)
         state.lineTransitionStyle = .slide
