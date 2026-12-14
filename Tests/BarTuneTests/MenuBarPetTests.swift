@@ -776,6 +776,7 @@ final class MenuBarPetEngineTests: XCTestCase {
         var hopEngine = MenuBarPetEngine()
         var visitedLeft = false
         var visitedRight = false
+        var returnedToLeftFromRight = false
         for _ in 0..<600 {
             let state = hopEngine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: splitTrack))
             let petMinX = state.x
@@ -784,11 +785,17 @@ final class MenuBarPetEngineTests: XCTestCase {
                 petMaxX <= centerLyrics.minX - margin + 0.001 || petMinX >= centerLyrics.maxX + margin - 0.001,
                 "Hopping pet [\(petMinX), \(petMaxX)] overlapped blocked lyrics [\(centerLyrics.minX), \(centerLyrics.maxX)]"
             )
-            if hopEngine.segmentIndex == 0 { visitedLeft = true }
+            if hopEngine.segmentIndex == 0 {
+                visitedLeft = true
+                if visitedRight {
+                    returnedToLeftFromRight = true
+                }
+            }
             if hopEngine.segmentIndex == 1 { visitedRight = true }
         }
         XCTAssertTrue(visitedLeft)
         XCTAssertTrue(visitedRight)
+        XCTAssertTrue(returnedToLeftFromRight)
     }
 
     func testDynamicRelocationWhenLyricsAppearWidenHideAndWhenNoSpaceRemains() {
@@ -1304,26 +1311,114 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         XCTAssertFalse(host.isTimerRunning)
     }
 
-    func testSettingsCopyAndSectionHideSubRowsAndFooterWhenPetIsOff() {
-        XCTAssertNil(MenuBarPetSettingsCopy.footer(showPet: false, showVisualizer: true, motion: .reactsToMusic))
-        XCTAssertNil(MenuBarPetSettingsCopy.footer(showPet: false, showVisualizer: false, motion: .animated))
+    func testSettingsCopyAndSectionHideSubRowsAndFooterWhenPetIsOff() throws {
+        XCTAssertNil(MenuBarPetSettingsCopy.footer(
+            showPet: false,
+            showVisualizer: true,
+            motion: .reactsToMusic,
+            reduceMotion: false,
+            lowCPUMode: true
+        ))
+        XCTAssertNil(MenuBarPetSettingsCopy.footer(
+            showPet: false,
+            showVisualizer: false,
+            motion: .animated,
+            reduceMotion: true,
+            lowCPUMode: false
+        ))
+
+        let reduceMotionFooter = try XCTUnwrap(MenuBarPetSettingsCopy.footer(
+            showPet: true,
+            showVisualizer: false,
+            motion: .animated,
+            reduceMotion: true,
+            lowCPUMode: true
+        ))
+        XCTAssertTrue(reduceMotionFooter.contains("Reduce Motion"))
+        XCTAssertTrue(reduceMotionFooter.contains("asleep"))
+        XCTAssertFalse(reduceMotionFooter.contains("15 fps"))
         XCTAssertEqual(
-            MenuBarPetSettingsCopy.footer(showPet: true, showVisualizer: true, motion: .reactsToMusic),
-            VisualizerMotion.reactsToMusic.footer
+            reduceMotionFooter,
+            MenuBarPetSettingsCopy.footer(
+                showPet: true,
+                showVisualizer: true,
+                motion: .reactsToMusic,
+                reduceMotion: true,
+                lowCPUMode: false
+            )
         )
-        XCTAssertEqual(
-            MenuBarPetSettingsCopy.footer(showPet: true, showVisualizer: false, motion: .animated),
-            VisualizerMotion.animated.footer
-        )
-        let combinedAnimated = MenuBarPetSettingsCopy.footer(showPet: true, showVisualizer: true, motion: .animated)
-        XCTAssertNotNil(combinedAnimated)
+
+        let standaloneAnimatedFull = try XCTUnwrap(MenuBarPetSettingsCopy.footer(
+            showPet: true,
+            showVisualizer: false,
+            motion: .animated,
+            reduceMotion: false,
+            lowCPUMode: false
+        ))
+        XCTAssertNotEqual(standaloneAnimatedFull, VisualizerMotion.animated.footer)
+        XCTAssertTrue(standaloneAnimatedFull.contains("Walks and jams"))
+        XCTAssertTrue(standaloneAnimatedFull.contains("no recording permission"))
+        XCTAssertFalse(standaloneAnimatedFull.contains("15 fps"))
+
+        let standaloneAnimatedLowCPU = try XCTUnwrap(MenuBarPetSettingsCopy.footer(
+            showPet: true,
+            showVisualizer: false,
+            motion: .animated,
+            reduceMotion: false,
+            lowCPUMode: true
+        ))
+        XCTAssertTrue(standaloneAnimatedLowCPU.contains("Walks and jams"))
+        XCTAssertTrue(standaloneAnimatedLowCPU.contains("15 fps"))
+        XCTAssertTrue(standaloneAnimatedLowCPU.contains("Low CPU"))
+
+        let combinedAnimated = try XCTUnwrap(MenuBarPetSettingsCopy.footer(
+            showPet: true,
+            showVisualizer: true,
+            motion: .animated,
+            reduceMotion: false,
+            lowCPUMode: false
+        ))
+        XCTAssertTrue(combinedAnimated.contains("Walks and jams"))
+        XCTAssertTrue(combinedAnimated.contains("Visualizer"))
+        XCTAssertFalse(combinedAnimated.localizedCaseInsensitiveContains("above"))
         XCTAssertNotEqual(combinedAnimated, VisualizerMotion.reactsToMusic.footer)
+
+        let reactsFull = try XCTUnwrap(MenuBarPetSettingsCopy.footer(
+            showPet: true,
+            showVisualizer: true,
+            motion: .reactsToMusic,
+            reduceMotion: false,
+            lowCPUMode: false
+        ))
+        XCTAssertTrue(reactsFull.contains("Follows the song"))
+        XCTAssertTrue(reactsFull.contains("System Audio Recording"))
+        XCTAssertFalse(reactsFull.contains("15 fps"))
+
+        let reactsLowCPU = try XCTUnwrap(MenuBarPetSettingsCopy.footer(
+            showPet: true,
+            showVisualizer: false,
+            motion: .reactsToMusic,
+            reduceMotion: false,
+            lowCPUMode: true
+        ))
+        XCTAssertTrue(reactsLowCPU.contains("Follows the song"))
+        XCTAssertTrue(reactsLowCPU.contains("15 fps"))
+
+        XCTAssertTrue(MenuBarPetSettingsCopy.previewLabel.localizedCaseInsensitiveContains("sample preview"))
+        XCTAssertTrue(MenuBarPetSettingsCopy.previewLabel.contains("2×"))
+        XCTAssertTrue(MenuBarPetSettingsCopy.previewLabel.contains("24 pt"))
         XCTAssertEqual(SettingsAccessibility.menuBarPetPreviewLabel(character: .duck), "Preview of Duck menu bar pet")
 
         let ud = InMemoryUserDefaults()
         let state = LyricsState(userDefaults: ud)
         state.showEqualizer = true
         state.showMenuBarPet = false
+
+        let previewStripHeight = NSHostingView(
+            rootView: MenuBarPetPreviewStrip(state: state, isAnimating: false, reduceMotion: false)
+                .frame(width: 400)
+        ).fittingSize.height
+        XCTAssertGreaterThan(previewStripHeight, MenuBarPetPreviewHostView.stripHeight + 10)
 
         func sectionHeight() -> CGFloat {
             NSHostingView(

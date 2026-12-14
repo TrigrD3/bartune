@@ -1708,15 +1708,29 @@ struct AudioCapturePermissionInfo: Equatable, Sendable {
 
 /// Copy and visibility rules for Settings → Appearance → Menu Bar Pet.
 enum MenuBarPetSettingsCopy {
+    static let previewLabel = "Sample preview · 2× size (24 pt menu bar)"
+
     /// Returns nil while the pet toggle is off so no stale recording or motion copy lingers.
-    static func footer(showPet: Bool, showVisualizer: Bool, motion: VisualizerMotion) -> String? {
+    static func footer(
+        showPet: Bool,
+        showVisualizer: Bool,
+        motion: VisualizerMotion,
+        reduceMotion: Bool,
+        lowCPUMode: Bool
+    ) -> String? {
         guard showPet else { return nil }
-        if motion == .reactsToMusic {
-            return VisualizerMotion.reactsToMusic.footer
+        if reduceMotion {
+            return "Reduce Motion is on: the pet stays asleep even while music plays."
         }
-        return showVisualizer
-            ? "Jams to a steady beat. Set Motion above to Reacts to Music to follow the song."
-            : VisualizerMotion.animated.footer
+        let behavior: String = switch motion {
+        case .reactsToMusic:
+            "Follows the song and sleeps on silence; needs System Audio Recording, never the mic."
+        case .animated:
+            showVisualizer
+                ? "Walks and jams on a built-in loop; uses Visualizer's Motion setting."
+                : "Walks and jams on a built-in loop; needs no recording permission."
+        }
+        return lowCPUMode ? "\(behavior) Runs at 15 fps in Low CPU mode." : behavior
     }
 }
 
@@ -1730,7 +1744,9 @@ struct MenuBarPetSettingsSection: View {
         MenuBarPetSettingsCopy.footer(
             showPet: state.showMenuBarPet,
             showVisualizer: state.showEqualizer,
-            motion: state.visualizerMotion
+            motion: state.visualizerMotion,
+            reduceMotion: reduceMotion,
+            lowCPUMode: state.lowCPUMode
         )
     }
 
@@ -1777,7 +1793,7 @@ struct MenuBarPetSettingsSection: View {
     }
 }
 
-private struct MenuBarPetPreviewStrip: View {
+struct MenuBarPetPreviewStrip: View {
     @ObservedObject var state: LyricsState
     let isAnimating: Bool
     let reduceMotion: Bool
@@ -1790,27 +1806,33 @@ private struct MenuBarPetPreviewStrip: View {
     }
 
     var body: some View {
-        ZStack {
-            backdropColor
-            MenuBarPetPreviewView(
-                character: state.menuBarPetCharacter,
-                isAnimating: isAnimating,
-                usesLiveAudio: state.visualizerDrawsLiveLevels,
-                liveLevels: state.visualizerLevels,
-                outputLatency: state.outputLatencySeconds,
-                reduceMotion: reduceMotion,
-                lowCPUMode: state.lowCPUMode
+        VStack(alignment: .leading, spacing: 6) {
+            Text(MenuBarPetSettingsCopy.previewLabel)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            ZStack {
+                backdropColor
+                MenuBarPetPreviewView(
+                    character: state.menuBarPetCharacter,
+                    isAnimating: isAnimating,
+                    usesLiveAudio: state.visualizerDrawsLiveLevels,
+                    liveLevels: state.visualizerLevels,
+                    outputLatency: state.outputLatencySeconds,
+                    reduceMotion: reduceMotion,
+                    lowCPUMode: state.lowCPUMode
+                )
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: MenuBarPetPreviewHostView.stripHeight)
+            .clipShape(RoundedRectangle(cornerRadius: state.barCornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: state.barCornerRadius, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
             )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(SettingsAccessibility.menuBarPetPreviewLabel(character: state.menuBarPetCharacter))
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: MenuBarPetPreviewHostView.stripHeight)
-        .clipShape(RoundedRectangle(cornerRadius: state.barCornerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: state.barCornerRadius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-        )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(SettingsAccessibility.menuBarPetPreviewLabel(character: state.menuBarPetCharacter))
     }
 }
 
