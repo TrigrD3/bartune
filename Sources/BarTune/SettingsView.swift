@@ -1798,11 +1798,12 @@ private struct MenuBarPetPreviewStrip: View {
                 usesLiveAudio: state.visualizerDrawsLiveLevels,
                 liveLevels: state.visualizerLevels,
                 outputLatency: state.outputLatencySeconds,
-                reduceMotion: reduceMotion
+                reduceMotion: reduceMotion,
+                lowCPUMode: state.lowCPUMode
             )
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 40)
+        .frame(height: MenuBarPetPreviewHostView.stripHeight)
         .clipShape(RoundedRectangle(cornerRadius: state.barCornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: state.barCornerRadius, style: .continuous)

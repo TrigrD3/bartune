@@ -30,6 +30,12 @@ enum MenuBarPetPose: String, CaseIterable, Sendable {
     case beatLeft
     case beatRight
     case hype
+    /// Eyes closed: blinks on a walk, grooms while chilling, and the first frame of waking up.
+    case blink
+    /// Low, stretched stride for sprints and pounces.
+    case dash
+    /// Limbs tucked or spread for leaps, flips, and notch crossings.
+    case air
 }
 
 /// Code-baked 18x16 pixel-art sprite tables and RGBA CGImage renderer with adaptive Light/Dark outlines.
@@ -56,6 +62,8 @@ enum MenuBarPetSprites {
     static let white = RGBA(r: 255, g: 255, b: 255, a: 255)
     static let blushPink = RGBA(r: 255, g: 122, b: 168, a: 255)
     static let hypeGold = RGBA(r: 255, g: 214, b: 68, a: 255)
+    static let lightDust = RGBA(r: 128, g: 132, b: 142, a: 255)
+    static let darkDust = RGBA(r: 200, g: 204, b: 214, a: 255)
     static let clear = RGBA(r: 0, g: 0, b: 0, a: 0)
 
     static func palette(for character: MenuBarPetCharacter) -> Palette {
@@ -100,6 +108,7 @@ enum MenuBarPetSprites {
         case UInt8(ascii: "W"): return white
         case UInt8(ascii: "P"): return blushPink
         case UInt8(ascii: "S"): return hypeGold
+        case UInt8(ascii: "D"): return isDarkAppearance ? darkDust : lightDust
         case UInt8(ascii: "1"): return palette.primary
         case UInt8(ascii: "2"): return palette.secondary
         case UInt8(ascii: "3"): return palette.accent
@@ -114,16 +123,46 @@ enum MenuBarPetSprites {
         facingLeft: Bool = false,
         isDarkAppearance: Bool = true
     ) -> CGImage? {
-        let rows = grid(for: character, pose: pose)
-        let colorPalette = palette(for: character)
-        var bytes = [UInt8](repeating: 0, count: pixelWidth * pixelHeight * 4)
+        image(
+            rows: grid(for: character, pose: pose),
+            size: (pixelWidth, pixelHeight),
+            facingLeft: facingLeft,
+            palette: palette(for: character),
+            isDarkAppearance: isDarkAppearance
+        )
+    }
 
-        for y in 0..<min(pixelHeight, rows.count) {
+    /// Renders a 6x6 particle icon, tinted with the character's palette where the icon uses it.
+    static func renderParticleImage(
+        kind: MenuBarPetParticleKind,
+        character: MenuBarPetCharacter,
+        isDarkAppearance: Bool = true
+    ) -> CGImage? {
+        image(
+            rows: particleGrid(for: kind),
+            size: (particlePixelSize, particlePixelSize),
+            facingLeft: false,
+            palette: palette(for: character),
+            isDarkAppearance: isDarkAppearance
+        )
+    }
+
+    private static func image(
+        rows: [String],
+        size: (width: Int, height: Int),
+        facingLeft: Bool,
+        palette colorPalette: Palette,
+        isDarkAppearance: Bool
+    ) -> CGImage? {
+        let (width, height) = size
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+
+        for y in 0..<min(height, rows.count) {
             let row = Array(rows[y].utf8)
-            for x in 0..<min(pixelWidth, row.count) {
-                let sourceX = facingLeft ? (pixelWidth - 1 - x) : x
+            for x in 0..<min(width, row.count) {
+                let sourceX = facingLeft ? (width - 1 - x) : x
                 let pixel = rgba(for: row[sourceX], palette: colorPalette, isDarkAppearance: isDarkAppearance)
-                let offset = (y * pixelWidth + x) * 4
+                let offset = (y * width + x) * 4
                 bytes[offset] = pixel.r
                 bytes[offset + 1] = pixel.g
                 bytes[offset + 2] = pixel.b
@@ -134,11 +173,11 @@ enum MenuBarPetSprites {
         let data = Data(bytes)
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         return CGImage(
-            width: pixelWidth,
-            height: pixelHeight,
+            width: width,
+            height: height,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: pixelWidth * 4,
+            bytesPerRow: width * 4,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
             provider: provider,
@@ -146,6 +185,58 @@ enum MenuBarPetSprites {
             shouldInterpolate: false,
             intent: .defaultIntent
         )
+    }
+
+    static let particlePixelSize = 6
+
+    static func particleGrid(for kind: MenuBarPetParticleKind) -> [String] {
+        switch kind {
+        case .note:
+            return [
+                "..P...",
+                "..PP..",
+                "..P.P.",
+                "..P...",
+                "PPP...",
+                "PP....",
+            ]
+        case .doubleNote:
+            return [
+                ".11111",
+                ".1...1",
+                ".1...1",
+                "11..11",
+                "11..11",
+                "......",
+            ]
+        case .sparkle:
+            return [
+                "..S...",
+                "..S...",
+                "SSWSS.",
+                "..S...",
+                "..S...",
+                "......",
+            ]
+        case .dust:
+            return [
+                "......",
+                "......",
+                ".DD...",
+                "DDDD..",
+                ".DDDD.",
+                "......",
+            ]
+        case .sleepZ:
+            return [
+                "OOOOO.",
+                "...O..",
+                "..O...",
+                ".O....",
+                "OOOOO.",
+                "......",
+            ]
+        }
     }
 
     static func grid(for character: MenuBarPetCharacter, pose: MenuBarPetPose) -> [String] {
@@ -276,6 +367,63 @@ enum MenuBarPetSprites {
                 "..................",
                 "..................",
             ]
+        case .blink:
+            return [
+                "..................",
+                "..................",
+                ".....OO....OO.....",
+                "....O1POOOO1PO....",
+                "...O1121112111O...",
+                "...O1111111111O...",
+                "...O1221111221O...",
+                "..OO1P33EE33P1O...",
+                ".O21O11333311O....",
+                ".O1O1113333111O...",
+                "..OO2113333112O...",
+                "...O1111111111O...",
+                "...O11OO..OO11O...",
+                "..O33O......O33O..",
+                "..OOO........OOO..",
+                "..................",
+            ]
+        case .dash:
+            return [
+                "..................",
+                "..................",
+                "..................",
+                ".....OO....OO.....",
+                "....O1POOOO1PO....",
+                "...O1121112111O...",
+                "...O1111111111O...",
+                "...O11E1111E11O...",
+                "OOOO1P33EE33P1O...",
+                "O221O1133331111O..",
+                "OOOO21133331112O..",
+                "...O111111111111O.",
+                "..O33OOOO..OOO33O.",
+                ".O33O.........OOO.",
+                ".OOO..............",
+                "..................",
+            ]
+        case .air:
+            return [
+                "..................",
+                ".....OO....OO.....",
+                "....O1POOOO1PO....",
+                "...O1121112111O...",
+                ".OOO11E1111E11OOO.",
+                "O33O1P33EE33P1O33O",
+                ".OO.O11333311O.OO.",
+                "...O2113333112O...",
+                "...O1113333111O...",
+                "...O1111111111O...",
+                "...O33O....O33O...",
+                "...OOO......OOO...",
+                "..................",
+                "..................",
+                "..................",
+                "..................",
+            ]
         }
     }
 
@@ -393,6 +541,63 @@ enum MenuBarPetSprites {
                 "....O11111111O....",
                 "...OWWOO..OOWWO...",
                 "...OOO......OOO...",
+                "..................",
+                "..................",
+                "..................",
+            ]
+        case .blink:
+            return [
+                "..................",
+                "..................",
+                ".....OO....OO.....",
+                "....O21OOOO12O....",
+                "...O1111111111O...",
+                "...O11WW11WW11O...",
+                "...O1122112211O...",
+                "..OO1WWWWEEWWW1O..",
+                ".O12O1333P3331O...",
+                ".O2O111WWWW1111O..",
+                "..OO111WWWW1111O..",
+                "...O1111111111O...",
+                "...O11OO..OO11O...",
+                "..OWWO......OWWO..",
+                "..OOO........OOO..",
+                "..................",
+            ]
+        case .dash:
+            return [
+                "..................",
+                "..................",
+                "..................",
+                ".......OO....OO...",
+                "......O21OOOO12O..",
+                ".....O1111111111O.",
+                ".....O11WW11WW11O.",
+                ".....O11EW11WE11O.",
+                "OOO.OO1WWWWEEWWW1O",
+                "O12OO133333331111O",
+                "OOO1111WWWW11111O.",
+                "...O111111111111O.",
+                "..OWWOOOO..OOOWWO.",
+                ".OWWO.........OOO.",
+                ".OOO..............",
+                "..................",
+            ]
+        case .air:
+            return [
+                "..................",
+                ".....OO....OO.....",
+                "....O21OOOO12O....",
+                "...O1111111111O...",
+                ".OOO11WW11WW11OOO.",
+                "OWWO11EW11WE11OWWO",
+                ".OO.O1WWPPWW1O.OO.",
+                "...O2133333312O...",
+                "...O11WWWWWW11O...",
+                "...O1111111111O...",
+                "...OWWO....OWWO...",
+                "...OOO......OOO...",
+                "..................",
                 "..................",
                 "..................",
                 "..................",
@@ -518,6 +723,63 @@ enum MenuBarPetSprites {
                 "..................",
                 "..................",
             ]
+        case .blink:
+            return [
+                "..................",
+                "......OO..........",
+                ".....O11OO........",
+                "....O111111O......",
+                "....O1112211O.....",
+                "....O111P111OOO...",
+                "....O1111111333O..",
+                "..OOO1111111OOO...",
+                ".O11112222111O....",
+                ".O11222222211O....",
+                "..O1122222111O....",
+                "...O11111111O.....",
+                "....O3O..O3O......",
+                "...O33O...O33O....",
+                "...OOO.....OOO....",
+                "..................",
+            ]
+        case .dash:
+            return [
+                "..................",
+                ".......OO.........",
+                "......O11OO.......",
+                ".....O111111O.....",
+                ".....O1111E11O....",
+                ".....O111P111OOO..",
+                ".....O1111111333O.",
+                "OOOOOO1111111OOO..",
+                "O2222O1222211O....",
+                ".OOOO1222222O.....",
+                "....O11222111O....",
+                "....O11111111O....",
+                "...O3OO...O3O.....",
+                "..O33O.....O33O...",
+                "..OOO.......OOO...",
+                "..................",
+            ]
+        case .air:
+            return [
+                "..................",
+                ".OO...OO.......OO.",
+                "O22O.O11OO...O22O.",
+                "O222O111111O.O22O.",
+                ".O22O1111E11O22O..",
+                "..O2O111P111OOO...",
+                "...OO1111111333O..",
+                "....O1111111OOO...",
+                "....O1122211O.....",
+                "....O1222221O.....",
+                ".....O11111O......",
+                ".....O3OO3O.......",
+                ".....OOOOOO.......",
+                "..................",
+                "..................",
+                "..................",
+            ]
         }
     }
 
@@ -634,6 +896,63 @@ enum MenuBarPetSprites {
                 "....O11333311O....",
                 "...O22OO..OO22O...",
                 "...OOO......OOO...",
+                "..................",
+                "..................",
+                "..................",
+                "..................",
+            ]
+        case .blink:
+            return [
+                "..................",
+                "..................",
+                "....OOO..OOO......",
+                "...O1W1OO1W1O.....",
+                "...O12111121O.....",
+                "..O1111111111O....",
+                "..O1P11EE11P1O....",
+                "..O1111111111O....",
+                "..O2113333112O....",
+                "..O2133333312O....",
+                "..O1133333311O....",
+                "..O2113333112O....",
+                ".O22OO....OO22O...",
+                ".O11O......O11O...",
+                ".OOO........OOO...",
+                "..................",
+            ]
+        case .dash:
+            return [
+                "..................",
+                "..................",
+                "......OOO..OOO....",
+                ".....O1W1OO1W1O...",
+                ".....O1E1111E1O...",
+                "....O1111111111O..",
+                "....O1P11EE11P1O..",
+                "....O1111111111O..",
+                "....O2113333112O..",
+                ".OOOO2133333312O..",
+                "O2222O133333311O..",
+                ".OOOO2113333112OO.",
+                "....OO.......O22O.",
+                ".............OOO..",
+                "..................",
+                "..................",
+            ]
+        case .air:
+            return [
+                "..................",
+                ".....OOO..OOO.....",
+                "....O1W1OO1W1O....",
+                "....O1E1111E1O....",
+                "OOOO1111111111OOOO",
+                "O11O1P11EE11P1O11O",
+                ".OO.O21333312O.OO.",
+                "....O13333331O....",
+                "....O21111112O....",
+                "...O22O....O22O...",
+                "...OOO......OOO...",
+                "..................",
                 "..................",
                 "..................",
                 "..................",
@@ -756,6 +1075,63 @@ enum MenuBarPetSprites {
                 ".....OOOOOOOO.....",
                 "..................",
                 "..................",
+                "..................",
+                "..................",
+                "..................",
+            ]
+        case .blink:
+            return [
+                "..................",
+                "..................",
+                "..................",
+                ".......OOOO.......",
+                ".....OO3311OO.....",
+                "....O3W111111O....",
+                "...O3111111111O...",
+                "...O1112211221O...",
+                "..O1111P1111P11O..",
+                "..O111111EE1111O..",
+                "..O211111111112O..",
+                "..O221111111122O..",
+                "...O2222222222O...",
+                "....OOOOOOOOOO....",
+                "..................",
+                "..................",
+            ]
+        case .dash:
+            return [
+                "..................",
+                "..................",
+                "..................",
+                "..................",
+                "..................",
+                ".........OOOOO....",
+                "......OOO33111OO..",
+                "....OO1113W11111O.",
+                "..OO111111E11E11O.",
+                ".O1111111P1111P1O.",
+                "O22111111111EE11O.",
+                "O2221111111111112O",
+                ".O22222222222222O.",
+                "..OOOOOOOOOOOOOO..",
+                "..................",
+                "..................",
+            ]
+        case .air:
+            return [
+                "..................",
+                ".......OOOO.......",
+                "......O3311O......",
+                ".....O3W1111O.....",
+                ".....O311111O.....",
+                "....O11E11E11O....",
+                "....O1P1111P1O....",
+                "....O111EE111O....",
+                "....O11111111O....",
+                "....O21111112O....",
+                "....O22111122O....",
+                ".....O222222O.....",
+                "......OOOOOO......",
                 "..................",
                 "..................",
                 "..................",

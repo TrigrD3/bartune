@@ -24,8 +24,9 @@ final class MenuBarPetSpritesTests: XCTestCase {
         return bytes
     }
 
-    func testAllFiveCharactersAndSixPosesRenderCrisp18x16Sprites() throws {
+    func testAllFiveCharactersAndNinePosesRenderCrisp18x16Sprites() throws {
         XCTAssertEqual(MenuBarPetCharacter.allCases, [.cat, .dog, .duck, .frog, .slime])
+        XCTAssertEqual(MenuBarPetPose.allCases.count, 9)
         XCTAssertEqual(MenuBarPetCharacter.allCases.map(\.title), ["Cat", "Dog", "Duck", "Frog", "Slime"])
 
         var characterSignatures = Set<Data>()
@@ -80,6 +81,32 @@ final class MenuBarPetSpritesTests: XCTestCase {
                 XCTAssertEqual(darkBytes[leftOffset..<(leftOffset + 4)], flippedBytes[mirroredOffset..<(mirroredOffset + 4)])
             }
         }
+    }
+
+    func testParticleIconsRenderCrisp6x6InDistinctShapes() throws {
+        var shapes = Set<Data>()
+        for kind in MenuBarPetParticleKind.allCases {
+            let grid = MenuBarPetSprites.particleGrid(for: kind)
+            XCTAssertEqual(grid.count, MenuBarPetSprites.particlePixelSize)
+            XCTAssertTrue(grid.allSatisfy { $0.count == MenuBarPetSprites.particlePixelSize })
+            let image = try XCTUnwrap(MenuBarPetSprites.renderParticleImage(kind: kind, character: .frog, isDarkAppearance: true))
+            XCTAssertEqual(image.width, 6)
+            XCTAssertEqual(image.height, 6)
+            let bytes = try rgbaBytes(from: image)
+            XCTAssertGreaterThan(stride(from: 3, to: bytes.count, by: 4).filter { bytes[$0] > 0 }.count, 5, "\(kind)")
+            shapes.insert(Data(bytes))
+        }
+        XCTAssertEqual(shapes.count, MenuBarPetParticleKind.allCases.count)
+
+        // The sleep z and dust follow the menu bar's appearance; the second note takes each pet's colour.
+        for kind in [MenuBarPetParticleKind.sleepZ, .dust] {
+            let light = try rgbaBytes(from: XCTUnwrap(MenuBarPetSprites.renderParticleImage(kind: kind, character: .cat, isDarkAppearance: false)))
+            let dark = try rgbaBytes(from: XCTUnwrap(MenuBarPetSprites.renderParticleImage(kind: kind, character: .cat, isDarkAppearance: true)))
+            XCTAssertNotEqual(light, dark, "\(kind)")
+        }
+        let catNote = try rgbaBytes(from: XCTUnwrap(MenuBarPetSprites.renderParticleImage(kind: .doubleNote, character: .cat)))
+        let slimeNote = try rgbaBytes(from: XCTUnwrap(MenuBarPetSprites.renderParticleImage(kind: .doubleNote, character: .slime)))
+        XCTAssertNotEqual(catNote, slimeNote)
     }
 }
 
@@ -159,7 +186,7 @@ final class MenuBarPetEngineTests: XCTestCase {
                 track: nonNotchedTrack
             )
         )
-        XCTAssertEqual(awake.behavior, .walking)
+        XCTAssertEqual(awake.behavior, .wakingUp)
 
         var last = awake
         for _ in 0..<20 {
@@ -172,104 +199,322 @@ final class MenuBarPetEngineTests: XCTestCase {
         XCTAssertEqual(last.pose, .sleep)
     }
 
-    func testAnimatedModeAlternatesWalkingAndJammingWithBeatParityAndHype() {
-        var engine = MenuBarPetEngine()
-        var seenWalkPoses = Set<MenuBarPetPose>()
-        var seenJamPoses = Set<MenuBarPetPose>()
-        var sawJamming = false
-        var returnedToWalkingAfterJam = false
-
-        for _ in 0..<220 {
-            let state = engine.advance(
-                dt: 0.05,
-                input: MenuBarPetInput(isPlaying: true, track: nonNotchedTrack)
-            )
-            if state.behavior == .walking {
-                seenWalkPoses.insert(state.pose)
-                if sawJamming {
-                    returnedToWalkingAfterJam = true
-                }
-            } else if state.behavior == .jamming {
-                sawJamming = true
-                seenJamPoses.insert(state.pose)
-            }
-        }
-
-        XCTAssertTrue(seenWalkPoses.contains(.walkA))
-        XCTAssertTrue(seenWalkPoses.contains(.walkB))
-        XCTAssertTrue(sawJamming)
-        XCTAssertTrue(returnedToWalkingAfterJam)
-        XCTAssertTrue(seenJamPoses.contains(.beatLeft))
-        XCTAssertTrue(seenJamPoses.contains(.beatRight))
-        XCTAssertTrue(seenJamPoses.contains(.hype))
+    /// A song for live-audio tests: beats every 0.5 s, a quiet verse, then the drop into a loud chorus at `dropAt`.
+    private func song(at seconds: Double, dropAt: Double = 6) -> VisualizerLevels {
+        let beatCount = UInt32(seconds * 2)
+        let loudness: Float = seconds < dropAt ? 0.15 : 0.9
+        return VisualizerLevels(
+            bands: Array(repeating: loudness, count: 8),
+            loudness: loudness,
+            pulse: 0,
+            beatPulse: 0,
+            beatCount: beatCount
+        )
     }
 
-    func testLiveAudioDrivesAlternatingBeatHitsAndHypeAtLowFPS() {
+    private func record(
+        seconds: Double,
+        dt: Double,
+        engine: inout MenuBarPetEngine,
+        input: (Double) -> MenuBarPetInput
+    ) -> [MenuBarPetRenderState] {
+        var states: [MenuBarPetRenderState] = []
+        var time = 0.0
+        while time < seconds {
+            time += dt
+            states.append(engine.advance(dt: dt, input: input(time)))
+        }
+        return states
+    }
+
+    func testAnimatedPhraseCyclesThroughChillJamSprintAndDropTricks() {
         var engine = MenuBarPetEngine()
-        // Advance past walkPhaseDuration into jamming using moderate loudness.
-        var beatCount: UInt32 = 0
-        for step in 0..<85 {
-            if step % 8 == 0 {
-                beatCount += 1
-            }
-            let levels = VisualizerLevels(
-                bands: Array(repeating: 0.3, count: 8),
-                loudness: 0.3,
-                pulse: 0,
-                beatPulse: step % 8 == 0 ? 1 : 0.1,
-                beatCount: beatCount
-            )
-            _ = engine.advance(
-                dt: 1.0 / 15.0,
-                input: MenuBarPetInput(isPlaying: true, levels: levels, usesLiveAudio: true, track: nonNotchedTrack)
-            )
+        let states = record(seconds: 60, dt: 1.0 / 30.0, engine: &engine) { _ in
+            MenuBarPetInput(isPlaying: true, track: self.nonNotchedTrack, character: .cat)
         }
-        XCTAssertEqual(engine.behavior, .jamming)
+        let behaviors = Set(states.map(\.behavior))
+        XCTAssertEqual(behaviors, [.wakingUp, .walking, .sprinting, .jamming, .trick, .chilling])
+        XCTAssertEqual(states.first?.behavior, .wakingUp)
 
-        // Trigger two consecutive live beats at moderate energy -> alternating beatLeft & beatRight.
-        beatCount += 1
-        let beatA = engine.advance(
-            dt: 1.0 / 15.0,
-            input: MenuBarPetInput(
-                isPlaying: true,
-                levels: VisualizerLevels(bands: Array(repeating: 0.3, count: 8), loudness: 0.3, pulse: 0, beatPulse: 1, beatCount: beatCount),
-                usesLiveAudio: true,
-                track: nonNotchedTrack
-            )
-        )
-        beatCount += 1
-        let beatB = engine.advance(
-            dt: 1.0 / 15.0,
-            input: MenuBarPetInput(
-                isPlaying: true,
-                levels: VisualizerLevels(bands: Array(repeating: 0.3, count: 8), loudness: 0.3, pulse: 0, beatPulse: 1, beatCount: beatCount),
-                usesLiveAudio: true,
-                track: nonNotchedTrack
-            )
-        )
-        XCTAssertEqual(Set([beatA.pose, beatB.pose]), Set([.beatLeft, .beatRight]))
-        XCTAssertGreaterThan(beatA.hopOffsetY, 1.0)
+        let jamPoses = Set(states.filter { $0.behavior == .jamming }.map(\.pose))
+        XCTAssertTrue(jamPoses.isSuperset(of: [.beatLeft, .beatRight, .hype]))
+        XCTAssertTrue(Set(states.filter { $0.behavior == .walking }.map(\.pose)).isSuperset(of: [.walkA, .walkB, .blink]))
+        XCTAssertTrue(Set(states.filter { $0.behavior == .sprinting }.map(\.pose)).contains(.dash))
+        XCTAssertTrue(Set(states.filter { $0.behavior == .chilling }.map(\.pose)).isSuperset(of: [.blink, .walkA]))
 
-        // Ramp energy high -> next beat hits hype pose with higher bounce.
-        var hypeState = beatB
-        for step in 0..<30 {
-            if step == 29 {
-                beatCount += 1
-            }
-            let loud = VisualizerLevels(
-                bands: Array(repeating: 0.9, count: 8),
-                loudness: 0.9,
-                pulse: 1,
-                beatPulse: step == 29 ? 1 : 0.1,
-                beatCount: beatCount
-            )
-            hypeState = engine.advance(
-                dt: 1.0 / 15.0,
-                input: MenuBarPetInput(isPlaying: true, levels: loud, usesLiveAudio: true, track: nonNotchedTrack)
-            )
+        // Jams headbang both ways; the cat's drop trick is a full backflip.
+        let jamTilts = states.filter { $0.behavior == .jamming }.map(\.rotationZ)
+        XCTAssertGreaterThan(jamTilts.max() ?? 0, 0.1)
+        XCTAssertLessThan(jamTilts.min() ?? 0, -0.1)
+        let tricks = states.filter { $0.behavior == .trick }
+        XCTAssertGreaterThan(tricks.map { abs($0.rotationZ) }.max() ?? 0, .pi)
+        // Each trick crouches, then leaps; beat hops land with a squash.
+        XCTAssertLessThan(tricks.first?.scaleY ?? 1, 0.9)
+        XCTAssertGreaterThan(tricks.map(\.hopOffsetY).max() ?? 0, 3)
+        XCTAssertGreaterThan(states.filter { $0.behavior == .jamming }.map(\.scaleX).max() ?? 0, 1.15)
+        // A loud jam pops a fresh sparkle every fourth beat.
+        XCTAssertTrue(states.contains { state in
+            state.behavior == .jamming && (0..<3).contains { state.particles[$0]?.kind == .sparkle && (state.particles[$0]?.age ?? 1) < 0.04 }
+        })
+        // Sprints are at least the 6 s cooldown apart; chilling looks both ways.
+        let sprintStarts = zip(states, states.dropFirst()).enumerated()
+            .filter { $1.0.behavior != .sprinting && $1.1.behavior == .sprinting }
+            .map { Double($0.offset) / 30 }
+        XCTAssertGreaterThan(sprintStarts.count, 1)
+        XCTAssertTrue(zip(sprintStarts, sprintStarts.dropFirst()).allSatisfy { $1 - $0 >= 6 }, "\(sprintStarts)")
+        XCTAssertEqual(Set(states.filter { $0.behavior == .chilling }.map(\.facingLeft)), [false, true])
+
+        // Chills only in the quiet verse; sprints lean into the run.
+        let sprintLean = states.filter { $0.behavior == .sprinting }.map { abs($0.rotationZ) }.max() ?? 0
+        XCTAssertGreaterThan(sprintLean, 0.15)
+        let kinds = Set(states.flatMap { state in (0..<3).compactMap { state.particles[$0]?.kind } })
+        XCTAssertEqual(kinds, [.note, .doubleNote, .sparkle, .dust])
+    }
+
+    func testLiveDropTriggersOneTrickThenCooldownAndQuietVerseChills() {
+        var engine = MenuBarPetEngine()
+        let states = record(seconds: 8, dt: 1.0 / 15.0, engine: &engine) { time in
+            MenuBarPetInput(isPlaying: true, levels: self.song(at: time), usesLiveAudio: true, track: self.nonNotchedTrack)
         }
-        XCTAssertEqual(hypeState.pose, .hype)
-        XCTAssertGreaterThan(hypeState.hopOffsetY, 2.5)
+        let verse = states.prefix(Int(6 * 15) - 1)
+        XCTAssertTrue(verse.contains { $0.behavior == .chilling }, "quiet verse should chill")
+        XCTAssertFalse(verse.contains { $0.behavior == .trick || $0.behavior == .sprinting })
+
+        // The drop at 6 s fires a trick within a beat; the 3 s cooldown keeps the next 2 s of chorus trick-free.
+        let afterDrop = Array(states.suffix(from: 6 * 15))
+        let trickStart = afterDrop.firstIndex { $0.behavior == .trick }
+        XCTAssertNotNil(trickStart)
+        XCTAssertLessThan(trickStart ?? .max, 9)
+        let trickEnd = afterDrop.lastIndex { $0.behavior == .trick } ?? 0
+        XCTAssertLessThan(trickEnd - (trickStart ?? 0), 12)
+        XCTAssertFalse(afterDrop.suffix(from: trickEnd + 1).contains { $0.behavior == .trick })
+        XCTAssertEqual(engine.trickStyle, .flip)
+    }
+
+    func testBassKickCountsAsBeatOnlyClearOfTheLastBeat() {
+        var engine = MenuBarPetEngine()
+        func levels(pulse: Float) -> VisualizerLevels {
+            VisualizerLevels(bands: Array(repeating: 0.5, count: 8), loudness: 0.5, pulse: pulse, beatPulse: 0, beatCount: 7)
+        }
+        let input = { (pulse: Float) in
+            MenuBarPetInput(isPlaying: true, levels: levels(pulse: pulse), usesLiveAudio: true, track: self.nonNotchedTrack)
+        }
+        _ = engine.advance(dt: 0.05, input: input(0))
+        let start = engine.beatCountTotal
+        // The gated beat counter never moves; a rising bass pulse is the only beat signal.
+        _ = engine.advance(dt: 0.3, input: input(0.9))
+        XCTAssertEqual(engine.beatCountTotal, start + 1)
+        _ = engine.advance(dt: 0.05, input: input(0.9))
+        XCTAssertEqual(engine.beatCountTotal, start + 1, "a held pulse is one kick")
+        _ = engine.advance(dt: 0.05, input: input(0.2))
+        _ = engine.advance(dt: 0.05, input: input(0.95))
+        XCTAssertEqual(engine.beatCountTotal, start + 1, "a kick inside minBeatSpacing is ignored")
+        _ = engine.advance(dt: 0.2, input: input(0.2))
+        _ = engine.advance(dt: 0.05, input: input(0.95))
+        XCTAssertEqual(engine.beatCountTotal, start + 2)
+    }
+
+    func testPausingMidTrickFreezesACleanSleepAndPlayWakesWithAPerkHop() {
+        var engine = MenuBarPetEngine()
+        var time = 0.0
+        var state = engine.advance(dt: 0, input: MenuBarPetInput(isPlaying: true, track: nonNotchedTrack))
+        while state.behavior != .trick || abs(state.rotationZ) < 0.5 {
+            time += 1.0 / 30.0
+            state = engine.advance(dt: 1.0 / 30.0, input: MenuBarPetInput(isPlaying: true, track: nonNotchedTrack))
+            XCTAssertLessThan(time, 40, "Animated mode should flip within one phrase")
+            if time >= 40 { return }
+        }
+        XCTAssertGreaterThan(engine.particles.activeCount, 0)
+
+        let paused = engine.advance(dt: 0, input: MenuBarPetInput(isPlaying: false, track: nonNotchedTrack))
+        XCTAssertEqual(paused.behavior, .sleeping)
+        XCTAssertEqual(paused.pose, .sleep)
+        XCTAssertEqual(paused.rotationZ, 0)
+        XCTAssertEqual(paused.scaleX, 1)
+        XCTAssertEqual(paused.scaleY, 1)
+        XCTAssertEqual(paused.hopOffsetY, 0)
+        XCTAssertEqual(paused.particles.activeCount, 0)
+
+        let woke = engine.advance(dt: 0, input: MenuBarPetInput(isPlaying: true, track: nonNotchedTrack))
+        XCTAssertEqual(woke.behavior, .wakingUp)
+        XCTAssertEqual(woke.pose, .blink)
+        XCTAssertEqual(woke.particles[0]?.kind, .sparkle)
+        let wakeStates = record(seconds: 0.5, dt: 1.0 / 30.0, engine: &engine) { _ in
+            MenuBarPetInput(isPlaying: true, track: self.nonNotchedTrack)
+        }
+        XCTAssertTrue(wakeStates.contains { $0.pose == .air && $0.hopOffsetY > 2 })
+        XCTAssertEqual(wakeStates.last?.behavior, .walking)
+    }
+
+    func testLiveSilenceSnoresWithRisingZButPauseAndReduceMotionStayStill() {
+        var engine = MenuBarPetEngine()
+        let silent = MenuBarPetInput(isPlaying: true, usesLiveAudio: true, track: nonNotchedTrack, character: .duck)
+        let states = record(seconds: 5, dt: 1.0 / 15.0, engine: &engine) { _ in silent }
+        XCTAssertEqual(states.last?.behavior, .sleeping)
+        let zs = states.compactMap { state in (0..<3).compactMap { state.particles[$0] }.first { $0.kind == .sleepZ } }
+        XCTAssertGreaterThan(zs.count, 10)
+        XCTAssertGreaterThan(zs.last?.y ?? 0, zs.first?.y ?? 0, "z floats up")
+
+        let paused = engine.advance(dt: 1.0 / 15.0, input: MenuBarPetInput(isPlaying: false, track: nonNotchedTrack))
+        XCTAssertEqual(paused.particles.activeCount, 0)
+        var still = engine
+        let pausedAgain = record(seconds: 3, dt: 1.0 / 15.0, engine: &still) { _ in
+            MenuBarPetInput(isPlaying: false, track: self.nonNotchedTrack)
+        }
+        XCTAssertTrue(pausedAgain.allSatisfy { $0.particles.activeCount == 0 })
+        let reduced = record(seconds: 3, dt: 1.0 / 15.0, engine: &engine) { _ in
+            MenuBarPetInput(isPlaying: true, reduceMotion: true, track: self.nonNotchedTrack)
+        }
+        XCTAssertTrue(reduced.allSatisfy { $0.particles.activeCount == 0 && $0.pose == .sleep })
+    }
+
+    func testCharactersMoveDifferently() {
+        func run(_ character: MenuBarPetCharacter) -> [MenuBarPetRenderState] {
+            var engine = MenuBarPetEngine()
+            return record(seconds: 40, dt: 1.0 / 30.0, engine: &engine) { _ in
+                MenuBarPetInput(isPlaying: true, track: self.notchedTrack, character: character, baselineY: 5.25)
+            }
+        }
+        let cat = run(.cat)
+        let frog = run(.frog)
+        let slime = run(.slime)
+        let duck = run(.duck)
+        let dog = run(.dog)
+        func peakWalkHop(_ states: [MenuBarPetRenderState]) -> CGFloat {
+            states.filter { $0.behavior == .walking }.map(\.hopOffsetY).max() ?? 0
+        }
+        // The frog hops along on every stride; the cat barely bobs.
+        XCTAssertGreaterThan(peakWalkHop(frog), peakWalkHop(cat) + 1)
+        // The slime squashes hardest on landing.
+        XCTAssertGreaterThan(slime.map(\.scaleX).max() ?? 0, (cat.map(\.scaleX).max() ?? 0) + 0.05)
+        // The duck waddles while sprinting; the slime rolls forward where the cat flips backward.
+        let duckSway = duck.filter { $0.behavior == .sprinting }.map(\.rotationZ)
+        XCTAssertGreaterThan((duckSway.max() ?? 0) - (duckSway.min() ?? 0), 0.3)
+        XCTAssertTrue(duck.contains { $0.behavior == .trick && $0.pose == .hype }, "duck hovers with flapping wings")
+        XCTAssertTrue(dog.contains { $0.behavior == .trick && $0.pose == .hype && $0.rotationZ == 0 }, "dog star-jumps")
+        func firstFlipDirection(_ states: [MenuBarPetRenderState]) -> CGFloat {
+            let state = states.first { $0.behavior == .trick && abs($0.rotationZ) > 1 }
+            return (state?.rotationZ ?? 0) * ((state?.facingLeft ?? false) ? -1 : 1)
+        }
+        XCTAssertGreaterThan(firstFlipDirection(cat), 0)
+        XCTAssertLessThan(firstFlipDirection(slime), 0)
+        // The dog sprints fastest.
+        func sprintSpeed(_ states: [MenuBarPetRenderState]) -> CGFloat {
+            zip(states, states.dropFirst())
+                .filter { $0.behavior == .sprinting && $1.behavior == .sprinting && $0.facingLeft == $1.facingLeft }
+                .map { abs($1.x - $0.x) * 30 }
+                .max() ?? 0
+        }
+        XCTAssertGreaterThan(sprintSpeed(dog), sprintSpeed(cat) + 10)
+        XCTAssertGreaterThan(sprintSpeed(cat), 85)
+    }
+
+    func testLeapsAndParticlesUseTheBarsHeadroomWithoutClipping() {
+        func run(track: MenuBarWalkTrack, baselineY: CGFloat, scale: CGFloat = 1) -> [MenuBarPetRenderState] {
+            var engine = MenuBarPetEngine()
+            return record(seconds: 40, dt: 1.0 / 30.0, engine: &engine) { _ in
+                MenuBarPetInput(isPlaying: true, track: track, character: .frog, baselineY: baselineY, spriteScale: scale)
+            }
+        }
+        let tight = run(track: nonNotchedTrack, baselineY: 2)
+        let roomy = run(track: notchedTrack, baselineY: 5.25)
+        let peak = { (states: [MenuBarPetRenderState]) in states.map(\.spriteFrame.maxY).max() ?? 0 }
+        XCTAssertGreaterThan(peak(roomy), 34)
+        XCTAssertLessThanOrEqual(peak(roomy), 37.001)
+        XCTAssertGreaterThan(peak(tight), 22)
+        XCTAssertLessThanOrEqual(peak(tight), 24.001)
+
+        // Notes rise over the head on a roomy bar, and come off the shoulder on a 24 pt bar.
+        func firstNote(_ states: [MenuBarPetRenderState]) -> (MenuBarPetRenderState, MenuBarPetParticle)? {
+            for state in states {
+                for slot in 0..<3 {
+                    if let particle = state.particles[slot], particle.kind == .note, particle.age < 0.05 {
+                        return (state, particle)
+                    }
+                }
+            }
+            return nil
+        }
+        if let (state, note) = firstNote(roomy) {
+            XCTAssertGreaterThan(note.y, 5.25 + 12)
+            XCTAssertTrue(note.x > state.x && note.x < state.x + 18)
+        } else {
+            XCTFail("no note on the notched bar")
+        }
+        if let (state, note) = firstNote(tight) {
+            XCTAssertLessThan(note.y, 2 + 12)
+            XCTAssertTrue(note.x + 6 <= state.x + 1 || note.x >= state.x + 17)
+        } else {
+            XCTFail("no note on the 24 pt bar")
+        }
+
+        let preview = MenuBarWalkTrack.previewTrack(width: 420, height: MenuBarPetPreviewHostView.stripHeight, petWidth: 36)
+        let previewStates = run(track: preview, baselineY: 2, scale: 2)
+        XCTAssertGreaterThan(peak(previewStates), 50)
+        XCTAssertLessThanOrEqual(peak(previewStates), 54.001)
+    }
+
+    func testDrawnPetAndParticlesNeverLeaveTheBarOrTouchTheLyrics() {
+        let margin = MenuBarWalkTrack.blockedFrameMargin
+        let lyricsLeft = CGRect(x: 38, y: 877, width: 566, height: 22)
+        let lyricsMiddle = CGRect(x: 520, y: 947, width: 300, height: 33)
+        let stages: [(name: String, track: MenuBarWalkTrack, lyrics: CGRect, baselineY: CGFloat)] = [
+            ("24 pt bar", MenuBarWalkTrack.make(
+                screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 876),
+                auxiliaryTopLeftArea: nil,
+                auxiliaryTopRightArea: nil,
+                blockedFrames: [lyricsLeft]
+            ), lyricsLeft, 2),
+            ("notched bar", MenuBarWalkTrack.make(
+                screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+                visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 945),
+                auxiliaryTopLeftArea: CGRect(x: 0, y: 945, width: 650, height: 37),
+                auxiliaryTopRightArea: CGRect(x: 862, y: 945, width: 650, height: 37),
+                blockedFrames: [lyricsMiddle]
+            ), lyricsMiddle, 5.25),
+        ]
+        for stage in stages {
+            let height = stage.track.windowFrame.height
+            let lyricsMinX = stage.lyrics.minX - margin / 2
+            let lyricsMaxX = stage.lyrics.maxX + margin / 2
+            for character in MenuBarPetCharacter.allCases {
+                for live in [false, true] {
+                    for fps in [15.0, 30.0] {
+                        var engine = MenuBarPetEngine()
+                        var sawTrick = false
+                        let states = record(seconds: 45, dt: 1 / fps, engine: &engine) { time in
+                            MenuBarPetInput(
+                                isPlaying: true,
+                                levels: live ? self.song(at: time, dropAt: 5) : .silent,
+                                usesLiveAudio: live,
+                                track: stage.track,
+                                character: character,
+                                baselineY: stage.baselineY
+                            )
+                        }
+                        let label = "\(stage.name) \(character) live=\(live) fps=\(fps)"
+                        for state in states {
+                            sawTrick = sawTrick || state.behavior == .trick
+                            let frame = state.spriteFrame
+                            XCTAssertGreaterThanOrEqual(frame.minY, -0.001, label)
+                            XCTAssertLessThanOrEqual(frame.maxY, height + 0.001, label)
+                            XCTAssertTrue(frame.maxX <= lyricsMinX + 0.001 || frame.minX >= lyricsMaxX - 0.001, "\(label) sprite \(frame)")
+                            for slot in 0..<3 {
+                                guard let particle = state.particles[slot] else { continue }
+                                XCTAssertGreaterThanOrEqual(particle.y, -0.001, label)
+                                XCTAssertLessThanOrEqual(particle.y + 6, height + 0.001, label)
+                                XCTAssertTrue(
+                                    particle.x + 6 <= stage.lyrics.minX - margin + 0.001 || particle.x >= stage.lyrics.maxX + margin - 0.001,
+                                    "\(label) \(particle.kind) at \(particle.x)"
+                                )
+                            }
+                        }
+                        XCTAssertTrue(sawTrick, label)
+                    }
+                }
+            }
+        }
     }
 
     func testRoamsFullNotchedMenuBarAcrossNotchAndBack() {
@@ -652,7 +897,7 @@ final class MenuBarPetEngineTests: XCTestCase {
         // Restoring full track when lyrics hide allows walking back into the left region.
         let restored = engine.advance(dt: 0.05, input: MenuBarPetInput(isPlaying: true, track: nonNotchedTrack))
         XCTAssertEqual(restored.opacity, 1)
-        XCTAssertEqual(restored.behavior, .walking)
+        XCTAssertEqual(restored.behavior, .wakingUp)
         XCTAssertGreaterThanOrEqual(restored.x + petWidth, MenuBarWalkTrack.appleLogoInset + petWidth)
     }
 }
@@ -743,8 +988,7 @@ final class MenuBarPetIntegrationTests: XCTestCase {
         view.isDarkAppearanceProvider = { true }
         let state = view.tick(
             dt: 0.1,
-            input: MenuBarPetInput(isPlaying: true, track: track),
-            character: .slime
+            input: MenuBarPetInput(isPlaying: true, track: track, character: .slime)
         )
         XCTAssertEqual(view.currentCharacter, .slime)
         XCTAssertNotNil(view.spriteLayer.contents)
@@ -752,13 +996,58 @@ final class MenuBarPetIntegrationTests: XCTestCase {
 
         let darkContents = view.spriteLayer.contents as AnyObject?
         // Calling apply again with the exact same pose/appearance hits the sprite cache.
-        view.apply(character: .slime, renderState: state, baselineY: 2)
+        view.apply(character: .slime, renderState: state)
         XCTAssertIdentical(darkContents, view.spriteLayer.contents as AnyObject?)
 
         view.isDarkAppearanceProvider = { false }
         view.viewDidChangeEffectiveAppearance()
         let lightContents = view.spriteLayer.contents as AnyObject?
         XCTAssertNotIdentical(darkContents, lightContents)
+    }
+
+    func testHostViewDrawsTheEnginesFrameAndReusesThreeParticleLayers() throws {
+        let view = MenuBarPetHostView(frame: NSRect(x: 0, y: 0, width: 420, height: 54))
+        view.spriteScale = 2
+        view.isDarkAppearanceProvider = { true }
+        XCTAssertEqual(view.particleLayers.count, 3)
+        XCTAssertTrue(view.particleLayers.allSatisfy { $0.isHidden && $0.magnificationFilter == .nearest })
+        let originalLayers = view.particleLayers.map(ObjectIdentifier.init)
+
+        let track = MenuBarWalkTrack.previewTrack(width: 420, height: 54, petWidth: 36)
+        var sawRotatedFrame = false
+        var sawParticle = false
+        var particleContents: [AnyObject] = []
+        for _ in 0..<900 {
+            let state = view.tick(dt: 1.0 / 30.0, input: MenuBarPetInput(isPlaying: true, track: track, character: .cat))
+            // The layer's own frame (bounds through scale and rotation) is exactly the engine's clamped extent.
+            let drawn = view.spriteLayer.frame
+            XCTAssertEqual(drawn.minX, state.spriteFrame.minX, accuracy: 0.01)
+            XCTAssertEqual(drawn.minY, state.spriteFrame.minY, accuracy: 0.01)
+            XCTAssertEqual(drawn.width, state.spriteFrame.width, accuracy: 0.01)
+            XCTAssertEqual(drawn.height, state.spriteFrame.height, accuracy: 0.01)
+            sawRotatedFrame = sawRotatedFrame || abs(state.rotationZ) > 0.5
+            for (slot, layer) in view.particleLayers.enumerated() {
+                let particle = state.particles[slot]
+                XCTAssertEqual(layer.isHidden, particle == nil)
+                if let particle {
+                    sawParticle = true
+                    XCTAssertEqual(layer.frame.minX, particle.x, accuracy: 0.001)
+                    XCTAssertEqual(layer.frame.minY, particle.y, accuracy: 0.001)
+                    XCTAssertEqual(layer.frame.width, 12, accuracy: 0.001)
+                    XCTAssertEqual(layer.opacity, Float(particle.opacity), accuracy: 0.001)
+                    let contents = try XCTUnwrap(layer.contents as AnyObject?)
+                    if !particleContents.contains(where: { $0 === contents }) {
+                        particleContents.append(contents)
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(sawRotatedFrame)
+        XCTAssertTrue(sawParticle)
+        XCTAssertEqual(view.particleLayers.map(ObjectIdentifier.init), originalLayers)
+        XCTAssertEqual(view.layer?.sublayers?.count, 4)
+        // Cached particle images: one per kind seen, not one per frame.
+        XCTAssertLessThanOrEqual(particleContents.count, MenuBarPetParticleKind.allCases.count)
     }
 
     func testMenuBarPetWindowControllerManagesVisibilityTimerFullscreenAndResize() async throws {
@@ -805,7 +1094,8 @@ final class MenuBarPetIntegrationTests: XCTestCase {
             isAudible: true
         )])
         controller.stepAnimation(dt: 0.05)
-        XCTAssertEqual(controller.hostView?.lastRenderState?.behavior, .walking)
+        XCTAssertNotEqual(controller.hostView?.lastRenderState?.behavior, .sleeping)
+        XCTAssertGreaterThan(controller.hostView?.engine.fastEnergy ?? 0, 0)
 
         // Switching to a notched screen via notification updates currentTrack to 2 segments.
         screenMetrics = MenuBarPetWindowController.PetScreenMetrics(
@@ -969,7 +1259,8 @@ final class MenuBarPetIntegrationTests: XCTestCase {
             usesLiveAudio: false,
             liveLevels: store,
             outputLatency: 0,
-            reduceMotion: false
+            reduceMotion: false,
+            lowCPUMode: false
         )
         host.update(animatedProps)
         XCTAssertTrue(host.isTimerRunning)
@@ -986,12 +1277,29 @@ final class MenuBarPetIntegrationTests: XCTestCase {
             usesLiveAudio: true,
             liveLevels: store,
             outputLatency: 0,
-            reduceMotion: true
+            reduceMotion: true,
+            lowCPUMode: false
         ))
         XCTAssertFalse(host.isTimerRunning)
 
         host.update(animatedProps)
         XCTAssertTrue(host.isTimerRunning)
+        XCTAssertEqual(host.frameInterval, 1.0 / 30.0, accuracy: 0.0001)
+        let fullRateTimer = try XCTUnwrap(host.timer)
+
+        // Low CPU mode restarts the preview at the menu bar pet's 15 fps.
+        host.update(MenuBarPetPreviewView(
+            character: .duck,
+            isAnimating: true,
+            usesLiveAudio: false,
+            liveLevels: store,
+            outputLatency: 0,
+            reduceMotion: false,
+            lowCPUMode: true
+        ))
+        XCTAssertEqual(host.frameInterval, 1.0 / 15.0, accuracy: 0.0001)
+        XCTAssertNotIdentical(host.timer, fullRateTimer)
+        XCTAssertEqual(try XCTUnwrap(host.timer).timeInterval, 1.0 / 15.0, accuracy: 0.0001)
         host.tearDown()
         XCTAssertFalse(host.isTimerRunning)
     }

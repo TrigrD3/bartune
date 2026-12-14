@@ -3,7 +3,7 @@ import Combine
 import QuartzCore
 import SwiftUI
 
-/// Lightweight CALayer-backed NSView that renders one crisp pixel-art pet sprite.
+/// Lightweight CALayer-backed NSView that renders one crisp pixel-art pet sprite and a fixed pool of particles.
 @MainActor
 final class MenuBarPetHostView: NSView {
     private struct SpriteCacheKey: Hashable {
@@ -13,22 +13,34 @@ final class MenuBarPetHostView: NSView {
         let isDark: Bool
     }
 
+    private struct ParticleCacheKey: Hashable {
+        let character: MenuBarPetCharacter
+        let kind: MenuBarPetParticleKind
+        let isDark: Bool
+    }
+
     let spriteLayer = CALayer()
+    /// Reused every tick, one per `MenuBarPetParticles` slot; hidden while its slot is empty.
+    let particleLayers: [CALayer] = (0..<MenuBarPetParticles.capacity).map { _ in CALayer() }
     var spriteScale: CGFloat = 1.0
     var isDarkAppearanceProvider: (() -> Bool)?
     private(set) var engine = MenuBarPetEngine()
     private(set) var lastRenderState: MenuBarPetRenderState?
     private(set) var currentCharacter: MenuBarPetCharacter = .cat
-    private var lastBaselineY: CGFloat = 2
     private var imageCache: [SpriteCacheKey: CGImage] = [:]
+    private var particleImageCache: [ParticleCacheKey: CGImage] = [:]
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        spriteLayer.magnificationFilter = .nearest
-        spriteLayer.minificationFilter = .nearest
-        spriteLayer.anchorPoint = CGPoint(x: 0.5, y: 0.0)
-        layer?.addSublayer(spriteLayer)
+        for layer in [spriteLayer] + particleLayers {
+            layer.magnificationFilter = .nearest
+            layer.minificationFilter = .nearest
+            self.layer?.addSublayer(layer)
+        }
+        for layer in particleLayers {
+            layer.isHidden = true
+        }
     }
 
     @available(*, unavailable)
@@ -46,26 +58,23 @@ final class MenuBarPetHostView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         if let lastRenderState {
-            apply(character: currentCharacter, renderState: lastRenderState, baselineY: lastBaselineY)
+            apply(character: currentCharacter, renderState: lastRenderState)
         }
     }
 
     @discardableResult
-    func tick(
-        dt: Double,
-        input: MenuBarPetInput,
-        character: MenuBarPetCharacter,
-        baselineY: CGFloat = 2
-    ) -> MenuBarPetRenderState {
-        let renderState = engine.advance(dt: dt, input: input)
-        apply(character: character, renderState: renderState, baselineY: baselineY)
+    func tick(dt: Double, input: MenuBarPetInput) -> MenuBarPetRenderState {
+        var scaledInput = input
+        scaledInput.spriteScale = spriteScale
+        let renderState = engine.advance(dt: dt, input: scaledInput)
+        apply(character: input.character, renderState: renderState)
         return renderState
     }
 
-    func apply(character: MenuBarPetCharacter, renderState: MenuBarPetRenderState, baselineY: CGFloat) {
+    func apply(character: MenuBarPetCharacter, renderState: MenuBarPetRenderState) {
         currentCharacter = character
         lastRenderState = renderState
-        lastBaselineY = baselineY
+        let isDark = resolvedIsDarkAppearance
 
         let width = CGFloat(MenuBarPetSprites.pixelWidth) * spriteScale
         let height = CGFloat(MenuBarPetSprites.pixelHeight) * spriteScale
@@ -73,16 +82,31 @@ final class MenuBarPetHostView: NSView {
             character: character,
             pose: renderState.pose,
             facingLeft: renderState.facingLeft,
-            isDark: resolvedIsDarkAppearance
+            isDark: isDark
         )
+        let frame = renderState.spriteFrame
+        let particleSize = CGFloat(MenuBarPetSprites.particlePixelSize) * spriteScale
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         spriteLayer.bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        spriteLayer.position = CGPoint(x: renderState.x + width / 2, y: baselineY + renderState.hopOffsetY)
-        spriteLayer.transform = CATransform3DMakeScale(renderState.scaleX, renderState.scaleY, 1)
+        spriteLayer.position = CGPoint(x: frame.midX, y: frame.midY)
+        spriteLayer.transform = CATransform3DConcat(
+            CATransform3DMakeScale(renderState.scaleX, renderState.scaleY, 1),
+            CATransform3DMakeRotation(renderState.rotationZ, 0, 0, 1)
+        )
         spriteLayer.opacity = Float(renderState.opacity)
         spriteLayer.contents = image
+        for (slot, layer) in particleLayers.enumerated() {
+            guard let particle = renderState.particles[slot] else {
+                layer.isHidden = true
+                continue
+            }
+            layer.isHidden = false
+            layer.frame = CGRect(x: particle.x, y: particle.y, width: particleSize, height: particleSize)
+            layer.opacity = Float(particle.opacity)
+            layer.contents = cachedParticleImage(character: character, kind: particle.kind, isDark: isDark)
+        }
         CATransaction.commit()
     }
 
@@ -103,6 +127,16 @@ final class MenuBarPetHostView: NSView {
             isDarkAppearance: isDark
         )
         imageCache[key] = image
+        return image
+    }
+
+    private func cachedParticleImage(character: MenuBarPetCharacter, kind: MenuBarPetParticleKind, isDark: Bool) -> CGImage? {
+        let key = ParticleCacheKey(character: character, kind: kind, isDark: isDark)
+        if let existing = particleImageCache[key] {
+            return existing
+        }
+        let image = MenuBarPetSprites.renderParticleImage(kind: kind, character: character, isDarkAppearance: isDark)
+        particleImageCache[key] = image
         return image
     }
 }
@@ -402,10 +436,10 @@ final class MenuBarPetWindowController {
                 levels: levels,
                 usesLiveAudio: usesLiveAudio,
                 reduceMotion: reduceMotionProvider(),
-                track: currentTrack
-            ),
-            character: state.menuBarPetCharacter,
-            baselineY: baselineY
+                track: currentTrack,
+                character: state.menuBarPetCharacter,
+                baselineY: baselineY
+            )
         )
     }
 }
@@ -418,6 +452,7 @@ struct MenuBarPetPreviewView: NSViewRepresentable {
     let liveLevels: VisualizerLevelStore
     let outputLatency: Double
     let reduceMotion: Bool
+    let lowCPUMode: Bool
 
     func makeNSView(context _: Context) -> MenuBarPetPreviewHostView {
         let view = MenuBarPetPreviewHostView()
@@ -441,7 +476,12 @@ final class MenuBarPetPreviewHostView: NSView {
     private(set) var timer: Timer?
     private var lastTickUptime: Double?
 
+    /// Tall enough for the 2x pet's biggest leaps and the particles above it.
+    static let stripHeight: CGFloat = 54
+
     var isTimerRunning: Bool { timer != nil }
+    /// 30 fps, or 15 fps in Low CPU mode, matching the menu bar pet.
+    var frameInterval: Double { props?.lowCPUMode == true ? 1.0 / 15.0 : 1.0 / 30.0 }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -463,9 +503,13 @@ final class MenuBarPetPreviewHostView: NSView {
     }
 
     func update(_ newProps: MenuBarPetPreviewView) {
+        let frameRateChanged = props?.lowCPUMode != newProps.lowCPUMode
         props = newProps
         step(dt: 0)
         if newProps.isAnimating, !newProps.reduceMotion {
+            if frameRateChanged {
+                stopTimer()
+            }
             startTimerIfNeeded()
         } else {
             stopTimer()
@@ -480,7 +524,7 @@ final class MenuBarPetPreviewHostView: NSView {
     private func startTimerIfNeeded() {
         guard timer == nil else { return }
         lastTickUptime = ProcessInfo.processInfo.systemUptime
-        timer = MainModeScheduling.scheduledTimer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
+        timer = MainModeScheduling.scheduledTimer(timeInterval: frameInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.tickTimer()
             }
@@ -495,7 +539,7 @@ final class MenuBarPetPreviewHostView: NSView {
 
     private func tickTimer() {
         let now = ProcessInfo.processInfo.systemUptime
-        let dt = lastTickUptime.map { now - $0 } ?? (1.0 / 15.0)
+        let dt = lastTickUptime.map { now - $0 } ?? frameInterval
         lastTickUptime = now
         step(dt: dt)
     }
@@ -517,10 +561,9 @@ final class MenuBarPetPreviewHostView: NSView {
                 levels: levels,
                 usesLiveAudio: props.usesLiveAudio,
                 reduceMotion: props.reduceMotion,
-                track: track
-            ),
-            character: props.character,
-            baselineY: 2
+                track: track,
+                character: props.character
+            )
         )
     }
 }
