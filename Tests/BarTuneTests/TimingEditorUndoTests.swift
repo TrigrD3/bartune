@@ -195,7 +195,7 @@ final class TimingEditorUndoTests: XCTestCase {
             LyricLine(id: 0, timestamp: 1.0, text: "Line one"),
             LyricLine(id: 1, timestamp: 5.0, text: "Line two"),
         ])
-        state.updatePlayback(isPlaying: true, position: 12.0, sampledAt: PlaybackClock.now())
+        state.updatePlayback(isPlaying: true, position: 12.0)
         await deliverEditorUpdates()
 
         model.session.beginLinePass(from: 0)
@@ -466,7 +466,8 @@ final class TimingEditorUndoTests: XCTestCase {
         onDeleteCustom: @escaping (TrackInfo) throws -> [LyricLine] = { _ in [] }
     ) async -> (LyricsState, LyricTimingEditorModel, TrackInfo) {
         let defaults = InMemoryUserDefaults()
-        let state = LyricsState(userDefaults: defaults)
+        let fixedNow = PlaybackClock.now() - .seconds(3600)
+        let state = LyricsState(userDefaults: defaults, now: { fixedNow })
         let track = TrackInfo(id: "undo-track", title: "Track", artist: "Artist", album: "", duration: 120, artworkURL: nil)
         state.setTrack(track, lyrics: lines)
         state.audioSyncEngine = audioSyncEngine
