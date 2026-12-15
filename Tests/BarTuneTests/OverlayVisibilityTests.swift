@@ -626,6 +626,38 @@ final class OverlayVisibilityTests: XCTestCase {
         _ = controller
     }
 
+    func testActiveSpaceDidChangeRestoresOverlayAfterUnbalancedStatusMenuTracking() async throws {
+        let state = makePlayingState(hoverMode: .spotlight, hideInFullscreen: false)
+        let menuCenter = NotificationCenter()
+        let workspaceCenter = NotificationCenter()
+        let statusMenu = NSMenu()
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: workspaceCenter,
+            menuNotificationCenter: menuCenter,
+            spaceChangeRecheckDelay: 0.03,
+            trackedMenu: statusMenu
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+
+        menuCenter.post(name: NSMenu.didBeginTrackingNotification, object: statusMenu)
+        await waitUntil { state.visibilityState.isOverlayHidden }
+
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        await waitUntil { !state.visibilityState.isOverlayHidden && panel.alphaValue > 0.99 }
+        XCTAssertFalse(state.visibilityState.isOverlayHidden)
+        _ = controller
+    }
+
     func testDeinitCancelsMenuTrackingObservers() async {
         let state = makePlayingState(hoverMode: .spotlight, hideInFullscreen: false)
         let menuCenter = NotificationCenter()

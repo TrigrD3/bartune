@@ -364,6 +364,7 @@ final class OverlayWindowController {
         if isMenuLikelyOpen {
             setMenuLikelyOpen(false)
         }
+        menuTrackingDepth = 0
         repositionPanelIfNeeded()
         reevaluateHoverAfterSpaceChange()
         refreshVisibility(forceOrderFront: true)
