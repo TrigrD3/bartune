@@ -157,3 +157,11 @@ custom_rules:
     regex: 'UserDefaults\(suiteName|UserDefaults\.standard\.set|DistributedNotificationCenter\.default\(\)|NSWorkspace\.shared\.notificationCenter|NotificationCenter\.default\.post|\bLyricsState\(\)|\bAppDelegate\(\)'
     message: "Inject InMemoryUserDefaults() (Tests/BarTuneTests/InMemoryUserDefaults.swift), a private NotificationCenter(), and explicit LyricsState(userDefaults:) instead of the Mac's real defaults and notification centers."
     severity: error
+
+  window_focus_owner:
+    name: "Only WindowPresentation brings windows forward"
+    included: '(Sources|Tests)/.*\.swift'
+    excluded: 'Sources/BarTune/WindowPresentation\.swift'
+    regex: '\.activate\((ignoringOtherApps|options|from)|\bNSApp(lication\.shared)?\.activate\(|makeKeyAndOrderFront\(|\.makeKey\(\)|\.orderFront\('
+    message: "Bring windows forward or activate BarTune only through WindowPresentation (WindowPresentation.swift): it keeps them behind the owner's app under swift test and in verify-bartune runs."
+    severity: error

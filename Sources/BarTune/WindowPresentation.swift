@@ -9,7 +9,10 @@ struct WindowPresentation {
     }
 
     static let environmentKey = "BARTUNE_BACKGROUND_WINDOWS"
-    static let current = Self(environment: ProcessInfo.processInfo.environment)
+    static let current = Self(
+        environment: ProcessInfo.processInfo.environment,
+        isTestRun: NSClassFromString("XCTestCase") != nil
+    )
 
     let staysInBackground: Bool
     var perform: (Action, NSWindow?) -> Void = { action, window in
@@ -24,10 +27,10 @@ struct WindowPresentation {
         self.staysInBackground = staysInBackground
     }
 
-    init(environment: [String: String]) {
+    init(environment: [String: String], isTestRun: Bool = false) {
         var staysInBackground = false
 #if DEBUG
-        staysInBackground = environment[Self.environmentKey] == "1"
+        staysInBackground = isTestRun || environment[Self.environmentKey] == "1"
 #endif
         self.init(staysInBackground: staysInBackground)
     }

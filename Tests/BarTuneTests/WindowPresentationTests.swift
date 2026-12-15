@@ -85,6 +85,7 @@ final class WindowPresentationTests: XCTestCase {
             return .alertSecondButtonReturn
         }
         let sheet = NSWindow()
+        window.keepBehindOtherAppsWindows()
         window.beginSheet(sheet, completionHandler: nil)
         defer { window.endSheet(sheet) }
         try XCTSkipIf(window.attachedSheet == nil, "AppKit did not attach a sheet to an off-screen window")
@@ -94,13 +95,11 @@ final class WindowPresentationTests: XCTestCase {
         XCTAssertEqual(alertsRun, 0)
     }
 
-    func testSettingsWindowOpensAndReopensThroughItsPresentation() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+    private func makeSettingsController(directory: URL) -> SettingsWindowController {
         let diskCache = LyricsDiskCache(directory: directory, maxEntries: 10)
         let offline: LyricsFetcher.DataLoader = { _ in throw URLError(.notConnectedToInternet) }
         let defaults = InMemoryUserDefaults()
-        let controller = SettingsWindowController(
+        return SettingsWindowController(
             state: LyricsState(userDefaults: defaults),
             cacheRemover: OfflineCacheRemover(
                 fetcher: LyricsFetcher(diskCache: diskCache, dataLoader: offline),
@@ -112,6 +111,45 @@ final class WindowPresentationTests: XCTestCase {
             diagnostics: AudioSyncDiagnosticsModel(),
             userDefaults: defaults
         )
+    }
+
+    func testTestRunnerKeepsWindowsBehindTheOwnersApp() {
+        XCTAssertTrue(WindowPresentation(environment: [:], isTestRun: true).staysInBackground)
+        XCTAssertTrue(WindowPresentation.current.staysInBackground, "swift test must never bring a window in front of the owner's app")
+    }
+
+    func testOpeningSettingsUnderTestNeverActivatesTheTestRunner() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let controller = makeSettingsController(directory: directory)
+        defer {
+            for win in NSApp.windows where win.delegate === controller {
+                win.close()
+            }
+        }
+
+        controller.show()
+
+        let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === controller })
+        await assertStaysTrue(for: .milliseconds(300), "the test runner took focus from the owner's app") {
+            !window.isKeyWindow && !NSApp.isActive && !Self.isAboveAnotherAppsWindow(window)
+        }
+    }
+
+    private static func isAboveAnotherAppsWindow(_ window: NSWindow) -> Bool {
+        let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let normalWindows = onScreen.filter { $0[kCGWindowLayer as String] as? Int == 0 }
+        guard let ownIndex = normalWindows.firstIndex(where: { $0[kCGWindowNumber as String] as? Int == window.windowNumber }) else {
+            return false
+        }
+        let ownPID = Int(ProcessInfo.processInfo.processIdentifier)
+        return normalWindows[ownIndex...].contains { $0[kCGWindowOwnerPID as String] as? Int != ownPID }
+    }
+
+    func testSettingsWindowOpensAndReopensThroughItsPresentation() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let controller = makeSettingsController(directory: directory)
         controller.presentation = spy(staysInBackground: true)
         defer {
             for win in NSApp.windows where win.delegate === controller {
