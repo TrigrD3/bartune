@@ -46,7 +46,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   AlbumArtColorExtractor.swift # Dominant/accent color extraction from album artwork
   Romanizer.swift          # Offline Japanese → Romaji conversion via CFStringTokenizer, plus kana readings for kanji the aligner model does not know
   SettingsView.swift       # SwiftUI Settings window
-  WindowPresentation.swift # How Settings, the timing editor and the Re-sync Audio alert come forward; debug `BARTUNE_BACKGROUND_WINDOWS=1` (verify-bartune) keeps them behind the owner's app, never activating or taking key focus
+  WindowPresentation.swift # How Settings, the timing editor and the Re-sync Audio alert come forward; debug `BARTUNE_BACKGROUND_WINDOWS=1` (verify-bartune) and any XCTest run keep them behind the owner's app, never activating or taking key focus
   StatusTextColors.swift   # Orange status text: system orange in Dark, darkened to clear WCAG 4.5:1 in Light (#430)
   StorageSettingsView.swift # Settings → Storage: cache summary, clear actions, and the cached songs list (a lazy `List`) with Up to Date / Outdated audio-sync badges and an All | Outdated filter; observes only the cache stats, not `LyricsState`
   AppUpdater.swift         # GitHub Releases update check & DMG download, verified by SHA-256 and the release's Ed25519 `.sig` against a built-in public key (About tab)
@@ -131,8 +131,6 @@ git config core.hooksPath scripts/hooks
 # Redirect to a file (`> /tmp/run.log 2>&1`) or enable `set -o pipefail` instead.
 swift build
 swift test
-# On a Mac someone is using: keeps the editor and Settings tests from bringing the test runner to the front
-BARTUNE_BACKGROUND_WINDOWS=1 swift test
 
 # Score audio sync against annotated songs (opt-in, skipped without the env var; needs the
 # Lyrics Alignment model installed). Run it on main and on a branch to compare an audio sync change.
@@ -233,6 +231,7 @@ Each rule below fails a check instead of waiting for review. `bash scripts/lint.
 | Requests set the User-Agent only with `URLRequest.setBarTuneUserAgent(version:)` (`HTTPUserAgent.swift`) | SwiftLint `user_agent_owner` |
 | No `SendableClosureCaptures` warnings in `Sources/` or `Tests/` | `-Xswiftc -Werror -Xswiftc SendableClosureCaptures` (`lint.sh`, `build.sh`, CI `test` job) |
 | Regexes written in source use `NSRegularExpression.literal(pattern:options:)` (`Models.swift`) | SwiftLint `regex_literal_helper` |
+| Only `WindowPresentation` activates BarTune, makes a window key or orders one front, so `swift test` never puts a window over the owner's app; tests that attach sheets host their window with `keepBehindOtherAppsWindows()` (`Tests/BarTuneTests/TestWindows.swift`), because `beginSheet` lifts its parent | SwiftLint `window_focus_owner` and `WindowPresentationTests` |
 | Main-thread timers and Combine deliveries stay active while menus are open (`MainModeScheduling.swift`) | SwiftLint `menu_safe_scheduling` |
 | Shared `waitUntil`/`assertStaysTrue` (`Tests/BarTuneTests/TestWaiting.swift`); no copied wait helpers or `Thread.sleep` in tests | SwiftLint `tests_shared_wait` (`.swiftlint.yml`, `--baseline .swiftlint-baseline.json`) |
 | Tests inject `InMemoryUserDefaults()` and private `NotificationCenter()` instead of system defaults/notification centers | SwiftLint `tests_no_live_system` (`.swiftlint.yml`) and required `userDefaults`/`defaults` parameters on `LyricsState` and `AppUpdaterModel` |

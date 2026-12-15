@@ -47,7 +47,7 @@ final class PasteLyricsSheetTests: XCTestCase {
         window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
         window.setContentSize(NSSize(width: 900, height: 640))
         window.isReleasedWhenClosed = false
-        window.orderFront(nil)
+        window.keepBehindOtherAppsWindows()
         hostedWindows.append(window)
         return window
     }
