@@ -661,7 +661,7 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
     }
 
     @MainActor
-    func testProcessTapSustainedSilenceFlagsPermissionAndAudibleAudioRecovers() async throws {
+    func testProcessTapSustainedSilenceFlagsPermissionAndAudibleAudioRecovers() async {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
@@ -672,11 +672,18 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
             transcribeCalls.withValue { $0 += 1 }
         })
 
+        let watchdogArmed = LockedBox(false)
         let deps = AudioSyncManager.Dependencies(
             capture: mockCapture,
             chunkDurationSeconds: 12.0,
             sustainedSilenceThreshold: 0.4,
-            launchLyricsAligner: { _, _ in stubEngine }
+            launchLyricsAligner: { _, _ in stubEngine },
+            noAudioWatchdogSleep: { _ in
+                watchdogArmed.withValue { $0 = true }
+                try await Task.sleep(for: .seconds(60))
+            },
+            backgroundTaskPriority: .userInitiated,
+            audioBatchQoS: .userInitiated
         )
         let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
         let track = TrackInfo(
@@ -694,11 +701,13 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         ]
 
         manager.handleTrackLoaded(track: track, rawLines: lines)
-        try await Task.sleep(nanoseconds: 80_000_000)
+        let armed = await waitUntil { watchdogArmed.withValue { $0 } }
+        XCTAssertTrue(armed)
 
         let silence = [Float](repeating: 0, count: 12 * 16000)
         mockCapture.emit(CapturedAudio(samples: silence, side: silence, sampleRate: 16000))
-        try await Task.sleep(nanoseconds: 120_000_000)
+        let silenceProcessed = await waitUntil { manager.diagnostics.snapshot?.audioSeconds == 12 }
+        XCTAssertTrue(silenceProcessed)
 
         XCTAssertEqual(transcribeCalls.withValue { $0 }, 0)
         XCTAssertEqual(manager.bufferedSampleCount, 0)
@@ -711,16 +720,16 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
         let audible = [Float](repeating: 0.25, count: 3200)
         mockCapture.emit(CapturedAudio(samples: Array(silence.prefix(3200)), side: audible, sampleRate: 16000))
-        try await Task.sleep(nanoseconds: 80_000_000)
-
-        XCTAssertEqual(state.systemAudioCapturePermission, .granted)
+        let granted = await waitUntil { state.systemAudioCapturePermission == .granted }
+        XCTAssertTrue(granted)
         if case .syncing = state.audioSyncStatus {
         } else {
             XCTFail("Expected .syncing after audible audio arrived, got \(state.audioSyncStatus)")
         }
 
         mockCapture.emit(CapturedAudio(samples: silence, side: silence, sampleRate: 16000))
-        try await Task.sleep(nanoseconds: 80_000_000)
+        let laterSilenceProcessed = await waitUntil { manager.diagnostics.snapshot?.audioSeconds == 24 }
+        XCTAssertTrue(laterSilenceProcessed)
         if case .permissionRequired = state.audioSyncStatus {
             XCTFail("Silence after audible audio should not trigger permissionRequired")
         }
@@ -1133,7 +1142,7 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
     }
 
     @MainActor
-    func testZeroBufferNoAudioWatchdogFlagsWarningAndRecoversOnAudibleBuffer() async throws {
+    func testZeroBufferNoAudioWatchdogFlagsWarningAndRecoversOnAudibleBuffer() async {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
         state.isPlaying = true
@@ -1149,7 +1158,9 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
             chunkDurationSeconds: 0.4,
             sustainedSilenceThreshold: 0.05,
             launchLyricsAligner: { _, _ in stubEngine },
-            noAudioWatchdogSleep: { try await Task.sleep(for: $0) }
+            noAudioWatchdogSleep: { try await Task.sleep(for: $0) },
+            backgroundTaskPriority: .userInitiated,
+            audioBatchQoS: .userInitiated
         )
         let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
         let track = TrackInfo(
@@ -1169,16 +1180,17 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         await fulfillment(of: [warned], timeout: 2.0)
         sub.cancel()
 
-        let silence = [Float](repeating: 0, count: 8000)
+        let silence = [Float](repeating: 0, count: 16000)
         mockCapture.emit(CapturedAudio(samples: silence, side: silence, sampleRate: 16000))
-        try await Task.sleep(nanoseconds: 80_000_000)
+        let silenceProcessed = await waitUntil { manager.diagnostics.snapshot?.audioSeconds == 1 }
+        XCTAssertTrue(silenceProcessed)
         XCTAssertEqual(transcribeCalls.withValue { $0 }, 0)
         XCTAssertEqual(state.audioSyncStatus, .processTapNoAudioWarning)
 
         let audible = [Float](repeating: 0.2, count: 1600)
         mockCapture.emit(CapturedAudio(samples: audible, side: [Float](repeating: 0, count: 1600), sampleRate: 16000))
-        try await Task.sleep(nanoseconds: 80_000_000)
-        XCTAssertEqual(state.systemAudioCapturePermission, .granted)
+        let granted = await waitUntil { state.systemAudioCapturePermission == .granted }
+        XCTAssertTrue(granted)
         if case .syncing = state.audioSyncStatus {
         } else {
             XCTFail("Expected .syncing after audible buffer, got \(state.audioSyncStatus)")

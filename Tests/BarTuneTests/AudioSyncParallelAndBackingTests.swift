@@ -436,7 +436,9 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
             chunkDurationSeconds: 1.0,
             launchLyricsAligner: { _, _ in transcriber },
             isVocalSeparatorInstalled: { true },
-            launchVocalSeparator: { MockVocalSeparator() }
+            launchVocalSeparator: { MockVocalSeparator() },
+            backgroundTaskPriority: .userInitiated,
+            audioBatchQoS: .userInitiated
         )
 
         let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
@@ -461,15 +463,9 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         manager.handleTrackLoaded(track: track2, rawLines: lines)
         transcriber.gate.signal()
 
-        for _ in 0..<40 {
-            if let saved = cacheQueue.sync(execute: { cache.load(trackId: track1.id) }) {
-                XCTAssertTrue(saved.usedVocalIsolation)
-                manager.stop()
-                return
-            }
-            try? await Task.sleep(nanoseconds: 50_000_000)
-        }
-        XCTFail("Expected tail finalizer to save record for track1 with usedVocalIsolation == true")
+        let saved = await waitUntil { cacheQueue.sync { cache.load(trackId: track1.id) } != nil }
+        XCTAssertTrue(saved, "Expected tail finalizer to save record for track1")
+        XCTAssertEqual(cacheQueue.sync { cache.load(trackId: track1.id)?.usedVocalIsolation }, true)
         manager.stop()
     }
 
@@ -852,7 +848,9 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
                 return launched ? AlignerModelVariant.gpu.rawValue : AlignerModelVariant.neuralEngine.rawValue
             },
             isVocalSeparatorInstalled: { true },
-            launchVocalSeparator: { AttenuatingSeparator() }
+            launchVocalSeparator: { AttenuatingSeparator() },
+            backgroundTaskPriority: .userInitiated,
+            audioBatchQoS: .userInitiated
         )
 
         let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
@@ -870,23 +868,16 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         onAudioSamples(CapturedAudio(
             samples: chunkA, side: sideA, sampleRate: 44100, capturedAt: ProcessInfo.processInfo.systemUptime - 7.0
         ))
-        for _ in 0..<40 {
-            if state.rawLyricLines.count == 3, !state.rawLyricLines[0].words.isEmpty { break }
-            try? await Task.sleep(nanoseconds: 50_000_000)
-        }
+        let appliedChunk1 = await waitUntil { state.rawLyricLines.count == 3 && !state.rawLyricLines[0].words.isEmpty }
+        XCTAssertTrue(appliedChunk1, "Expected chunk 1 to be aligned")
 
         state.updatePlayback(isPlaying: true, position: 14.0)
         onAudioSamples(CapturedAudio(
             samples: chunkA, side: sideA, sampleRate: 44100, capturedAt: ProcessInfo.processInfo.systemUptime - 7.0
         ))
 
-        var appliedChunk2 = false
-        for _ in 0..<60 {
-            if state.rawLyricLines.count == 3, !state.rawLyricLines[2].words.isEmpty {
-                appliedChunk2 = true
-                break
-            }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+        let appliedChunk2 = await waitUntil(timeout: .seconds(3)) {
+            state.rawLyricLines.count == 3 && !state.rawLyricLines[2].words.isEmpty
         }
         XCTAssertEqual(
             launchCount.withLock { $0 },
@@ -958,7 +949,9 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
                 launchCount.withLock { $0 += 1 }
                 return MissingLineTranscriber()
             },
-            isVocalSeparatorInstalled: { false }
+            isVocalSeparatorInstalled: { false },
+            backgroundTaskPriority: .userInitiated,
+            audioBatchQoS: .userInitiated
         )
 
         let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
@@ -972,10 +965,8 @@ final class AudioSyncParallelAndBackingTests: XCTestCase {
         state.updatePlayback(isPlaying: true, position: 0.0)
         onAudioSamples(CapturedAudio(samples: chunk, side: [], sampleRate: 16000, capturedAt: 0.0))
 
-        for _ in 0..<25 {
-            if state.rawLyricLines.count == 3, !state.rawLyricLines[2].words.isEmpty { break }
-            try? await Task.sleep(nanoseconds: 50_000_000)
-        }
+        let applied = await waitUntil { state.rawLyricLines.count == 3 && !state.rawLyricLines[2].words.isEmpty }
+        XCTAssertTrue(applied)
         XCTAssertEqual(launchCount.withLock { $0 }, 1, "Raw-mix fallback must not run when vocal isolation is off")
         manager.stop()
     }

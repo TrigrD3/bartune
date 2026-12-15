@@ -481,6 +481,7 @@ final class AudioSyncManager {
         var alignmentPersistNow: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         var audioSyncCacheLimit: @Sendable () -> Int = { LyricsDiskCache.configuredMaxEntries() }
         var backgroundTaskPriority: TaskPriority = .background
+        var audioBatchQoS: DispatchQoS = .utility
 
         static func live() -> Dependencies {
             let launchWithPriors: @Sendable ([LyricLine], [Int: ClosedRange<Double>], [Int: LyricLine]) async -> AudioChunkTranscribing? = {
@@ -625,7 +626,7 @@ final class AudioSyncManager {
     private static let restartWindow: Double = 4.0
     nonisolated static let trackEndMargin: Double = 1.0
 
-    private let audioBatchQueue = DispatchQueue(label: "com.arya.bartune.audiobatch", qos: .utility)
+    let audioBatchQueue: DispatchQueue
     private let batchState = AudioBatchState()
     private var publishedBufferedSampleCount: Int = 0
     private var publishedChunkStartPos: Double?
@@ -681,6 +682,7 @@ final class AudioSyncManager {
         self.dependencies = dependencies
         self.diagnostics = diagnostics ?? AudioSyncDiagnosticsModel()
         self.nextVocalEnvelopeNotifyAt = dependencies.vocalEnvelopeNow()
+        self.audioBatchQueue = DispatchQueue(label: "com.arya.bartune.audiobatch", qos: dependencies.audioBatchQoS)
     }
 
     func flushCacheOperations() async {
@@ -1484,6 +1486,7 @@ final class AudioSyncManager {
         let clockProvider: @Sendable () -> LyricsState.PlaybackClockSnapshot = { [state] in
             state.currentPlaybackClock()
         }
+        let playbackNow = state.now
         capture.onAudioSamples = { @Sendable [weak self] batch in
             let deliveredAt = ProcessInfo.processInfo.systemUptime
             let playbackClock = clockProvider()
@@ -1491,6 +1494,7 @@ final class AudioSyncManager {
             self?.enqueueAudioBatch(
                 batch,
                 deliveredAt: deliveredAt,
+                deliveredPosition: playbackClock.position(at: playbackNow()),
                 playbackClock: playbackClock,
                 config: batchConfig
             )
@@ -1500,6 +1504,7 @@ final class AudioSyncManager {
     private nonisolated func enqueueAudioBatch(
         _ batch: CapturedAudio,
         deliveredAt: TimeInterval,
+        deliveredPosition: Double,
         playbackClock: LyricsState.PlaybackClockSnapshot,
         config: AudioBatchState.BatchConfig
     ) {
@@ -1508,6 +1513,7 @@ final class AudioSyncManager {
             guard let commit = self.batchState.processBatch(
                 batch,
                 deliveredAt: deliveredAt,
+                deliveredPosition: deliveredPosition,
                 playbackClock: playbackClock,
                 config: config
             ) else { return }
@@ -4238,6 +4244,7 @@ final class AudioSyncManager {
         func processBatch(
             _ batch: CapturedAudio,
             deliveredAt: TimeInterval,
+            deliveredPosition: Double,
             playbackClock: LyricsState.PlaybackClockSnapshot,
             config: BatchConfig
         ) -> BatchCommit? {
@@ -4321,11 +4328,10 @@ final class AudioSyncManager {
                     _bufferGeneration &+= 1
                 }
                 activeSampleRate = sampleRate
-                let nowUptime = ProcessInfo.processInfo.systemUptime
                 let livePos = AudioSyncManager.playbackPosition(
-                    playbackClock.position(),
+                    deliveredPosition,
                     capturedAt: audio.firstSampleUptime(deliveredAt: deliveredAt),
-                    now: nowUptime,
+                    now: deliveredAt,
                     rate: playbackClock.isPlaying ? playbackClock.rate : 0
                 )
                 var continuedStart = sampleBuffer.endPosition(sampleRate: sampleRate, rate: chunkPlaybackRate)
@@ -4379,7 +4385,7 @@ final class AudioSyncManager {
                     trackId: config.trackId,
                     generation: config.generation,
                     chunkDurationSeconds: config.chunkDurationSeconds,
-                    fallbackPosition: playbackClock.position()
+                    fallbackPosition: deliveredPosition
                 )
             }
 
