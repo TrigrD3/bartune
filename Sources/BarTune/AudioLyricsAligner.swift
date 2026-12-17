@@ -1835,7 +1835,7 @@ enum LyricsAudioAligner {
         lockedStartTolerance: Double? = defaultLockedStartTolerance,
         trackOffsetTolerance: Double? = defaultTrackOffsetTolerance
     ) -> [LyricLine] {
-        guard sourceLines.contains(where: { $0.words.count > 1 }) else { return lines }
+        guard sourceLines.contains(where: { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }) else { return lines }
         let sourceByID = Dictionary(uniqueKeysWithValues: sourceLines.map { ($0.id, $0) })
         var nextNonEmptySourceTimestamp: [Double?] = Array(repeating: nil, count: lines.count)
         var upcomingByRole: [VocalRole: Double] = [:]
@@ -1857,7 +1857,6 @@ enum LyricsAudioAligner {
             guard lockedLineIDs.contains(line.id),
                   matchedLineIDs.contains(line.id),
                   let source = sourceByID[line.id],
-                  !source.words.isEmpty,
                   corruptedByID[line.id] != true
             else { return nil }
             return (line.words.first?.timestamp ?? line.timestamp) - (source.words.first?.timestamp ?? source.timestamp)
@@ -1922,8 +1921,27 @@ enum LyricsAudioAligner {
             let role = line.effectiveVocalRole
             let prevNonEmptyTimestamp = prevNonEmptyTimestampByRole[role]
             let prevTimestamp = prevTimestampByRole[role]
-            guard let source = sourceByID[line.id], !source.words.isEmpty else {
+            guard let source = sourceByID[line.id] else {
                 var emitted = line
+                if let prevTimestamp, emitted.timestamp < prevTimestamp {
+                    emitted = shifted(emitted, to: prevTimestamp)
+                }
+                let isNonEmpty = !isEmptyLine(emitted) && !ForcedAlignmentText.isStructuralTag(emitted.text)
+                reconcilePreviousBoundaryIfNeeded(before: emitted.timestamp, isNonEmpty: isNonEmpty, role: role)
+                output.append(emitted)
+                prevTimestampByRole[role] = emitted.timestamp
+                if isNonEmpty {
+                    prevNonEmptyTimestampByRole[role] = emitted.timestamp
+                }
+                continue
+            }
+            if source.words.isEmpty {
+                var emitted = line
+                if hasTrackOffset {
+                    let matched = matchedLineIDs.contains(line.id)
+                    let target = matched ? source.timestamp : source.timestamp + (fallbackShift ?? 0)
+                    emitted = shifted(emitted, to: max(0, target))
+                }
                 if let prevTimestamp, emitted.timestamp < prevTimestamp {
                     emitted = shifted(emitted, to: prevTimestamp)
                 }
