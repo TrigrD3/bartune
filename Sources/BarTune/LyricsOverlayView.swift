@@ -645,13 +645,6 @@ struct LyricsOverlayView: View {
         }
     }
 
-    private func syncBadgeForegroundColor(isSynced: Bool) -> Color {
-        if isSynced {
-            return state.themeMode == .albumTint ? Color.white : Color.green
-        }
-        return state.themeMode == .albumTint ? Color.white.opacity(0.85) : Color.secondary
-    }
-
     private func syncBadgeBackgroundColor(isSynced: Bool) -> Color {
         if isSynced {
             return state.themeMode == .albumTint ? Color.white.opacity(0.18) : Color.green.opacity(0.14)
@@ -811,7 +804,7 @@ struct LyricsOverlayView: View {
                         SyncStatusBadgeView(
                             badge: badge,
                             compact: !badge.isAnimating && hideSyncedBadge,
-                            foreground: syncBadgeForegroundColor(isSynced: badge.isSynced),
+                            foreground: OverlayContrast.syncBadgeForeground(themeMode: state.themeMode, isSynced: badge.isSynced),
                             background: syncBadgeBackgroundColor(isSynced: badge.isSynced),
                             lowCPUMode: state.lowCPUMode,
                             isOverlayHidden: hidden
@@ -1230,6 +1223,13 @@ enum OverlayContrast {
         case .albumTint: return 0.55
         case .system, .albumAccent: return 0.65
         }
+    }
+
+    static func syncBadgeForeground(themeMode: ThemeMode, isSynced: Bool) -> Color {
+        if isSynced {
+            return themeMode == .albumTint ? Color.white : Color.statusSuccess
+        }
+        return themeMode == .albumTint ? Color.white.opacity(0.85) : Color.secondary
     }
 
     static func barOpacity(_ chosen: Double, increaseContrast: Bool, reduceTransparency: Bool) -> Double {

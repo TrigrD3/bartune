@@ -47,7 +47,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   Romanizer.swift          # Offline Japanese → Romaji conversion via CFStringTokenizer, plus kana readings for kanji the aligner model does not know
   SettingsView.swift       # SwiftUI Settings window
   WindowPresentation.swift # How Settings, the timing editor and the Re-sync Audio alert come forward; debug `BARTUNE_BACKGROUND_WINDOWS=1` (verify-bartune) and any XCTest run keep them behind the owner's app, never activating or taking key focus
-  StatusTextColors.swift   # Orange status text: system orange in Dark, darkened to clear WCAG 4.5:1 in Light (#430)
+  StatusTextColors.swift   # Status text colors: system orange and green in Dark, darkened in Light to clear WCAG 4.5:1 (#430, #444, #460)
   StorageSettingsView.swift # Settings → Storage: cache summary, clear actions, and the cached songs list (a lazy `List`) with Up to Date / Outdated audio-sync badges and an All | Outdated filter; observes only the cache stats, not `LyricsState`
   AppUpdater.swift         # GitHub Releases update check & DMG download, verified by SHA-256 and the release's Ed25519 `.sig` against a built-in public key (About tab)
   AppInstaller.swift       # Install & Relaunch: mounts the verified DMG, swaps BarTune.app in place (not for Homebrew installs)

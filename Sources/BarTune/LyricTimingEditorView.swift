@@ -2039,7 +2039,7 @@ struct LyricTimingEditorView: View {
             } else {
                 Text("All lines stamped — click Stop Stamping or Save Custom")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(Color.statusSuccess)
             }
         case let .words(lineIndex):
             if model.session.lines.indices.contains(lineIndex) {
@@ -2060,7 +2060,7 @@ struct LyricTimingEditorView: View {
                 } else {
                     Text("All words stamped for line \(lineIndex + 1)")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(Color.statusSuccess)
                 }
             }
         }
