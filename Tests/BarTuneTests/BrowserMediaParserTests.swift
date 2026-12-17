@@ -204,6 +204,101 @@ final class BrowserMediaParserTests: XCTestCase {
         XCTAssertEqual(snapshot?.track?.title, "Crying for Rain")
     }
 
+    func testStripsPipeTailWhenLyricsChannelSplitsArtistDashSongTitle() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Imagine Dragons - Believer | Lyrics",
+            "Imagine Dragons - Believer | Lyrics",
+            "7clouds",
+            "",
+            "207.0",
+            "30.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Imagine Dragons")
+        XCTAssertEqual(snapshot?.track?.title, "Believer")
+    }
+
+    func testSwapsSongDashArtistYouTubeTitleWithPipeTailWhenChannelIsTheRightSide() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Yesterday - The Beatles | Remastered",
+            "Yesterday - The Beatles | Remastered",
+            "The Beatles",
+            "",
+            "127.0",
+            "30.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "The Beatles")
+        XCTAssertEqual(snapshot?.track?.title, "Yesterday")
+    }
+
+    func testInstrumentalTailSurvivesPipeStripping() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Adele - Hello | Instrumental",
+            "Adele - Hello | Instrumental",
+            "Backing Tracks",
+            "",
+            "287.0",
+            "30.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Adele")
+        XCTAssertTrue(LyricsMatcher.isInstrumentalVersion(title: snapshot?.track?.title ?? ""))
+    }
+
+    func testStripsQuotesBeforeBracketingPipeTail() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Weezer - \"Buddy Holly\" | Live",
+            "Weezer - \"Buddy Holly\" | Live",
+            "Rock Archive",
+            "",
+            "167.0",
+            "30.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Weezer")
+        XCTAssertEqual(snapshot?.track?.title, "Buddy Holly (Live)")
+    }
+
+    func testBracketsPipeTailThatNamesAVersion() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Ed Sheeran - Perfect | Acoustic",
+            "Ed Sheeran - Perfect | Acoustic",
+            "Music Archive",
+            "",
+            "270.0",
+            "30.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Ed Sheeran")
+        XCTAssertEqual(snapshot?.track?.title, "Perfect (Acoustic)")
+    }
+
     func testChapterTimestampRequiresRepresentableSecond() {
         XCTAssertNil(BrowserMediaParser.parseTimestamp(String(Double.greatestFiniteMagnitude)))
         XCTAssertNil(BrowserMediaParser.parseTimestamp("inf"))
@@ -583,6 +678,33 @@ final class BrowserMediaParserTests: XCTestCase {
         let snapshot = BrowserMediaParser.parsePayload(payload)
         XCTAssertEqual(snapshot?.track?.artist, "Kenshi Yonezu")
         XCTAssertEqual(snapshot?.track?.title, "Lemon")
+    }
+
+    func testChapterTitleBracketsVersionPipeTail() {
+        let sep = "\u{1F}"
+        let gs = "\u{1D}"
+        let rs = "\u{1E}"
+        let chapters = [
+            "0:00\(rs)01. Hotel California | Live",
+            "2:27\(rs)02. Take It Easy | Live",
+        ].joined(separator: gs)
+
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Eagles Live|Eagles",
+            "Eagles Live",
+            "Eagles",
+            "",
+            "1200.0",
+            "10.0",
+            "",
+            chapters,
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Eagles")
+        XCTAssertEqual(snapshot?.track?.title, "Hotel California (Live)")
     }
 
     func testBrowserPollFastPathsLastActiveTabAndAvoidsListTabs() {
