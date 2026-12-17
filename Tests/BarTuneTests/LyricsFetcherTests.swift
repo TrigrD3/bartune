@@ -366,6 +366,104 @@ final class LyricsFetcherTests: XCTestCase {
         XCTAssertTrue(second.isEmpty)
         XCTAssertEqual(requests.all().count, firstCount, "Confirmed miss should be cached in memory")
     }
+
+    func testLRCLibExactRetryUsesTheCleanedTitleWhenTheRawTitleMisses() async {
+        let liveTrack = TrackInfo(
+            id: "browser:www.youtube.com:Hotel California (Live 1977)|Eagles",
+            title: "Hotel California (Live 1977)",
+            artist: "Eagles",
+            album: "",
+            duration: 404.7,
+            artworkURL: nil
+        )
+        let requests = LockedRequests()
+        let fetcher = LyricsFetcher(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
+            requests.append(request)
+            let url = try XCTUnwrap(request.url)
+            let trackName = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "track_name" }?.value
+            let duration = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "duration" }?.value
+            var body: String?
+            if url.host == "lrclib.net", url.path == "/api/get", trackName == "Hotel California", duration == "405" {
+                body = #"{"id":18746294,"syncedLyrics":"[01:05.00]Up ahead in the distance","trackName":"Hotel California","artistName":"Eagles","duration":403.6,"instrumental":false}"#
+            }
+            let response = try XCTUnwrap(
+                HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)
+            )
+            return (Data((body ?? "").utf8), response)
+        }
+
+        let lines = await fetcher.fetchLyrics(for: liveTrack)
+
+        XCTAssertEqual(lines.map(\.text), ["Up ahead in the distance"])
+        let exactTitles = requests.all().compactMap { request -> String? in
+            guard let url = request.url, url.host == "lrclib.net", url.path == "/api/get" else { return nil }
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "track_name" }?.value
+        }
+        XCTAssertEqual(exactTitles, ["Hotel California (Live 1977)", "Hotel California"])
+    }
+
+    func testAlreadyCleanTitleGetsNoSecondExactLookup() async {
+        let cleanTrack = TrackInfo(
+            id: "browser:www.youtube.com:Hotel California|Eagles",
+            title: "Hotel California",
+            artist: "Eagles",
+            album: "",
+            duration: 404.7,
+            artworkURL: nil
+        )
+        let requests = LockedRequests()
+        let fetcher = LyricsFetcher(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
+            requests.append(request)
+            let url = try XCTUnwrap(request.url)
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil))
+            return (Data(), response)
+        }
+
+        let lines = await fetcher.fetchLyrics(for: cleanTrack)
+
+        XCTAssertTrue(lines.isEmpty)
+        let exactCount = requests.all().filter { $0.url?.host == "lrclib.net" && $0.url?.path == "/api/get" }.count
+        XCTAssertEqual(exactCount, 1, "A title and artist without decorations must not be retried")
+    }
+
+    func testExactRetryUsesTheCleanedArtistWhenTheRawArtistMisses() async {
+        let featuringTrack = TrackInfo(
+            id: "browser:www.youtube.com:Hotel California|Eagles feat. Someone",
+            title: "Hotel California",
+            artist: "Eagles feat. Someone",
+            album: "",
+            duration: 404.7,
+            artworkURL: nil
+        )
+        let requests = LockedRequests()
+        let fetcher = LyricsFetcher(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
+            requests.append(request)
+            let url = try XCTUnwrap(request.url)
+            let artistName = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "artist_name" }?.value
+            var body: String?
+            if url.host == "lrclib.net", url.path == "/api/get", artistName == "Eagles" {
+                body = #"{"id":18746294,"syncedLyrics":"[01:05.00]Up ahead in the distance","trackName":"Hotel California","artistName":"Eagles","duration":403.6,"instrumental":false}"#
+            }
+            let response = try XCTUnwrap(
+                HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)
+            )
+            return (Data((body ?? "").utf8), response)
+        }
+
+        let lines = await fetcher.fetchLyrics(for: featuringTrack)
+
+        XCTAssertEqual(lines.map(\.text), ["Up ahead in the distance"])
+        let exactArtists = requests.all().compactMap { request -> String? in
+            guard let url = request.url, url.host == "lrclib.net", url.path == "/api/get" else { return nil }
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "artist_name" }?.value
+        }
+        XCTAssertEqual(exactArtists, ["Eagles feat. Someone", "Eagles"])
+    }
 }
 
 private final class LockedRequests: @unchecked Sendable {
