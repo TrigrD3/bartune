@@ -124,6 +124,81 @@ final class StatusTextColorsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(light.saturationComponent, 0.9, "keep high saturation so it reads orange, not muddy brown")
     }
 
+    func testSuccessTextClearsFourAndAHalfAcrossAppearances() throws {
+        let appearances: [NSAppearance.Name] = [
+            .aqua,
+            .darkAqua,
+            .accessibilityHighContrastAqua,
+            .accessibilityHighContrastDarkAqua,
+            .vibrantLight,
+            .vibrantDark,
+        ]
+        for name in appearances {
+            let backdrop = try resolved(.windowBackgroundColor, in: name)
+            let success = try resolved(StatusTextColors.success, in: name)
+            XCTAssertGreaterThanOrEqual(
+                ContrastRatio.ratio(success, backdrop),
+                ContrastRatio.minimumForText,
+                name.rawValue
+            )
+        }
+    }
+
+    func testLightSuccessClearsFourAndAHalfOnGroupedFormAndBarSurfaces() throws {
+        for appearanceName in [
+            NSAppearance.Name.aqua,
+            .accessibilityHighContrastAqua,
+            .vibrantLight,
+        ] {
+            let success = try resolved(StatusTextColors.success, in: appearanceName)
+            for surface in Self.lightSurfaces {
+                XCTAssertGreaterThanOrEqual(
+                    ContrastRatio.ratio(success, surface.color),
+                    ContrastRatio.minimumForText,
+                    "\(appearanceName.rawValue) on \(surface.name)"
+                )
+            }
+        }
+    }
+
+    func testLightModeDarkensSystemGreenWhileDarkModeKeepsIt() throws {
+        let light = try resolved(StatusTextColors.success, in: .aqua)
+        let systemLight = try resolved(.systemGreen, in: .aqua)
+        XCTAssertLessThan(ContrastRatio.luminance(light), ContrastRatio.luminance(systemLight))
+
+        for darkName in [NSAppearance.Name.darkAqua, .accessibilityHighContrastDarkAqua] {
+            let dark = try resolved(StatusTextColors.success, in: darkName)
+            let systemDark = try resolved(.systemGreen, in: darkName)
+            assertColorsEqual(dark, systemDark, darkName.rawValue)
+            for surface in Self.darkSurfaces {
+                XCTAssertGreaterThanOrEqual(
+                    ContrastRatio.ratio(dark, surface.color),
+                    ContrastRatio.minimumForText,
+                    "\(darkName.rawValue) on \(surface.name)"
+                )
+            }
+        }
+    }
+
+    func testSuccessTextStaysVividGreenInBothAppearances() throws {
+        for name in [
+            NSAppearance.Name.aqua,
+            .darkAqua,
+            .accessibilityHighContrastAqua,
+            .accessibilityHighContrastDarkAqua,
+        ] {
+            let success = try resolved(StatusTextColors.success, in: name)
+            XCTAssertGreaterThan(success.greenComponent, success.redComponent, name.rawValue)
+            XCTAssertGreaterThan(success.greenComponent, success.blueComponent, name.rawValue)
+        }
+
+        let light = try resolved(StatusTextColors.success, in: .aqua)
+        let hueDegrees = light.hueComponent * 360
+        XCTAssertGreaterThanOrEqual(hueDegrees, 110, "hue should stay green, not teal")
+        XCTAssertLessThanOrEqual(hueDegrees, 160, "hue should stay green, not yellow")
+        XCTAssertGreaterThanOrEqual(light.saturationComponent, 0.9, "keep high saturation so it reads green, not grey")
+    }
+
     func testPermissionAuthorizationTintColors() throws {
         let warningLight = try resolved(StatusTextColors.warning, in: .aqua)
         let warningDark = try resolved(StatusTextColors.warning, in: .darkAqua)
@@ -152,10 +227,23 @@ final class StatusTextColorsTests: XCTestCase {
             )
         }
 
-        let greenLight = try resolved(NSColor(Color.green), in: .aqua)
+        let successLight = try resolved(StatusTextColors.success, in: .aqua)
         let grantedLight = try resolved(NSColor(PermissionAuthorizationState.granted.tintColor), in: .aqua)
-        assertColorsEqual(grantedLight, greenLight, "granted")
+        assertColorsEqual(grantedLight, successLight, "granted")
         XCTAssertNotEqual(grantedLight.redComponent, warningLight.redComponent, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(
+            ContrastRatio.ratio(grantedLight, groupedCard),
+            ContrastRatio.minimumForText,
+            "granted on #E3E5E7"
+        )
+        XCTAssertGreaterThanOrEqual(
+            ContrastRatio.ratio(grantedLight, darkerBar),
+            ContrastRatio.minimumForText,
+            "granted on #DCDCDC"
+        )
+        let systemDark = try resolved(.systemGreen, in: .darkAqua)
+        let grantedDark = try resolved(NSColor(PermissionAuthorizationState.granted.tintColor), in: .darkAqua)
+        assertColorsEqual(grantedDark, systemDark, "granted dark")
 
         let secondaryLight = try resolved(NSColor(Color.secondary), in: .aqua)
         for state in [PermissionAuthorizationState.requestedOnUse, .notInstalled] {

@@ -405,7 +405,7 @@ struct CachedSongSyncBadge: View {
             let isOutdated = state == .outdated
             Label(Self.title(for: state), systemImage: isOutdated ? "clock.arrow.circlepath" : "checkmark.circle.fill")
                 .font(.caption2.weight(.medium))
-                .foregroundStyle(isOutdated ? AnyShapeStyle(.secondary) : AnyShapeStyle(.green))
+                .foregroundStyle(isOutdated ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.statusSuccess))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(isOutdated ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Color.green.opacity(0.14))))

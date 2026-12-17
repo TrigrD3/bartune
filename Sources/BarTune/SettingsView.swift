@@ -1394,7 +1394,7 @@ struct SettingsView: View {
         case let .upToDate(release):
             Label("You're up to date (\(release.version.tagFormatted)).", systemImage: "checkmark.circle.fill")
                 .font(.caption)
-                .foregroundStyle(.green)
+                .foregroundStyle(Color.statusSuccess)
         case let .updateAvailable(release, isDevBuild):
             Label(
                 isDevBuild
@@ -1416,7 +1416,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Label("Downloaded & verified: \(fileURL.lastPathComponent)", systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(Color.statusSuccess)
 
                 Text(Self.downloadedUpdateNote(
                     folderName: fileURL.deletingLastPathComponent().lastPathComponent,
@@ -1672,7 +1672,7 @@ enum PermissionAuthorizationState: Equatable, Sendable {
 
     var tintColor: Color {
         switch self {
-        case .granted: return .green
+        case .granted: return .statusSuccess
         case .requestedOnUse, .notInstalled: return .secondary
         case .notRequested, .unverified, .targetNotRunning, .denied: return .statusWarning
         }
@@ -2126,7 +2126,7 @@ struct CachedSongFileSheet: View {
                 if let engine = song.syncEngine {
                     Text("Audio sync file: \(syncFileURL.lastPathComponent)")
                         .font(.caption.monospaced())
-                        .foregroundStyle(.green)
+                        .foregroundStyle(Color.statusSuccess)
                         .textSelection(.enabled)
                         .help("Synced by \(engine.title)")
                 }

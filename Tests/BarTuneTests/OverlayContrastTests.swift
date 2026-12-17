@@ -85,6 +85,28 @@ final class OverlayContrastTests: XCTestCase {
         }
     }
 
+    func testSyncBadgeForegroundUsesTheReadableGreenAndKeepsAlbumTintWhite() throws {
+        let lightSuccess = try resolved(StatusTextColors.lightSuccess, in: .aqua)
+        for mode in [ThemeMode.system, .albumAccent] {
+            let synced = try resolved(
+                NSColor(OverlayContrast.syncBadgeForeground(themeMode: mode, isSynced: true)),
+                in: .aqua
+            )
+            XCTAssertEqual(synced.redComponent, lightSuccess.redComponent, accuracy: 0.0001, "\(mode)")
+            XCTAssertEqual(synced.greenComponent, lightSuccess.greenComponent, accuracy: 0.0001, "\(mode)")
+            XCTAssertEqual(synced.blueComponent, lightSuccess.blueComponent, accuracy: 0.0001, "\(mode)")
+        }
+
+        let tinted = try resolved(
+            NSColor(OverlayContrast.syncBadgeForeground(themeMode: .albumTint, isSynced: true)),
+            in: .aqua
+        )
+        XCTAssertEqual(tinted.redComponent, 1, accuracy: 0.0001, "album tint keeps white")
+        XCTAssertEqual(tinted.greenComponent, 1, accuracy: 0.0001, "album tint keeps white")
+        XCTAssertEqual(tinted.blueComponent, 1, accuracy: 0.0001, "album tint keeps white")
+        XCTAssertEqual(tinted.alphaComponent, 1, accuracy: 0.0001, "album tint stays opaque, not 85% white")
+    }
+
     func testIncreaseContrastRaisesUnsungLyricsAndOnlyAlbumTintKeepsItsLook() {
         XCTAssertEqual(OverlayContrast.unsungOpacity(themeMode: .albumTint, increaseContrast: false), 0.55)
         XCTAssertEqual(OverlayContrast.unsungOpacity(themeMode: .albumAccent, increaseContrast: false), 0.65)
