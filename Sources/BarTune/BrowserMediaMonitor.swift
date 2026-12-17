@@ -151,11 +151,19 @@ enum BrowserMediaParser {
                        !normLhs.contains(normFallback) {
                         return (artist: fallbackArtist, title: lhs)
                     }
-                    return (artist: lhs, title: rhs)
+                    return (artist: lhs, title: stripPipeTail(from: rhs))
                 }
             }
         }
-        return (artist: fallbackArtist, title: stripWrappingQuotes(title))
+        return (artist: fallbackArtist, title: stripWrappingQuotes(stripPipeTail(from: title)))
+    }
+
+    private static func stripPipeTail(from text: String) -> String {
+        guard let pipeRange = text.range(of: " | ") else { return text }
+        let head = stripWrappingQuotes(String(text[..<pipeRange.lowerBound]))
+        let tail = String(text[pipeRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard LyricsMatcher.isUnwantedVariant(candidateTitle: tail, expectedTitle: head) else { return head }
+        return "\(head) (\(tail))"
     }
 
     private static func stripWrappingQuotes(_ text: String) -> String {
