@@ -438,11 +438,44 @@ actor LyricsFetcher {
               track.duration > 0,
               let durationSeconds = Int(exactly: track.duration.rounded())
         else { return nil }
+
+        if let record = try await queryLRCLibExact(
+            artist: track.artist,
+            title: track.title,
+            album: track.album,
+            durationSeconds: durationSeconds,
+            transientFailure: &transientFailure
+        ) {
+            return record
+        }
+
+        let cleanedTitle = LyricsMatcher.stripTitleDecorations(track.title)
+        let cleanedArtist = LyricsMatcher.primaryArtist(of: track.artist)
+        guard cleanedTitle != track.title || cleanedArtist != track.artist,
+              !cleanedTitle.isEmpty || !cleanedArtist.isEmpty
+        else { return nil }
+
+        return try await queryLRCLibExact(
+            artist: cleanedArtist,
+            title: cleanedTitle,
+            album: track.album,
+            durationSeconds: durationSeconds,
+            transientFailure: &transientFailure
+        )
+    }
+
+    private func queryLRCLibExact(
+        artist: String,
+        title: String,
+        album: String,
+        durationSeconds: Int,
+        transientFailure: inout Bool
+    ) async throws -> LRCLibRecord? {
         guard var components = URLComponents(string: "https://lrclib.net/api/get") else { return nil }
         components.queryItems = [
-            URLQueryItem(name: "artist_name", value: track.artist),
-            URLQueryItem(name: "track_name", value: track.title),
-            URLQueryItem(name: "album_name", value: track.album),
+            URLQueryItem(name: "artist_name", value: artist),
+            URLQueryItem(name: "track_name", value: title),
+            URLQueryItem(name: "album_name", value: album),
             URLQueryItem(name: "duration", value: String(durationSeconds))
         ]
         guard let url = components.url else { return nil }
