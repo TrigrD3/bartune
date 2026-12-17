@@ -124,6 +124,7 @@ final class TimingEditorLayoutTests: XCTestCase {
             highlight: EditorPlayingHighlight(),
             isNextStamp: false,
             isOutOfOrder: false,
+            refusesFocus: false,
             onSelectForStamp: {},
             onNudge: { _ in },
             onSetTime: { _ in },

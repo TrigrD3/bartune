@@ -2312,7 +2312,8 @@ struct LyricTimingEditorView: View {
                                 } else {
                                     model.endFieldEdit()
                                 }
-                            }
+                            },
+                            refusesFocus: model.session.stampingMode != .off
                         )
                         .id(line.id)
                         .frame(width: LyricTimingEditorLayout.timestampFieldWidth)
@@ -2344,6 +2345,7 @@ struct LyricTimingEditorView: View {
                                         isNextStamp: isWordStampingThisLine && model.session.nextWordIndex == wordIdx,
                                         isOutOfOrder: wordWarningMessages[wordIdx] != nil,
                                         outOfOrderMessage: wordWarningMessages[wordIdx] ?? "",
+                                        refusesFocus: model.session.stampingMode != .off,
                                         onSelectForStamp: {
                                             if isWordStampingThisLine {
                                                 model.session.nextWordIndex = wordIdx
@@ -2546,7 +2548,8 @@ private struct LineEditorRow: View {
                 onEditingChanged: { editing in
                     if editing { onSelect() }
                     onFieldEditingChanged(editing)
-                }
+                },
+                refusesFocus: refusesTextFocus
             )
             .frame(width: LyricTimingEditorLayout.timestampFieldWidth)
 
@@ -2665,6 +2668,7 @@ struct WordEditorRow: View {
     let isNextStamp: Bool
     let isOutOfOrder: Bool
     let outOfOrderMessage: String
+    let refusesFocus: Bool
     let onSelectForStamp: () -> Void
     let onNudge: (Double) -> Void
     let onSetTime: (Double?) -> Void
@@ -2678,6 +2682,7 @@ struct WordEditorRow: View {
         isNextStamp: Bool,
         isOutOfOrder: Bool,
         outOfOrderMessage: String = "Earlier than a preceding word",
+        refusesFocus: Bool,
         onSelectForStamp: @escaping () -> Void,
         onNudge: @escaping (Double) -> Void,
         onSetTime: @escaping (Double?) -> Void,
@@ -2690,6 +2695,7 @@ struct WordEditorRow: View {
         self.isNextStamp = isNextStamp
         self.isOutOfOrder = isOutOfOrder
         self.outOfOrderMessage = outOfOrderMessage
+        self.refusesFocus = refusesFocus
         self.onSelectForStamp = onSelectForStamp
         self.onNudge = onNudge
         self.onSetTime = onSetTime
@@ -2735,7 +2741,11 @@ struct WordEditorRow: View {
                 value: word.timestamp,
                 placeholder: "—",
                 onCommit: onSetTime,
-                onEditingChanged: onFieldEditingChanged
+                onEditingChanged: { editing in
+                    if editing { onSelectForStamp() }
+                    onFieldEditingChanged(editing)
+                },
+                refusesFocus: refusesFocus
             )
             .frame(width: LyricTimingEditorLayout.timestampFieldWidth)
 
@@ -2764,6 +2774,7 @@ private struct TimestampField: View {
     let placeholder: String
     let onCommit: (Double?) -> Void
     var onEditingChanged: (Bool) -> Void = { _ in }
+    let refusesFocus: Bool
     @State private var text: String = ""
     @State private var reportedEditing = false
     @FocusState private var isFocused: Bool
@@ -2786,7 +2797,11 @@ private struct TimestampField: View {
                 commit()
             }
             .onChange(of: isFocused) { focused in
-                if focused {
+                if focused, refusesFocus {
+                    onEditingChanged(true)
+                    onEditingChanged(false)
+                    isFocused = false
+                } else if focused {
                     if !reportedEditing {
                         reportedEditing = true
                         onEditingChanged(true)
@@ -2799,6 +2814,11 @@ private struct TimestampField: View {
                     }
                 }
             }
+            .onChange(of: refusesFocus) { refuses in
+                if refuses, isFocused {
+                    isFocused = false
+                }
+            }
             .onDisappear {
                 if reportedEditing {
                     reportedEditing = false
@@ -2809,6 +2829,11 @@ private struct TimestampField: View {
 
     private func commit() {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shown = value.map { LyricTimingSession.formatTime($0) } ?? ""
+        guard trimmed != shown else {
+            text = shown
+            return
+        }
         if trimmed.isEmpty {
             onCommit(nil)
             return
