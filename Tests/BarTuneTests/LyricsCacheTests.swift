@@ -368,7 +368,9 @@ final class LyricsCacheTests: XCTestCase {
                 let attempt = attempts
                 lock.unlock()
                 if attempt == 1, let firstAttemptError { throw firstAttemptError }
-                let found = attempt > 1 && url.path == "/api/get"
+                let trackName = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first { $0.name == "track_name" }?.value
+                let found = attempt > 1 && url.path == "/api/get" && trackName == "Dawn"
                 let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: found ? 200 : 404, httpVersion: nil, headerFields: nil))
                 let json = #"{"syncedLyrics":"[00:01.00]Back online"}"#
                 return (found ? Data(json.utf8) : Data(), response)
@@ -401,7 +403,7 @@ final class LyricsCacheTests: XCTestCase {
         let missing = Network(firstAttemptError: nil)
         let confirmedMiss = await play(missing, trackId: "spotify:track:no-lyrics")
         XCTAssertTrue(confirmedMiss.isEmpty, "A confirmed miss must not be retried")
-        XCTAssertEqual(missing.attemptCount, 1)
+        XCTAssertEqual(missing.attemptCount, 2, "The one extra pass is the swapped-role retry, which also misses")
     }
 
     @MainActor

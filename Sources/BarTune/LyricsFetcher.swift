@@ -109,7 +109,7 @@ actor LyricsFetcher {
         }
     }
 
-    private func performLookup(for track: TrackInfo) async -> [LyricLine]? {
+    private func performLookup(for track: TrackInfo, allowRoleSwapRetry: Bool = true) async -> [LyricLine]? {
         if let cached = cache[track.id] {
             return cached
         }
@@ -228,6 +228,29 @@ actor LyricsFetcher {
                     )
                 }
                 return lines
+            }
+
+            let swappedArtist = LyricsMatcher.stripTitleDecorations(track.title)
+            if !transientFailure, allowRoleSwapRetry,
+               !track.artist.isEmpty, !swappedArtist.isEmpty, track.artist != swappedArtist {
+                let swappedLines = await performLookup(
+                    for: TrackInfo(
+                        id: track.id,
+                        title: track.artist,
+                        artist: swappedArtist,
+                        album: track.album,
+                        duration: track.duration,
+                        artworkURL: track.artworkURL,
+                        sourceBundleId: track.sourceBundleId
+                    ),
+                    allowRoleSwapRetry: false
+                )
+                if let swappedLines, !swappedLines.isEmpty {
+                    cache[track.id] = swappedLines
+                    return swappedLines
+                }
+                let confirmedMiss = swappedLines != nil && !Task.isCancelled
+                return confirmedMiss ? [] : nil
             }
 
             if !transientFailure {
