@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 @testable import BarTune
 import Combine
@@ -144,6 +145,47 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         }
     }
 
+    func testResponsibleHostFallsBackToTheResponsibilityService() {
+        let host = ProcessTapResolver.responsibleBundleIdentifier(
+            halBundleID: "com.apple.WebKit.GPU",
+            parentPID: 1,
+            readProcessArguments: { ([], []) },
+            readResponsibleHost: { "com.apple.Safari" }
+        )
+        XCTAssertEqual(host, "com.apple.Safari", "Safari's WebKit GPU has no client identifier; responsibility must find the host")
+
+        let preferred = ProcessTapResolver.responsibleBundleIdentifier(
+            halBundleID: "com.apple.WebKit.GPU",
+            parentPID: 1,
+            readProcessArguments: { (["-client-identifier", "com.apple.Safari"], []) },
+            readResponsibleHost: { "com.apple.Other" }
+        )
+        XCTAssertEqual(preferred, "com.apple.Safari", "The client identifier still wins over the responsibility service")
+    }
+
+    func testResponsibilityHostBundleIDResolvesFinder() {
+        guard let finder = NSWorkspace.shared.runningApplications.first(
+            where: { $0.bundleIdentifier == "com.apple.finder" }
+        ) else {
+            XCTFail("Finder is always running on macOS")
+            return
+        }
+        XCTAssertEqual(
+            LiveProcessTapBackend.responsibilityHostBundleID(for: finder.processIdentifier),
+            "com.apple.finder"
+        )
+    }
+
+    func testAncestorAttributionPinsTheProductionResponsibilityFallback() {
+        let ancestors = LiveProcessTapBackend.ancestorBundleIdentifiers(
+            for: 999_999,
+            halBundleID: "com.apple.WebKit.GPU",
+            parentPID: { _ in 1 },
+            responsibleHost: { _ in "com.apple.Safari" }
+        )
+        XCTAssertEqual(ancestors, ["com.apple.Safari"], "the call site must attribute the helper through the injected responsible-host lookup")
+    }
+
     func testResamplerDownsamples48kHzStereoTo16kHzMidSide() throws {
         let asbd = makeFloat32ASBD(sampleRate: 48000, channels: 2, interleaved: false)
         let resampler = try XCTUnwrap(StereoAudioResampler(asbd: asbd))
@@ -199,7 +241,10 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
 
         let monoASBD = makeFloat32ASBD(sampleRate: 48000, channels: 1, interleaved: false)
         let monoResampler = try XCTUnwrap(StereoAudioResampler(asbd: monoASBD))
-        let monoIn: [Float] = (0..<2400).map { Float(0.5 * sin(2 * .pi * 250 * Double($0) / 48000.0)) }
+        let monoIn: [Float] = (0..<2400).map { index in
+            let angle = 2.0 * Double.pi * 250.0 * Double(index) / 48000.0
+            return Float(0.5 * sin(angle))
+        }
         let (monoMid, monoSide) = monoResampler.process(channels: [monoIn])
         XCTAssertFalse(monoMid.isEmpty)
         XCTAssertTrue(monoSide.isEmpty)

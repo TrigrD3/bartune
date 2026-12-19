@@ -81,7 +81,8 @@ enum ProcessTapResolver {
     static func responsibleBundleIdentifier(
         halBundleID: String?,
         parentPID: pid_t,
-        readProcessArguments: () -> (arguments: [String], environment: [String])?
+        readProcessArguments: () -> (arguments: [String], environment: [String])?,
+        readResponsibleHost: () -> String? = { nil }
     ) -> String? {
         guard parentPID <= 1,
               let bundleID = halBundleID?.lowercased(),
@@ -108,7 +109,7 @@ enum ProcessTapResolver {
                 if !value.isEmpty { return value }
             }
         }
-        return nil
+        return readResponsibleHost()
     }
 }
 
@@ -796,20 +797,46 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
         return unmanaged.takeRetainedValue() as String
     }
 
-    private static func ancestorBundleIdentifiers(for pid: pid_t, halBundleID: String?, maxDepth: Int = 8) -> [String] {
+    private typealias ResponsibilityFunc = @convention(c) (pid_t) -> pid_t
+
+    private static let responsibilityLookup: ResponsibilityFunc? = {
+        guard let pointer = dlsym(
+            UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid"
+        ) else { return nil }
+        return unsafeBitCast(pointer, to: ResponsibilityFunc.self)
+    }()
+
+    static func responsibilityHostBundleID(for pid: pid_t) -> String? {
+        guard let lookup = responsibilityLookup else { return nil }
+        return NSRunningApplication(processIdentifier: lookup(pid))?.bundleIdentifier
+    }
+
+    private static func parentProcessID(for pid: pid_t) -> pid_t? {
+        var info = proc_bsdinfo()
+        let infoSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let result = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, infoSize)
+        return result == infoSize ? pid_t(info.pbi_ppid) : nil
+    }
+
+    static func ancestorBundleIdentifiers(
+        for pid: pid_t,
+        halBundleID: String?,
+        maxDepth: Int = 8,
+        parentPID: (pid_t) -> pid_t? = { parentProcessID(for: $0) },
+        responsibleHost: (pid_t) -> String? = { responsibilityHostBundleID(for: $0) }
+    ) -> [String] {
         var ancestors: [String] = []
         var current = pid
         for _ in 0..<maxDepth {
-            var info = proc_bsdinfo()
-            let infoSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
-            let result = proc_pidinfo(current, PROC_PIDTBSDINFO, 0, &info, infoSize)
-            guard result == infoSize else { break }
-            let parent = pid_t(info.pbi_ppid)
+            guard let parent = parentPID(current) else { break }
             if parent <= 1 {
                 guard current == pid else { break }
-                let host = ProcessTapResolver.responsibleBundleIdentifier(halBundleID: halBundleID, parentPID: parent) {
-                    processArguments(for: pid)
-                }
+                let host = ProcessTapResolver.responsibleBundleIdentifier(
+                    halBundleID: halBundleID,
+                    parentPID: parent,
+                    readProcessArguments: { processArguments(for: pid) ?? ([], []) },
+                    readResponsibleHost: { responsibleHost(pid) }
+                )
                 if let host {
                     ancestors.append(host)
                 }
