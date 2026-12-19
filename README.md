@@ -16,7 +16,7 @@
   <a href="https://github.com/TrigrD3/bartune/actions/workflows/secret-scan.yml"><img src="https://github.com/TrigrD3/bartune/actions/workflows/secret-scan.yml/badge.svg" alt="Secret Scan" /></a>
   <a href="https://coderabbit.ai"><img src="https://img.shields.io/coderabbit/prs/github/TrigrD3/bartune?utm_source=oss&utm_medium=github&utm_campaign=TrigrD3%2Fbartune&labelColor=171717&color=FF570A&label=CodeRabbit" alt="CodeRabbit Pull Request Reviews" /></a>
   <br/>
-  <img src="https://img.shields.io/badge/macOS-13%2B-black?logo=apple" alt="macOS 13+" />
+  <img src="https://img.shields.io/badge/macOS-14.2%2B-black?logo=apple" alt="macOS 14.2+" />
   <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white" alt="Swift 5.9+" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="GPLv3 License" /></a>
 </p>
@@ -48,7 +48,7 @@ Most desktop lyrics apps float over your editor, browser tabs, or terminal. **Ba
 
 ### Homebrew (Recommended)
 
-Requires **macOS 13 (Ventura)+** on **Apple Silicon** (Intel Macs can build from source below).
+Requires **macOS 14.2 (Sonoma)+** on **Apple Silicon** (Intel Macs can build from source below).
 
 ```bash
 brew install --cask TrigrD3/tap/bartune
