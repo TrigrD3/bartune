@@ -506,6 +506,7 @@ final class AudioSyncManager {
     private var activeSourceBundleId: String?
     private var baseLines: [LyricLine] = []
     private var cachedAlignedLineCount = 0
+    private var pendingResyncCacheRemoval: AudioSyncedLyricsRecord?
     private var sessionResumesSavedSync = false
     private var priorHeardWords: [RecognizedAudioWord] = []
     private var anchoredLines: [Int: LyricLine] = [:]
@@ -865,6 +866,7 @@ final class AudioSyncManager {
         stopActiveSession()
         activeTrackId = track.id
         activeSourceBundleId = track.sourceBundleId
+        pendingResyncCacheRemoval = nil
         baseLines = rawLines
         clearSessionAlignment()
         sessionAlignmentModel = dependencies.activeAlignmentModel()
@@ -905,7 +907,6 @@ final class AudioSyncManager {
             let (removedRecord, removal) = AsyncStream<AudioSyncedLyricsRecord?>.makeStream()
             dependencies.cacheQueue.async { [cache] in
                 removal.yield(cache.load(trackId: track.id))
-                cache.remove(trackId: track.id)
                 removal.finish()
             }
             cacheLoadTask = Task { [weak self] in
@@ -920,6 +921,7 @@ final class AudioSyncManager {
                       self.state.audioSyncEngine == engine
                 else { return }
                 self.cacheLoadTask = nil
+                self.pendingResyncCacheRemoval = removed
                 let cachedRecord = removed?.matchesSource(rawLines) == true
                     && removed?.needsRefresh(activeModel: self.sessionAlignmentModel) == false ? removed : nil
                 self.startLiveSync(for: track, lines: rawLines, engine: engine, cachedRecord: cachedRecord)
@@ -1421,6 +1423,16 @@ final class AudioSyncManager {
             self.vocalSeparator = separator
             self.batchState.setEngines(chunkEngine: engine, vocalSeparator: separator)
             self.diagnostics.update { $0.localeIdentifier = "lyrics alignment" }
+            if let removedRecord = self.pendingResyncCacheRemoval {
+                self.pendingResyncCacheRemoval = nil
+                let removalTrackId = trackId
+                let removalCache = self.cache
+                let removalQueue = self.dependencies.cacheQueue
+                removalQueue.async {
+                    guard removalCache.load(trackId: removalTrackId) == removedRecord else { return }
+                    removalCache.remove(trackId: removalTrackId)
+                }
+            }
             self.beginChunkCapture(trackId: trackId, generation: generation)
         }
     }
