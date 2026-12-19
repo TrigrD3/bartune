@@ -828,7 +828,15 @@ struct SettingsView: View {
                     Text(SettingsAccessibility.timingOffsetValue(state.offsetSeconds))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                    Stepper("", value: $state.offsetSeconds, in: -5.0...5.0, step: 0.05)
+                    Stepper(
+                        "",
+                        value: Binding(
+                            get: { state.offsetSeconds },
+                            set: { state.offsetSeconds = LyricsState.snappedOffset($0) }
+                        ),
+                        in: LyricsState.offsetRange,
+                        step: LyricsState.offsetStep
+                    )
                         .labelsHidden()
                         .accessibilityLabel("\(SettingsAccessibility.lyricsOffsetLabel) for this track")
                         .accessibilityValue(SettingsAccessibility.timingOffsetValue(state.offsetSeconds))
