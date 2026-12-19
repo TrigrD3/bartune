@@ -247,19 +247,31 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(laterItem.keyEquivalent, "")
         XCTAssertTrue(appDelegate.validateMenuItem(earlierItem))
         XCTAssertTrue(appDelegate.validateMenuItem(laterItem))
-        XCTAssertTrue(appDelegate.validateMenuItem(resetItem))
+        XCTAssertFalse(appDelegate.validateMenuItem(resetItem))
 
         appDelegate.perform(earlierItem.action)
         XCTAssertEqual(state.offsetSeconds, 0.05, accuracy: 1e-9)
         XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: state.offsetSeconds, showsCustomLyrics: false), "Lyrics Offset: +0.05s")
+        XCTAssertTrue(appDelegate.validateMenuItem(resetItem))
 
         appDelegate.perform(laterItem.action)
         XCTAssertEqual(state.offsetSeconds, 0.0, accuracy: 1e-9)
         XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: state.offsetSeconds, showsCustomLyrics: false), "Lyrics Offset: 0.00s")
+        XCTAssertFalse(appDelegate.validateMenuItem(resetItem))
 
         appDelegate.perform(laterItem.action)
         XCTAssertEqual(state.offsetSeconds, -0.05, accuracy: 1e-9)
         XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: state.offsetSeconds, showsCustomLyrics: false), "Lyrics Offset: -0.05s")
+        XCTAssertTrue(appDelegate.validateMenuItem(resetItem))
+
+        state.offsetSeconds = 0.005
+        XCTAssertFalse(appDelegate.validateMenuItem(resetItem))
+        state.offsetSeconds = -0.005
+        XCTAssertFalse(appDelegate.validateMenuItem(resetItem))
+        state.offsetSeconds = 0.01
+        XCTAssertTrue(appDelegate.validateMenuItem(resetItem))
+        state.offsetSeconds = -0.01
+        XCTAssertTrue(appDelegate.validateMenuItem(resetItem))
 
         state.offsetSeconds = 4.95
         appDelegate.perform(earlierItem.action)
@@ -309,6 +321,37 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertFalse(appDelegate.validateMenuItem(earlierItem))
         XCTAssertFalse(appDelegate.validateMenuItem(laterItem))
         XCTAssertFalse(appDelegate.validateMenuItem(resetItem))
+    }
+
+    func testOffsetResetRuleMatchesThresholdAndCustomLyrics() throws {
+        let (state, defaults) = makeIsolatedState()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("offset-reset-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let appDelegate = AppDelegate(
+            state: state,
+            lyricsFetcher: LyricsFetcher(diskCache: LyricsDiskCache(directory: directory.appendingPathComponent("lyrics", isDirectory: true))),
+            audioSyncCache: AudioSyncedLyricsCache(directory: directory.appendingPathComponent("sync", isDirectory: true)),
+            customLyricsStore: CustomLyricsStore(directory: directory.appendingPathComponent("custom", isDirectory: true))
+        )
+        let track = TrackInfo(id: "spotify:track:offset-reset", title: "Custom", artist: "Band", album: "", duration: 200, artworkURL: nil)
+        appDelegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 1))
+
+        XCTAssertFalse(state.canResetOffset)
+        state.offsetSeconds = 0.01
+        XCTAssertTrue(state.canResetOffset)
+        XCTAssertEqual(defaults.dictionary(forKey: "bartune.trackOffsets")?[track.id] as? Double, 0.01)
+
+        state.offsetSeconds = 0.005
+        XCTAssertFalse(state.canResetOffset)
+        XCTAssertNil(defaults.dictionary(forKey: "bartune.trackOffsets")?[track.id])
+
+        state.offsetSeconds = -0.005
+        XCTAssertFalse(state.canResetOffset)
+        state.offsetSeconds = -0.01
+        XCTAssertTrue(state.canResetOffset)
+
+        try appDelegate.saveCustomLyrics([LyricLine(id: 0, timestamp: 1, text: "Custom")], for: track)
+        XCTAssertFalse(state.canResetOffset)
     }
 
     func testSettingsOffsetStepperUsesOffsetStepAndRange() async throws {

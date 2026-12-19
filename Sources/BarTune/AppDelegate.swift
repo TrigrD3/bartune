@@ -900,7 +900,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return !state.showsCustomLyrics && state.offsetSeconds > LyricsState.offsetRange.lowerBound
         }
         if menuItem.action == #selector(resetOffset) {
-            return !state.showsCustomLyrics
+            return state.canResetOffset
         }
         return true
     }
