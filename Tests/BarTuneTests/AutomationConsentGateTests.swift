@@ -1,0 +1,79 @@
+@testable import BarTune
+import XCTest
+
+final class ConsentCallRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+    var grantsConsent = true
+
+    func record(_ bundleId: String) -> Bool {
+        lock.withLock { entries.append(bundleId) }
+        return grantsConsent
+    }
+
+    var recorded: [String] {
+        lock.withLock { entries }
+    }
+}
+
+final class AutomationConsentGateTests: XCTestCase {
+    func testAsksForConsentOncePerTargetOnceGranted() {
+        let recorder = ConsentCallRecorder()
+        let gate = AutomationConsentGate(requestConsent: recorder.record)
+        XCTAssertTrue(gate.ensureConsent(bundleId: "com.apple.Safari"))
+        XCTAssertTrue(gate.ensureConsent(bundleId: "com.apple.Safari"))
+        gate.ensureConsent(bundleId: "com.google.Chrome")
+        XCTAssertEqual(recorder.recorded, ["com.apple.Safari", "com.google.Chrome"])
+    }
+
+    func testAsksAgainWhileConsentIsNotGranted() {
+        let recorder = ConsentCallRecorder()
+        recorder.grantsConsent = false
+        let gate = AutomationConsentGate(requestConsent: recorder.record)
+        XCTAssertFalse(gate.ensureConsent(bundleId: "com.apple.Safari"))
+        XCTAssertFalse(gate.ensureConsent(bundleId: "com.apple.Safari"))
+        XCTAssertEqual(recorder.recorded.count, 2, "an unanswered or denied target is asked again")
+    }
+
+    func testLiveConsentRequestResolvesForAMissingTarget() {
+        XCTAssertFalse(AutomationConsentGate.requestLiveConsent(bundleId: "com.bartune.missingtarget"))
+    }
+
+    func testPollAsksRunningBrowsersForConsentBeforeScripting() {
+        let recorder = ConsentCallRecorder()
+        let monitor = BrowserMediaMonitor(
+            listTabs: { _ in [] },
+            automationConsent: AutomationConsentGate(requestConsent: recorder.record)
+        )
+        XCTAssertNil(monitor.poll(runningBundleIds: ["com.apple.Safari"]))
+        XCTAssertEqual(recorder.recorded, ["com.apple.Safari"])
+    }
+
+    func testSendCommandAsksTheActiveBrowserForConsent() throws {
+        let recorder = ConsentCallRecorder()
+        let tab = BrowserTabDescriptor(windowIndex: 1, tabIndex: 1, url: "https://open.spotify.com/track/1")
+        let payload = [
+            "BROWSER", "playing", "browser:open.spotify.com:Song|Artist", "Song", "Artist",
+            "", "90", "0", "", "", "1", tab.url,
+        ].joined(separator: "\u{1F}")
+        let chrome = try XCTUnwrap(BrowserMediaMonitor.browsers.first { $0.bundleId == "com.google.Chrome" })
+        let monitor = BrowserMediaMonitor(
+            listTabs: { _ in [tab] },
+            probeTab: { _, _ in payload },
+            automationConsent: AutomationConsentGate(requestConsent: recorder.record)
+        )
+        monitor.pollBrowser(chrome)
+        monitor.sendCommand(.playPause, runningBundleIds: ["com.google.Chrome"])
+        XCTAssertEqual(recorder.recorded, ["com.google.Chrome"])
+    }
+
+    func testNativePlayerPollerAsksRunningPlayersForConsent() {
+        let recorder = ConsentCallRecorder()
+        let poll = SpotifyMonitor.nativePlayerPoller(
+            playerBlocks: [(bundleId: "com.spotify.client", block: "set unused to 0")],
+            ensureConsent: recorder.record
+        )
+        XCTAssertEqual(poll(["com.spotify.client"]), "IDLE")
+        XCTAssertEqual(recorder.recorded, ["com.spotify.client"])
+    }
+}

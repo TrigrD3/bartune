@@ -180,8 +180,12 @@ final class SpotifyMonitor {
         var observeSystemNotifications: Bool = true
 
         static func live() -> Dependencies {
-            let pollNativePlayers = SpotifyMonitor.nativePlayerPoller(playerBlocks: SpotifyMonitor.nativePlayerBlocks)
-            let browserMonitor = BrowserMediaMonitor()
+            let consentGate = AutomationConsentGate()
+            let pollNativePlayers = SpotifyMonitor.nativePlayerPoller(
+                playerBlocks: SpotifyMonitor.nativePlayerBlocks,
+                ensureConsent: { bundleId in consentGate.ensureConsent(bundleId: bundleId) }
+            )
+            let browserMonitor = BrowserMediaMonitor(automationConsent: consentGate)
             let bundleIdsCache = RunningBundleIdsCache()
             return Dependencies(
                 runningBundleIds: {
@@ -284,13 +288,15 @@ final class SpotifyMonitor {
     }
 
     nonisolated static func nativePlayerPoller(
-        playerBlocks: [(bundleId: String, block: String)]
+        playerBlocks: [(bundleId: String, block: String)],
+        ensureConsent: @escaping @Sendable (String) -> Bool = { _ in true }
     ) -> @Sendable (Set<String>) -> String {
         let players = playerBlocks.map {
             (bundleId: $0.bundleId, script: CompiledScriptBox(source: nativePlayerScriptSource(playerBlocks: [$0.block])))
         }
         return { runningBundleIds in
             for player in players where runningBundleIds.contains(player.bundleId) {
+                _ = ensureConsent(player.bundleId)
                 if let raw = player.script.execute(), raw != "IDLE" {
                     return raw
                 }

@@ -18,6 +18,7 @@ Sources/BarTune/           # Native Swift macOS menu-bar app
   PlaybackClock.swift      # Monotonic playback clock (`ContinuousClock.Instant`) for extrapolation, poll midpoints, and staleness checks
   MainModeScheduling.swift # Menu-safe timers & Combine delivery (fire in every run loop mode, not just .default)
   SpotifyMonitor.swift     # Event-driven AppleScript playback monitor (Spotify, Apple Music, browser fallback)
+  AutomationConsentGate.swift # One TCC consent ask per automation target before its first Apple Event, so the target's permission prompt is not closed by the 2 s event timeout
   BrowserMediaMonitor.swift # Browser tab music monitor (YouTube Music, YouTube, Spotify Web, SoundCloud, Apple Music Web)
   LyricsFetcher.swift      # NetEase YRC & LRCLIB lyrics fetching and caching
   LyricsMatcher.swift      # NetEase & LRCLIB candidate ranking (title/artist/duration match, karaoke/cover/remix and instrumental detection) and fan-annotated line cleanup
