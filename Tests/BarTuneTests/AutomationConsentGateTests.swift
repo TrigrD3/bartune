@@ -16,6 +16,21 @@ final class ConsentCallRecorder: @unchecked Sendable {
     }
 }
 
+final class ScriptRunRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+    var result: String?
+
+    func record(_ source: String) -> String? {
+        lock.withLock { entries.append(source) }
+        return result
+    }
+
+    var recorded: [String] {
+        lock.withLock { entries }
+    }
+}
+
 final class AutomationConsentGateTests: XCTestCase {
     func testAsksForConsentOncePerTargetOnceGranted() {
         let recorder = ConsentCallRecorder()
@@ -52,12 +67,16 @@ final class AutomationConsentGateTests: XCTestCase {
 
     func testLiveDependenciesAskRunningPlayersForConsent() {
         let recorder = ConsentCallRecorder()
+        let scriptRecorder = ScriptRunRecorder()
+        scriptRecorder.result = "IDLE"
         let dependencies = SpotifyMonitor.Dependencies.live(
             automationConsent: AutomationConsentGate(requestConsent: recorder.record),
-            runningBundleIds: { ["com.apple.Music"] }
+            runningBundleIds: { ["com.apple.Music"] },
+            scriptRunner: { scriptRecorder.record($0) }
         )
-        _ = dependencies.executeNativeScript()
+        XCTAssertEqual(dependencies.executeNativeScript(), "IDLE")
         XCTAssertEqual(recorder.recorded, ["com.apple.Music"], "the live wiring must ask each running player for consent before its Apple Event")
+        XCTAssertEqual(scriptRecorder.recorded.count, 1, "the injected runner stands in for the real Apple Event")
     }
 
     func testPollAsksRunningBrowsersForConsentBeforeScripting() {
@@ -98,5 +117,16 @@ final class AutomationConsentGateTests: XCTestCase {
         )
         XCTAssertEqual(poll(["com.spotify.client"]), "IDLE")
         XCTAssertEqual(recorder.recorded, ["com.spotify.client"])
+
+        let scriptedRecorder = ConsentCallRecorder()
+        let scriptedRunner = ScriptRunRecorder()
+        scriptedRunner.result = "SPOTIFY\u{1F}playing"
+        let scripted = SpotifyMonitor.nativePlayerPoller(
+            playerBlocks: [(bundleId: "com.spotify.client", block: "set unused to 0")],
+            ensureConsent: scriptedRecorder.record,
+            scriptRunner: { scriptedRunner.record($0) }
+        )
+        XCTAssertEqual(scripted(["com.spotify.client"]), "SPOTIFY\u{1F}playing", "the injected runner replaces the real Apple Event")
+        XCTAssertEqual(scriptedRecorder.recorded, ["com.spotify.client"], "consent still precedes the script")
     }
 }

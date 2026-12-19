@@ -2,7 +2,7 @@ import Foundation
 import AppKit
 
 private final class CompiledScriptBox: @unchecked Sendable {
-    private let source: String
+    let source: String
     private var script: NSAppleScript?
 
     init(source: String) {
@@ -181,12 +181,14 @@ final class SpotifyMonitor {
 
         static func live(
             automationConsent: AutomationConsentGate = AutomationConsentGate(),
-            runningBundleIds: (@Sendable () -> Set<String>)? = nil
+            runningBundleIds: (@Sendable () -> Set<String>)? = nil,
+            scriptRunner: (@Sendable (String) -> String?)? = nil
         ) -> Dependencies {
             let consentGate = automationConsent
             let pollNativePlayers = SpotifyMonitor.nativePlayerPoller(
                 playerBlocks: SpotifyMonitor.nativePlayerBlocks,
-                ensureConsent: { bundleId in consentGate.ensureConsent(bundleId: bundleId) }
+                ensureConsent: { bundleId in consentGate.ensureConsent(bundleId: bundleId) },
+                scriptRunner: scriptRunner
             )
             let browserMonitor = BrowserMediaMonitor(automationConsent: consentGate)
             let bundleIdsCache = RunningBundleIdsCache()
@@ -295,7 +297,8 @@ final class SpotifyMonitor {
 
     nonisolated static func nativePlayerPoller(
         playerBlocks: [(bundleId: String, block: String)],
-        ensureConsent: @escaping @Sendable (String) -> Bool = { _ in true }
+        ensureConsent: @escaping @Sendable (String) -> Bool = { _ in true },
+        scriptRunner: (@Sendable (String) -> String?)? = nil
     ) -> @Sendable (Set<String>) -> String {
         let players = playerBlocks.map {
             (bundleId: $0.bundleId, script: CompiledScriptBox(source: nativePlayerScriptSource(playerBlocks: [$0.block])))
@@ -303,7 +306,8 @@ final class SpotifyMonitor {
         return { runningBundleIds in
             for player in players where runningBundleIds.contains(player.bundleId) {
                 _ = ensureConsent(player.bundleId)
-                if let raw = player.script.execute(), raw != "IDLE" {
+                let raw = scriptRunner?(player.script.source) ?? player.script.execute()
+                if let raw, raw != "IDLE" {
                     return raw
                 }
             }
