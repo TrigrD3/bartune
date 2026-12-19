@@ -41,6 +41,10 @@ enum AppInstallError: LocalizedError, Equatable {
 
 struct AppInstaller: Sendable {
     typealias CommandRunner = @Sendable (_ executable: String, _ arguments: [String]) throws -> Void
+    typealias Sleeper = @Sendable (_ seconds: TimeInterval) -> Void
+
+    static let maxMountAttempts = 3
+    static let mountRetryDelay: TimeInterval = 0.5
 
     static let caskroomDirectories = [
         URL(fileURLWithPath: "/opt/homebrew/Caskroom/bartune", isDirectory: true),
@@ -53,6 +57,7 @@ struct AppInstaller: Sendable {
     let verifyCodeSignature: Bool
     let runningOSVersion: OperatingSystemVersion
     let runCommand: CommandRunner
+    let sleep: Sleeper
 
     init(
         installedAppURL: URL,
@@ -60,7 +65,8 @@ struct AppInstaller: Sendable {
         caskroomDirectories: [URL] = AppInstaller.caskroomDirectories,
         verifyCodeSignature: Bool = false,
         runningOSVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
-        runCommand: @escaping CommandRunner = AppInstaller.run
+        runCommand: @escaping CommandRunner = AppInstaller.run,
+        sleep: @escaping Sleeper = { Thread.sleep(forTimeInterval: $0) }
     ) {
         self.installedAppURL = installedAppURL
         self.bundleIdentifier = bundleIdentifier
@@ -68,6 +74,7 @@ struct AppInstaller: Sendable {
         self.verifyCodeSignature = verifyCodeSignature
         self.runningOSVersion = runningOSVersion
         self.runCommand = runCommand
+        self.sleep = sleep
     }
 
     static func current() -> AppInstaller {
@@ -103,13 +110,10 @@ struct AppInstaller: Sendable {
             .appendingPathComponent("BarTune-update-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: mountPoint, withIntermediateDirectories: true)
         do {
-            try runCommand("/usr/bin/hdiutil", [
-                "attach", dmgURL.path, "-mountpoint", mountPoint.path,
-                "-readonly", "-nobrowse", "-noautoopen",
-            ])
+            try attachDiskImage(dmgURL: dmgURL, at: mountPoint)
         } catch {
             try? fileManager.removeItem(at: mountPoint)
-            throw AppInstallError.mountFailed(error.localizedDescription)
+            throw error
         }
         defer {
             try? runCommand("/usr/bin/hdiutil", ["detach", mountPoint.path, "-force"])
@@ -145,6 +149,30 @@ struct AppInstaller: Sendable {
         }
 
         try replaceInstalledApp(with: newAppURL)
+    }
+
+    private static func isTransientMountFailure(_ error: Error) -> Bool {
+        error.localizedDescription.contains("Resource temporarily unavailable")
+    }
+
+    private func attachDiskImage(dmgURL: URL, at mountPoint: URL) throws {
+        let arguments = [
+            "attach", dmgURL.path, "-mountpoint", mountPoint.path,
+            "-readonly", "-nobrowse", "-noautoopen",
+        ]
+        var attempt = 1
+        while true {
+            do {
+                try runCommand("/usr/bin/hdiutil", arguments)
+                return
+            } catch {
+                guard Self.isTransientMountFailure(error), attempt < Self.maxMountAttempts else {
+                    throw AppInstallError.mountFailed(error.localizedDescription)
+                }
+                sleep(Self.mountRetryDelay * Double(attempt))
+                attempt += 1
+            }
+        }
     }
 
     static func appVersion(of osVersion: OperatingSystemVersion) -> AppVersion? {

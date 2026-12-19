@@ -205,6 +205,154 @@ final class AppInstallerTests: XCTestCase {
         try installer.install(dmgURL: dmg, expectedVersion: XCTUnwrap(AppVersion("0.5.15")))
         XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.15")
     }
+
+    func testInstallRetriesTransientMountFailureAndSucceeds() throws {
+        let root = makeInstallerTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let applications = root.appendingPathComponent("Applications", isDirectory: true)
+        let installed = try makeTestAppBundle(in: applications, identifier: bundleID, version: "0.5.2")
+        let fakeDmg = root.appendingPathComponent("BarTune-0.5.15.dmg")
+        try Data().write(to: fakeDmg)
+
+        let attach = FakeDiskImageAttach(
+            bundleIdentifier: bundleID,
+            failCount: 1,
+            errorDetail: "hdiutil: attach failed - Resource temporarily unavailable"
+        )
+        let sleeps = OSAllocatedUnfairLock(initialState: [TimeInterval]())
+        let installer = AppInstaller(
+            installedAppURL: installed,
+            bundleIdentifier: bundleID,
+            caskroomDirectories: [],
+            runCommand: attach.run,
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
+        )
+
+        try installer.install(dmgURL: fakeDmg, expectedVersion: XCTUnwrap(AppVersion("0.5.15")))
+
+        XCTAssertEqual(attach.attemptCount, 2)
+        XCTAssertEqual(sleeps.withLock { $0 }, [0.5])
+        XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.15")
+        XCTAssertTrue(attach.didDetach)
+    }
+
+    func testInstallStopsRetryingTransientMountFailureAfterMaxAttempts() throws {
+        let root = makeInstallerTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let applications = root.appendingPathComponent("Applications", isDirectory: true)
+        let installed = try makeTestAppBundle(in: applications, identifier: bundleID, version: "0.5.2")
+        let fakeDmg = root.appendingPathComponent("BarTune-0.5.15.dmg")
+        try Data().write(to: fakeDmg)
+
+        let detail = "hdiutil: attach failed - Resource temporarily unavailable"
+        let attach = FakeDiskImageAttach(bundleIdentifier: bundleID, failCount: 3, errorDetail: detail)
+        let sleeps = OSAllocatedUnfairLock(initialState: [TimeInterval]())
+        let installer = AppInstaller(
+            installedAppURL: installed,
+            bundleIdentifier: bundleID,
+            caskroomDirectories: [],
+            runCommand: attach.run,
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
+        )
+
+        XCTAssertThrowsError(try installer.install(dmgURL: fakeDmg, expectedVersion: XCTUnwrap(AppVersion("0.5.15")))) { error in
+            XCTAssertEqual(error as? AppInstallError, .mountFailed(detail))
+        }
+        XCTAssertEqual(attach.attemptCount, 3)
+        XCTAssertEqual(sleeps.withLock { $0 }, [0.5, 1.0])
+        let recordedMountPoint = try XCTUnwrap(attach.lastMountPointPath)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: recordedMountPoint))
+        XCTAssertEqual(installedTestAppVersion(at: installed), "0.5.2")
+    }
+
+    func testInstallDoesNotRetryNonTransientMountFailures() throws {
+        let nonTransientDetails = [
+            "hdiutil: attach failed - no mountable file systems",
+            "hdiutil: attach failed - Permission denied",
+            "hdiutil timed out after 60s",
+            "hdiutil: attach failed - checksum failed",
+        ]
+        for detail in nonTransientDetails {
+            let root = makeInstallerTestDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let applications = root.appendingPathComponent("Applications", isDirectory: true)
+            let installed = try makeTestAppBundle(in: applications, identifier: bundleID, version: "0.5.2")
+            let fakeDmg = root.appendingPathComponent("BarTune-0.5.15.dmg")
+            try Data().write(to: fakeDmg)
+
+            let attach = FakeDiskImageAttach(bundleIdentifier: bundleID, failCount: 3, errorDetail: detail)
+            let sleeps = OSAllocatedUnfairLock(initialState: [TimeInterval]())
+            let installer = AppInstaller(
+                installedAppURL: installed,
+                bundleIdentifier: bundleID,
+                caskroomDirectories: [],
+                runCommand: attach.run,
+                sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
+            )
+
+            XCTAssertThrowsError(try installer.install(dmgURL: fakeDmg, expectedVersion: XCTUnwrap(AppVersion("0.5.15")))) { error in
+                XCTAssertEqual(error as? AppInstallError, .mountFailed(detail))
+            }
+            XCTAssertEqual(attach.attemptCount, 1, "Should not retry: \(detail)")
+            XCTAssertEqual(sleeps.withLock { $0 }, [], "Should not sleep: \(detail)")
+            let recordedMountPoint = try XCTUnwrap(attach.lastMountPointPath)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: recordedMountPoint))
+        }
+    }
+}
+
+private final class FakeDiskImageAttach: Sendable {
+    private let bundleIdentifier: String
+    private let failCount: Int
+    private let errorDetail: String
+    private let attempts = OSAllocatedUnfairLock(initialState: 0)
+    private let mountPoint = OSAllocatedUnfairLock<String?>(initialState: nil)
+    private let detached = OSAllocatedUnfairLock(initialState: false)
+
+    init(bundleIdentifier: String, failCount: Int, errorDetail: String) {
+        self.bundleIdentifier = bundleIdentifier
+        self.failCount = failCount
+        self.errorDetail = errorDetail
+    }
+
+    var attemptCount: Int {
+        attempts.withLock { $0 }
+    }
+
+    var lastMountPointPath: String? {
+        mountPoint.withLock { $0 }
+    }
+
+    var didDetach: Bool {
+        detached.withLock { $0 }
+    }
+
+    func run(_ executable: String, _ arguments: [String]) throws {
+        if executable == "/usr/bin/hdiutil", arguments.first == "attach" {
+            let index = try XCTUnwrap(arguments.firstIndex(of: "-mountpoint")) + 1
+            let path = arguments[index]
+            mountPoint.withLock { $0 = path }
+            let attempt = attempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt <= failCount {
+                throw NSError(
+                    domain: "BarTune.AppInstaller",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: errorDetail]
+                )
+            }
+            try makeTestAppBundle(in: URL(fileURLWithPath: path, isDirectory: true), identifier: bundleIdentifier, version: "0.5.15")
+        } else if executable == "/usr/bin/hdiutil", arguments.first == "detach" {
+            detached.withLock { $0 = true }
+        } else if executable == "/usr/bin/ditto" {
+            try FileManager.default.copyItem(
+                at: URL(fileURLWithPath: arguments[0]),
+                to: URL(fileURLWithPath: arguments[1])
+            )
+        }
+    }
 }
 
 func makeInstallerTestDirectory() -> URL {
