@@ -185,6 +185,252 @@ final class BrowserMediaParserTests: XCTestCase {
         XCTAssertEqual(snapshot?.track?.title, "JANE DOE")
     }
 
+    func testPrefersTheEarliestQuotedPairInAJapaneseMVTitle() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:LiSA Official YouTube|x1FV6IrjZCY",
+            "LiSA『紅蓮華』-MUSiC CLiP-（テレビアニメ「鬼滅の刃」竈門炭治郎 立志編 オープニングテーマ）",
+            "LiSA Official YouTube",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "LiSA")
+        XCTAssertEqual(snapshot?.track?.title, "紅蓮華")
+    }
+
+    func testKeepsWorkingWhenTheSongQuoteComesFirst() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Aimer Music|x1FV6IrjZCZ",
+            "Aimer「残響散歌」MUSIC VIDEO（テレビアニメ「鬼滅の刃」遊郭編オープニングテーマ）",
+            "Aimer Music",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Aimer")
+        XCTAssertEqual(snapshot?.track?.title, "残響散歌")
+    }
+
+    func testKeepsTheEarliestPairWhenAnotherQuoteTypeAppearsLater() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Aimer Music|x1FV6IrjZCY",
+            "Aimer「残響散歌」MUSIC VIDEO『鬼滅の刃』遊郭編オープニングテーマ",
+            "Aimer Music",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Aimer")
+        XCTAssertEqual(snapshot?.track?.title, "残響散歌")
+    }
+
+    func testPrefersTheSongQuoteWhenTheAnimeBracketComesFirst() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Linked Horizon Official|x1FV6IrjZCZ",
+            "進撃の巨人『The Final Season』OP「The Rumbling」Linked Horizon",
+            "Linked Horizon Official",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.title, "The Rumbling")
+    }
+
+    func testKeepsAnUnbalancedCloseParenOutsideTheNoteStripping() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Aimer Music|x1FV6IrjZCZ",
+            ") Aimer「残響散歌」MUSIC VIDEO",
+            "Aimer Music",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, ") Aimer")
+        XCTAssertEqual(snapshot?.track?.title, "残響散歌")
+    }
+
+    func testKeepsAnArtistNoteThatCarriesNoQuotes() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Aimer Music|x1FV6IrjZCZ",
+            "Aimer(Official)「残響散歌」MUSIC VIDEO",
+            "Aimer Music",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Aimer(Official)")
+        XCTAssertEqual(snapshot?.track?.title, "残響散歌")
+    }
+
+    func testKeepsBracketsThatArePartOfTheArtistName() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Cube Official|x1FV6IrjZCW",
+            "(G)I-DLE「DUMDi DUMDi」M/V",
+            "Cube Official",
+            "",
+            "205.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "(G)I-DLE")
+        XCTAssertEqual(snapshot?.track?.title, "DUMDi DUMDi")
+    }
+
+    func testKeepsBracketsInsideTheSongQuote() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Aimer Music|x1FV6IrjZCX",
+            "Aimer「残響散歌 (TV size)」MUSIC VIDEO",
+            "Aimer Music",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Aimer")
+        XCTAssertEqual(snapshot?.track?.title, "残響散歌 (TV size)")
+    }
+
+    func testKeepsANestedNoteVerbatim() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Aimer Music|x1FV6IrjCY",
+            "Aimer (Official (Live Tour))「残響散歌」MUSIC VIDEO",
+            "Aimer Music",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Aimer (Official (Live Tour))")
+        XCTAssertEqual(snapshot?.track?.title, "残響散歌")
+    }
+
+    func testResetsTheNoteBufferBetweenTwoNotes() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Aimer Music|x1FV6IrjCZ",
+            "Aimer (One) (Two)「残響散歌」MUSIC VIDEO",
+            "Aimer Music",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Aimer (One) (Two)")
+        XCTAssertEqual(snapshot?.track?.title, "残響散歌")
+    }
+
+    func testKeepsAnUnclosedNoteWithoutQuotes() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Eagles Archive|x1FV6IrjDA",
+            "Hotel California (Live Unplugged",
+            "Eagles Archive",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Eagles Archive")
+        XCTAssertEqual(snapshot?.track?.title, "Hotel California (Live Unplugged")
+    }
+
+    func testKeepsTheTextAfterAClosedNote() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:7clouds|x1FV6IrjDB",
+            "Imagine Dragons (Live) - Believer",
+            "7clouds",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Imagine Dragons (Live)")
+        XCTAssertEqual(snapshot?.track?.title, "Believer")
+    }
+
+    func testFallsBackToTheChannelWhenTheTitleStartsWithAQuote() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Aimer Music|x1FV6IrjZDA",
+            "「残響散歌」MUSIC VIDEO",
+            "Aimer Music",
+            "",
+            "235.0",
+            "8.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Aimer Music")
+        XCTAssertEqual(snapshot?.track?.title, "「残響散歌」MUSIC VIDEO")
+    }
+
     func testDetectsReversedSongDashArtistYouTubeTitleUsingChannelName() {
         let sep = "\u{1F}"
         let payload = [
