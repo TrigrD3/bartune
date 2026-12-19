@@ -643,6 +643,36 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(LyricsState(userDefaults: legacyOffDefaults).vocalIsolationMode, .off)
     }
 
+    func testIssue470OutroShowsIdleNoteAfterTheLastSungLine() {
+        let (state, _) = makeIsolatedState()
+        let yrc = """
+        [252500,4100](252500,700,0)Relax, (253200,500,0)said (253700,500,0)the (254200,600,0)night (254800,700,0)man
+        [257100,2900](257100,300,0)but (257400,300,0)you (257700,300,0)can (258000,500,0)never (258500,1500,0)leave
+        [260090,1090](260090,1090,0)Producer : Bill Szymczyk
+        [261180,1070](261180,1070,0)Lead Vocals : Don Henley
+        [262250,32460](262250,32460,0)12- & 6-String Electric Guitars : Don Felder
+        [294710,96570](294710,96570,0)12-String Acoustic Guitar : Glenn Frey
+        [391280,30](391280,30,0)Electric Guitar, Bass, Drums & Percussion, Backing Vocals
+        """
+        let track = TrackInfo(
+            id: "browser:www.youtube.com:dLl4PZtxia8",
+            title: "Hotel California",
+            artist: "Eagles",
+            album: "",
+            duration: 391.4,
+            artworkURL: nil
+        )
+        state.setTrack(track, lyrics: YRCParser.parse(yrc))
+
+        state.updatePlayback(isPlaying: true, position: 258.0)
+        XCTAssertEqual(state.currentText, "but you can never leave")
+
+        for position in [262.0, 270.0, 300.0, 390.0] {
+            state.updatePlayback(isPlaying: true, position: position)
+            XCTAssertEqual(state.currentText, "♪", "The outro at \(position) s shows the idle note")
+        }
+    }
+
     func testLongIntroShowsOverlayBeforeFirstLyricLine() {
         let (state, ud) = makeIsolatedState()
 
