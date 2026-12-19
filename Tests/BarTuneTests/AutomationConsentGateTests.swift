@@ -24,6 +24,7 @@ final class AutomationConsentGateTests: XCTestCase {
         XCTAssertTrue(gate.ensureConsent(bundleId: "com.apple.Safari"))
         gate.ensureConsent(bundleId: "com.google.Chrome")
         XCTAssertEqual(recorder.recorded, ["com.apple.Safari", "com.google.Chrome"])
+        XCTAssertTrue(AutomationConsentGate.alwaysGranted.ensureConsent(bundleId: "com.apple.Safari"))
     }
 
     func testAsksAgainWhileConsentIsNotGranted() {

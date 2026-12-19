@@ -682,7 +682,8 @@ final class AudioLyricsAlignerTests: XCTestCase {
             },
             probeTab: { browser, _ in
                 browser.bundleId == "com.apple.Safari" ? payload : nil
-            }
+            },
+            automationConsent: .alwaysGranted
         )
 
         let snapshot = monitor.poll(runningBundleIds: ["com.google.Chrome", "com.apple.Safari"])

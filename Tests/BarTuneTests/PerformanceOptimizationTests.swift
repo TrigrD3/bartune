@@ -110,7 +110,8 @@ final class PerformanceOptimizationTests: XCTestCase {
                     ].joined(separator: "\u{1F}")
                 }
                 return nil
-            }
+            },
+            automationConsent: .alwaysGranted
         )
 
         XCTAssertNotNil(monitor.poll(runningBundleIds: [chrome.bundleId]))
