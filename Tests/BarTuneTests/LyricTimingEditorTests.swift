@@ -28,6 +28,62 @@ final class LyricTimingSessionTests: XCTestCase {
         XCTAssertFalse(session.stamp(at: 25.0), "stamping past the last line returns false")
     }
 
+    func testNudgeLineMovesWordsAndEndWithTheStart() {
+        var session = LyricTimingSession(editableLines: [
+            EditableLine(
+                text: "Fourth line",
+                timestamp: 16.0,
+                endTimestamp: 19.0,
+                words: [
+                    EditableWord(text: "Fourth ", timestamp: 16.0),
+                    EditableWord(text: "line", timestamp: 17.0),
+                ]
+            ),
+        ])
+        session.nudgeLine(at: 0, by: 0.5)
+        XCTAssertEqual(session.lines[0].timestamp ?? -1, 16.5, accuracy: 0.0001)
+        XCTAssertEqual(
+            session.lines[0].words[0].timestamp ?? -1,
+            16.5,
+            accuracy: 0.0001,
+            "nudging a line must keep carrying its words, as the stamp fix shares the shift"
+        )
+        XCTAssertEqual(session.lines[0].words[1].timestamp ?? -1, 17.5, accuracy: 0.0001)
+        XCTAssertEqual(session.lines[0].endTimestamp ?? -1, 19.5, accuracy: 0.0001)
+    }
+
+    func testLineStampMovesWordsAndEndWithTheStart() {
+        var session = LyricTimingSession(editableLines: [
+            EditableLine(
+                text: "Fourth line",
+                timestamp: 16.0,
+                endTimestamp: 19.0,
+                words: [
+                    EditableWord(text: "Fourth ", timestamp: 16.0),
+                    EditableWord(text: "line", timestamp: 17.0),
+                ]
+            ),
+        ])
+        session.beginLinePass()
+        XCTAssertTrue(session.stamp(at: 18.5))
+        XCTAssertEqual(session.lines[0].timestamp, 18.5)
+        XCTAssertEqual(
+            session.lines[0].words[0].timestamp ?? -1,
+            18.5,
+            accuracy: 0.0001,
+            "stamping a line must carry its words along, like nudge and timeline drag"
+        )
+        XCTAssertEqual(session.lines[0].words[1].timestamp ?? -1, 19.5, accuracy: 0.0001)
+        XCTAssertEqual(session.lines[0].endTimestamp ?? -1, 21.5, accuracy: 0.0001)
+        XCTAssertTrue(session.outOfOrderWordMessages(inLine: 0).isEmpty)
+
+        XCTAssertTrue(session.undoLastStamp())
+        XCTAssertEqual(session.lines[0].timestamp, 16.0)
+        XCTAssertEqual(session.lines[0].words[0].timestamp ?? -1, 16.0, accuracy: 0.0001)
+        XCTAssertEqual(session.lines[0].words[1].timestamp ?? -1, 17.0, accuracy: 0.0001)
+        XCTAssertEqual(session.lines[0].endTimestamp ?? -1, 19.0, accuracy: 0.0001)
+    }
+
     func testWordStampingInOrderAndUndo() {
         var session = LyricTimingSession()
         session.replaceWithPlainText("Hello bright world")
