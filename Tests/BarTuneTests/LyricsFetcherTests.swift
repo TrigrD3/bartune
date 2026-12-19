@@ -405,7 +405,7 @@ final class LyricsFetcherTests: XCTestCase {
         XCTAssertEqual(exactTitles, ["Hotel California (Live 1977)", "Hotel California"])
     }
 
-    func testAlreadyCleanTitleGetsNoSecondExactLookup() async {
+    func testUndecoratedMissRetriesTheRolesNotDecorations() async {
         let cleanTrack = TrackInfo(
             id: "browser:www.youtube.com:Hotel California|Eagles",
             title: "Hotel California",
@@ -425,8 +425,217 @@ final class LyricsFetcherTests: XCTestCase {
         let lines = await fetcher.fetchLyrics(for: cleanTrack)
 
         XCTAssertTrue(lines.isEmpty)
-        let exactCount = requests.all().filter { $0.url?.host == "lrclib.net" && $0.url?.path == "/api/get" }.count
-        XCTAssertEqual(exactCount, 1, "A title and artist without decorations must not be retried")
+        let exactTitles = requests.all().compactMap { request -> String? in
+            guard let url = request.url, url.host == "lrclib.net", url.path == "/api/get" else { return nil }
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "track_name" }?.value
+        }
+        XCTAssertEqual(exactTitles, ["Hotel California", "Eagles"], "An undecorated miss retries the roles, not decorations")
+    }
+
+    func testRetriesTheLookupWithArtistAndTitleSwappedWhenThePairMisses() async {
+        let swappedTrack = TrackInfo(
+            id: "browser:www.youtube.com:Eagles|Hotel California (Live Unplugged)",
+            title: "Eagles",
+            artist: "Hotel California (Live Unplugged)",
+            album: "",
+            duration: 427.0,
+            artworkURL: nil
+        )
+        let requests = LockedRequests()
+        let fetcher = LyricsFetcher(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
+            requests.append(request)
+            let url = try XCTUnwrap(request.url)
+            let trackName = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "track_name" }?.value
+            let duration = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "duration" }?.value
+            var body: String?
+            if url.host == "lrclib.net", url.path == "/api/get", trackName == "Hotel California", duration == "427" {
+                body = #"{"id":18956842,"syncedLyrics":"[01:05.00]On a dark desert highway","trackName":"Hotel California","artistName":"Eagles","duration":428.4,"instrumental":false}"#
+            }
+            let response = try XCTUnwrap(
+                HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)
+            )
+            return (Data((body ?? "").utf8), response)
+        }
+
+        let lines = await fetcher.fetchLyrics(for: swappedTrack)
+
+        XCTAssertEqual(lines.map(\.text), ["On a dark desert highway"])
+        let exactTitles = requests.all().compactMap { request -> String? in
+            guard let url = request.url, url.host == "lrclib.net", url.path == "/api/get" else { return nil }
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "track_name" }?.value
+        }
+        XCTAssertEqual(exactTitles, ["Eagles", "Hotel California (Live Unplugged)", "Hotel California"])
+    }
+
+    func testIssueTitleRecoversLyricsThroughTheSwappedRetry() async throws {
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Hotel California (Live Unplugged) - Eagles | 1994 MTV Live|BG's Repair Station",
+            "Hotel California (Live Unplugged) - Eagles | 1994 MTV Live",
+            "BG's Repair Station",
+            "",
+            "427.0",
+            "30.0",
+            "",
+        ].joined(separator: "\u{1F}")
+        let track = try XCTUnwrap(BrowserMediaParser.parsePayload(payload)?.track)
+        let requests = LockedRequests()
+        let fetcher = LyricsFetcher(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
+            requests.append(request)
+            let url = try XCTUnwrap(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            var body: String?
+            if url.host == "lrclib.net", url.path == "/api/search" {
+                body = "[]"
+            } else if url.host == "lrclib.net", url.path == "/api/get",
+                      value("track_name") == "Hotel California", value("artist_name") == "Eagles", value("duration") == "427" {
+                body = #"{"id":18956842,"syncedLyrics":"[01:05.00]On a dark desert highway","trackName":"Hotel California","artistName":"Eagles","duration":428.4,"instrumental":false}"#
+            }
+            let response = try XCTUnwrap(
+                HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)
+            )
+            return (Data((body ?? "").utf8), response)
+        }
+
+        let lines = await fetcher.fetchLyrics(for: track)
+
+        XCTAssertEqual(lines.map(\.text), ["On a dark desert highway"])
+        let exactPairs = requests.all().compactMap { request -> String? in
+            guard let url = request.url, url.host == "lrclib.net", url.path == "/api/get" else { return nil }
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let title = query.first { $0.name == "track_name" }?.value ?? ""
+            let artist = query.first { $0.name == "artist_name" }?.value ?? ""
+            return "\(title) / \(artist)"
+        }
+        XCTAssertEqual(exactPairs.last, "Hotel California / Eagles")
+    }
+
+    func testSkipsTheSwappedRetryWhenTheStrippedTitleIsEmptyOrTheArtist() async {
+        for (title, artist, passRequests) in [("(Live)", "Hotel California", 6), ("Eagles (Live)", "Eagles", 6)] {
+            let requests = LockedRequests()
+            let fetcher = LyricsFetcher(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
+                requests.append(request)
+                let url = try XCTUnwrap(request.url)
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil))
+                return (Data(), response)
+            }
+            let track = TrackInfo(id: "browser:www.youtube.com:\(title)|\(artist)", title: title, artist: artist, album: "", duration: 200, artworkURL: nil)
+
+            let lines = await fetcher.fetchLyrics(for: track)
+
+            XCTAssertTrue(lines.isEmpty)
+            XCTAssertEqual(requests.all().count, passRequests, "\(title) / \(artist) must not retry with the roles swapped")
+        }
+    }
+
+    func testSwappedRetryTransientFailureIsNotCachedAsAMiss() async {
+        final class RetryPhases: @unchecked Sendable {
+            private let lock = NSLock()
+            private var retryTransient = true
+            private var netEaseSearches = 0
+            func healRetry() {
+                lock.lock()
+                retryTransient = false
+                lock.unlock()
+            }
+            func isRetryTransient() -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return retryTransient
+            }
+            func recordNetEaseSearch() -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                netEaseSearches += 1
+                return netEaseSearches
+            }
+        }
+        let phases = RetryPhases()
+        let fetcher = LyricsFetcher(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
+            let url = try XCTUnwrap(request.url)
+            let isNetEaseSearch = url.host == "music.163.com" && url.path == "/api/search/get"
+            let searchIndex = isNetEaseSearch ? phases.recordNetEaseSearch() : 0
+            let trackName = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "track_name" }?.value
+            let isRetryPass = trackName == "Iris" || (isNetEaseSearch && searchIndex == 2)
+            if isRetryPass, phases.isRetryTransient() {
+                throw URLError(.notConnectedToInternet)
+            }
+            if url.host == "lrclib.net", url.path == "/api/get", trackName == "Iris" {
+                let json = #"{"id":1,"syncedLyrics":"[00:01.00]Swapped roles found","trackName":"Iris","artistName":"Dawn","duration":200,"instrumental":false}"#
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                return (Data(json.utf8), response)
+            }
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil))
+            return (Data(), response)
+        }
+        let track = TrackInfo(id: "browser:www.youtube.com:Iris|Dawn", title: "Dawn", artist: "Iris", album: "", duration: 200, artworkURL: nil)
+
+        let first = await fetcher.lookupLyrics(for: track)
+        XCTAssertNil(first, "An unconfirmed swapped retry must stay retryable instead of caching a miss")
+
+        phases.healRetry()
+        let second = await fetcher.fetchLyrics(for: track)
+        XCTAssertEqual(second.map(\.text), ["Swapped roles found"], "An unconfirmed retry must not be cached as a miss")
+    }
+
+    @MainActor
+    func testSwappedRetryCancellationIsNotCachedAsAMiss() async {
+        final class CancelHarness: @unchecked Sendable {
+            private let lock = NSLock()
+            private var searches = 0
+            private var healed = false
+            var retryStarted = false
+            func recordNetEaseSearch() -> Bool {
+                lock.lock()
+                searches += 1
+                let isSecond = searches == 2
+                if isSecond { retryStarted = true }
+                let sleep = isSecond && !healed
+                lock.unlock()
+                return sleep
+            }
+            func heal() {
+                lock.lock()
+                healed = true
+                lock.unlock()
+            }
+        }
+        let harness = CancelHarness()
+        let fetcher = LyricsFetcher(diskCache: LyricsDiskCache(directory: tempDir, maxEntries: 10)) { request in
+            let url = try XCTUnwrap(request.url)
+            let isNetEaseSearch = url.host == "music.163.com" && url.path == "/api/search/get"
+            if isNetEaseSearch, harness.recordNetEaseSearch() {
+                try await Task.sleep(for: .milliseconds(800))
+            }
+            let trackName = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "track_name" }?.value
+            if url.host == "lrclib.net", url.path == "/api/get", trackName == "Iris" {
+                let json = #"{"id":1,"syncedLyrics":"[00:01.00]Swapped roles found","trackName":"Iris","artistName":"Dawn","duration":200,"instrumental":false}"#
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                return (Data(json.utf8), response)
+            }
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil))
+            return (Data(), response)
+        }
+        let track = TrackInfo(id: "browser:www.youtube.com:Iris|Dawn", title: "Dawn", artist: "Iris", album: "", duration: 200, artworkURL: nil)
+
+        let task = Task { await fetcher.lookupLyrics(for: track) }
+        let started = await waitUntil(timeout: .seconds(2)) { harness.retryStarted }
+        XCTAssertTrue(started, "The swapped retry must start before the test cancels")
+        task.cancel()
+        let first = await task.value
+        XCTAssertNil(first, "A cancelled swapped retry must stay retryable instead of caching a miss")
+
+        harness.heal()
+        let second = await fetcher.fetchLyrics(for: track)
+        XCTAssertEqual(second.map(\.text), ["Swapped roles found"], "A cancelled retry must not be cached as a miss")
     }
 
     func testExactRetryUsesTheCleanedArtistWhenTheRawArtistMisses() async {

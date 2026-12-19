@@ -469,6 +469,44 @@ final class BrowserMediaParserTests: XCTestCase {
         XCTAssertEqual(snapshot?.track?.title, "Believer")
     }
 
+    func testKeepsArtistDashSongOrderWhenTheChannelDecidesNeitherSide() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Hotel California (Live Unplugged) - Eagles | 1994 MTV Live|BG's Repair Station",
+            "Hotel California (Live Unplugged) - Eagles | 1994 MTV Live",
+            "BG's Repair Station",
+            "",
+            "427.0",
+            "30.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Hotel California (Live Unplugged)")
+        XCTAssertEqual(snapshot?.track?.title, "Eagles (1994 MTV Live)")
+    }
+
+    func testKeepsArtistDashSongOrderWhenTheChannelMatchesTheArtistSide() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Bon Jovi (Live from London) - Livin on a Prayer|Bon Jovi",
+            "Bon Jovi (Live from London) - Livin on a Prayer",
+            "Bon Jovi",
+            "",
+            "330.0",
+            "30.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "Bon Jovi (Live from London)")
+        XCTAssertEqual(snapshot?.track?.title, "Livin on a Prayer")
+    }
+
     func testSwapsSongDashArtistYouTubeTitleWithPipeTailWhenChannelIsTheRightSide() {
         let sep = "\u{1F}"
         let payload = [
@@ -486,6 +524,50 @@ final class BrowserMediaParserTests: XCTestCase {
         let snapshot = BrowserMediaParser.parsePayload(payload)
         XCTAssertEqual(snapshot?.track?.artist, "The Beatles")
         XCTAssertEqual(snapshot?.track?.title, "Yesterday")
+    }
+
+    func testKeepsArtistDashSongOrderWhenTheArtistCarriesVersionWords() {
+        let sep = "\u{1F}"
+        for (videoTitle, expectedArtist, expectedTitle) in [
+            ("The Piano Guys - Titanium", "The Piano Guys", "Titanium"),
+            ("Hillsong Live - Cornerstone", "Hillsong Live", "Cornerstone"),
+            ("The Cover Girls - Show Me", "The Cover Girls", "Show Me"),
+        ] {
+            let payload = [
+                "BROWSER",
+                "playing",
+                "browser:www.youtube.com:\(videoTitle)|Lyrics Central",
+                videoTitle,
+                "Lyrics Central",
+                "",
+                "200.0",
+                "30.0",
+                "",
+            ].joined(separator: sep)
+
+            let snapshot = BrowserMediaParser.parsePayload(payload)
+            XCTAssertEqual(snapshot?.track?.artist, expectedArtist, "title: \(videoTitle)")
+            XCTAssertEqual(snapshot?.track?.title, expectedTitle, "title: \(videoTitle)")
+        }
+    }
+
+    func testDoesNotSwapWhenTheSongSideIsNotLongerThanTheArtistSide() {
+        let sep = "\u{1F}"
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:The Piano Guys (Live) - A Million Dreams Symphony|Lyrics Central",
+            "The Piano Guys (Live) - A Million Dreams Symphony",
+            "Lyrics Central",
+            "",
+            "200.0",
+            "30.0",
+            "",
+        ].joined(separator: sep)
+
+        let snapshot = BrowserMediaParser.parsePayload(payload)
+        XCTAssertEqual(snapshot?.track?.artist, "The Piano Guys (Live)")
+        XCTAssertEqual(snapshot?.track?.title, "A Million Dreams Symphony")
     }
 
     func testInstrumentalTailSurvivesPipeStripping() {
