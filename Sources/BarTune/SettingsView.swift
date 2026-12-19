@@ -844,7 +844,7 @@ struct SettingsView: View {
                     Button("Reset") {
                         state.offsetSeconds = 0.0
                     }
-                    .disabled(abs(state.offsetSeconds) < 0.01)
+                    .disabled(!state.canResetOffset)
                     .accessibilityLabel("Reset Lyrics Offset for this track")
                 }
                 .disabled(state.showsCustomLyrics)

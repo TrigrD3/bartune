@@ -610,6 +610,11 @@ final class LyricsState: ObservableObject {
 
     static let offsetStep: Double = 0.05
     static let offsetRange: ClosedRange<Double> = -5.0...5.0
+    static let offsetZeroThreshold: Double = 0.01
+
+    var canResetOffset: Bool {
+        !showsCustomLyrics && abs(offsetSeconds) >= Self.offsetZeroThreshold
+    }
 
     static func snappedOffset(_ value: Double) -> Double {
         let snapped = (value / offsetStep).rounded() * offsetStep
@@ -627,7 +632,7 @@ final class LyricsState: ObservableObject {
     @Published var offsetSeconds: Double = 0.0 {
         didSet {
             guard !isRestoringOffset, let trackId = currentTrackId else { return }
-            if abs(offsetSeconds) < 0.01 {
+            if abs(offsetSeconds) < Self.offsetZeroThreshold {
                 trackOffsets.removeValue(forKey: trackId)
             } else {
                 trackOffsets[trackId] = offsetSeconds
