@@ -61,7 +61,13 @@ enum StampingMode: Equatable, Sendable {
 
 struct LyricTimingSession: Equatable, Sendable {
     private enum StampUndoAction: Equatable, Sendable {
-        case lineTimestamp(lineId: UUID, previousTimestamp: Double?, previousNextLineIndex: Int)
+        case lineTimestamp(
+            lineId: UUID,
+            previousTimestamp: Double?,
+            previousEndTimestamp: Double?,
+            previousWordTimestamps: [Double?],
+            previousNextLineIndex: Int
+        )
         case lineEndTimestamp(lineId: UUID, previousEndTimestamp: Double?)
         case wordTimestamp(
             lineId: UUID,
@@ -399,9 +405,14 @@ struct LyricTimingSession: Equatable, Sendable {
             stampUndoStack.append(.lineTimestamp(
                 lineId: target.id,
                 previousTimestamp: target.timestamp,
+                previousEndTimestamp: target.endTimestamp,
+                previousWordTimestamps: target.words.map(\.timestamp),
                 previousNextLineIndex: nextLineIndex
             ))
             lines[nextLineIndex].timestamp = clamped
+            if let oldTimestamp = target.timestamp {
+                shiftLineWordsAndEnd(at: nextLineIndex, by: clamped - oldTimestamp)
+            }
             nextLineIndex += 1
             return true
         case let .words(lineIndex):
@@ -444,9 +455,14 @@ struct LyricTimingSession: Equatable, Sendable {
     mutating func undoLastStamp() -> Bool {
         while let action = stampUndoStack.popLast() {
             switch action {
-            case let .lineTimestamp(lineId, previousTimestamp, _):
+            case let .lineTimestamp(lineId, previousTimestamp, previousEndTimestamp, previousWordTimestamps, _):
                 guard let lineIndex = lines.firstIndex(where: { $0.id == lineId }) else { continue }
                 lines[lineIndex].timestamp = previousTimestamp
+                lines[lineIndex].endTimestamp = previousEndTimestamp
+                for (wordIndex, wordTimestamp) in previousWordTimestamps.enumerated()
+                where wordIndex < lines[lineIndex].words.count {
+                    lines[lineIndex].words[wordIndex].timestamp = wordTimestamp
+                }
                 nextLineIndex = lineIndex
                 return true
             case let .lineEndTimestamp(lineId, previousEndTimestamp):
@@ -484,12 +500,16 @@ struct LyricTimingSession: Equatable, Sendable {
         let earliestMoving = lines[index].words.compactMap(\.timestamp).reduce(oldTimestamp, min)
         let appliedDelta = Self.clampTime(earliestMoving + delta) - earliestMoving
         lines[index].timestamp = Self.clampTime(oldTimestamp + appliedDelta)
+        shiftLineWordsAndEnd(at: index, by: appliedDelta)
+    }
+
+    private mutating func shiftLineWordsAndEnd(at index: Int, by delta: Double) {
         if let end = lines[index].endTimestamp {
-            lines[index].endTimestamp = Self.clampTime(end + appliedDelta)
+            lines[index].endTimestamp = Self.clampTime(end + delta)
         }
         for wordIndex in lines[index].words.indices {
             if let wordTs = lines[index].words[wordIndex].timestamp {
-                lines[index].words[wordIndex].timestamp = Self.clampTime(wordTs + appliedDelta)
+                lines[index].words[wordIndex].timestamp = Self.clampTime(wordTs + delta)
             }
         }
     }

@@ -214,7 +214,10 @@ final class TimingEditorSpaceStampingTests: XCTestCase {
         XCTAssertTrue(fixture.model.canStampNow)
         fixture.model.stampNow()
         XCTAssertEqual(fixture.model.session.nextLineIndex, 1, "Space must stamp the line")
-        XCTAssertEqual(fixture.model.session.lines[0].endTimestamp, 5, "The stamp must not rewrite the End time")
+        XCTAssertEqual(
+            fixture.model.session.lines[0].endTimestamp, 2,
+            "The stamp carries the End time along with the start, like nudge and timeline drag (#461)"
+        )
     }
 
     @MainActor
