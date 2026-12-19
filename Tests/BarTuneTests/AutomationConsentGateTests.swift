@@ -64,8 +64,10 @@ final class AutomationConsentGateTests: XCTestCase {
             automationConsent: AutomationConsentGate(requestConsent: recorder.record)
         )
         monitor.pollBrowser(chrome)
-        monitor.sendCommand(.playPause, runningBundleIds: ["com.google.Chrome"])
+        var executedScripts: [String] = []
+        monitor.sendCommand(.playPause, runningBundleIds: ["com.google.Chrome"], scriptRunner: { executedScripts.append($0) })
         XCTAssertEqual(recorder.recorded, ["com.google.Chrome"])
+        XCTAssertEqual(executedScripts.count, 1, "the command script still runs after consent")
     }
 
     func testNativePlayerPollerAsksRunningPlayersForConsent() {

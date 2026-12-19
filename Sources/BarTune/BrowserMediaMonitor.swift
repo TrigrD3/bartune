@@ -908,7 +908,12 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         """
     }
 
-    func sendCommand(_ command: PlaybackCommand, runningBundleIds: Set<String>, expectedTrackId: String? = nil) {
+    func sendCommand(
+        _ command: PlaybackCommand,
+        runningBundleIds: Set<String>,
+        expectedTrackId: String? = nil,
+        scriptRunner: ((String) -> Void)? = nil
+    ) {
         guard let active = lastActiveTab,
               runningBundleIds.contains(active.browser.bundleId)
         else { return }
@@ -917,7 +922,12 @@ final class BrowserMediaMonitor: @unchecked Sendable {
             return
         }
         let source = Self.guardedCommandScriptSource(for: command, target: active)
-        guard let source, let script = NSAppleScript(source: source) else { return }
+        guard let source else { return }
+        if let scriptRunner {
+            scriptRunner(source)
+            return
+        }
+        guard let script = NSAppleScript(source: source) else { return }
         var error: NSDictionary?
         script.executeAndReturnError(&error)
     }
