@@ -176,6 +176,7 @@ enum BrowserMediaParser {
     }
 
     private static func extractQuotedArtistAndTitle(from title: String) -> (artist: String, title: String)? {
+        let title = withoutQuotedParentheticalNotes(title)
         let pairs: [(open: Character, close: Character)] = [
             ("「", "」"),
             ("『", "』"),
@@ -193,6 +194,53 @@ enum BrowserMediaParser {
             }
         }
         return nil
+    }
+
+    private static let quotedNoteCharacters: Set<Character> = Set("「」『』“”")
+
+    private static func withoutQuotedParentheticalNotes(_ title: String) -> String {
+        var out = String()
+        var depth = 0
+        var note = String()
+        var noteOpen: Character?
+        func flushNote(_ close: Character?) {
+            guard !note.contains(where: { quotedNoteCharacters.contains($0) }) else { return }
+            if let noteOpen {
+                out.append(noteOpen)
+            }
+            out.append(note)
+            if let close {
+                out.append(close)
+            }
+        }
+        for character in title {
+            if character == "(" || character == "（" {
+                if depth == 0 {
+                    noteOpen = character
+                    note.removeAll(keepingCapacity: true)
+                }
+                depth += 1
+                if depth > 1 {
+                    note.append(character)
+                }
+            } else if character == ")" || character == "）" {
+                if depth == 0 {
+                    out.append(character)
+                } else {
+                    depth -= 1
+                    if depth == 0 {
+                        flushNote(character)
+                    } else {
+                        note.append(character)
+                    }
+                }
+            } else if depth > 0 {
+                note.append(character)
+            } else {
+                out.append(character)
+            }
+        }
+        return out
     }
 
     static func parseTimestamp(_ raw: String) -> Double? {
