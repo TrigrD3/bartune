@@ -1782,7 +1782,9 @@ final class AudioSyncManager {
                 }
             } catch {
                 await self?.stopAfterChunkFailure(
-                    generation: generation, message: "Sync stopped unexpectedly. Retries on the next track."
+                    generation: generation,
+                    message: "Sync stopped unexpectedly. Retries on the next track.",
+                    failureNote: "Sync chunk failed: \(error.localizedDescription)"
                 )
                 return nil
             }
@@ -1958,8 +1960,11 @@ final class AudioSyncManager {
         notifyVocalEnvelopeChanged(for: trackId, throttled: true)
     }
 
-    private func stopAfterChunkFailure(generation: UInt64, message: String) {
+    private func stopAfterChunkFailure(generation: UInt64, message: String, failureNote: String? = nil) {
         guard syncGeneration == generation else { return }
+        if let failureNote {
+            diagnostics.note(failureNote)
+        }
         chunkProcessingTask = nil
         batchState.setChunkProcessingInFlight(false, generation: generation)
         persistCurrentAlignmentIfReady()

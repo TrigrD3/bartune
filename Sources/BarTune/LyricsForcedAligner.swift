@@ -2431,8 +2431,12 @@ final class LyricsForcedAligner: AudioChunkTranscribing, LineAttemptReporting, @
 }
 
 final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
-    enum OutputError: Error {
+    enum OutputError: LocalizedError {
         case invalidOutput
+
+        var errorDescription: String? {
+            "The acoustic model returned invalid output for this audio chunk."
+        }
     }
 
     private let model: MLModel

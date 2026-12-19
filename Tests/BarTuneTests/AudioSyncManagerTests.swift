@@ -120,6 +120,88 @@ final class AudioSyncManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testChunkFailureNotesTheReasonInDiagnostics() async {
+        let state = LyricsState(userDefaults: defaults, now: { Self.fixedPlaybackInstant })
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        let fakeCapture = FakeAudioCapture()
+        let failure = FakeChunkEngineError.exited
+        let deps = makeDependencies(
+            capture: fakeCapture,
+            launchAligner: { _, _ in FakeChunkEngine { _ in throw failure } },
+            chunkDurationSeconds: 1.0
+        )
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        let started = await waitUntil { manager.isLiveSyncActive && fakeCapture.startCount > 0 }
+        XCTAssertTrue(started)
+
+        fakeCapture.emit(samples: [Float](repeating: 0.1, count: 100), sampleRate: 100)
+        let stopped = await waitUntil { !manager.isLiveSyncActive }
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(
+            manager.diagnostics.snapshot?.note,
+            "Sync chunk failed: \(failure.localizedDescription)",
+            "The chunk failure reason must reach Copy Diagnostics"
+        )
+    }
+
+    @MainActor
+    func testChunkFailureAfterTrackSwitchDoesNotNoteOnTheNewTrack() async {
+        let state = LyricsState(userDefaults: defaults, now: { Self.fixedPlaybackInstant })
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        let fakeCapture = FakeAudioCapture()
+        let gate = DispatchSemaphore(value: 0)
+        let staleEngine = FakeChunkEngine { _ in
+            _ = gate.wait(timeout: .now() + 5)
+            throw FakeChunkEngineError.exited
+        }
+        let launches = LockedBox<Int>(0)
+        let freshChunks = LockedBox<Int>(0)
+        let freshEngine = FakeChunkEngine { _ in
+            freshChunks.withLock { $0 += 1 }
+            return []
+        }
+        let deps = makeDependencies(
+            capture: fakeCapture,
+            launchAligner: { _, _ in
+                let count = launches.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                return count == 1 ? staleEngine : freshEngine
+            },
+            chunkDurationSeconds: 1.0
+        )
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines())
+        let started = await waitUntil { manager.isLiveSyncActive && fakeCapture.startCount > 0 }
+        XCTAssertTrue(started)
+
+        fakeCapture.emit(samples: [Float](repeating: 0.1, count: 100), sampleRate: 100)
+        let blocked = await waitUntil { !staleEngine.callLog.isEmpty }
+        XCTAssertTrue(blocked, "the first track's chunk must reach the engine before the switch")
+
+        let nextTrack = TrackInfo(id: "spotify:track:test-2", title: "Next", artist: "Test Artist", album: "Test Album", duration: 180, artworkURL: nil)
+        manager.handleTrackLoaded(track: nextTrack, rawLines: sampleLines())
+        let relaunched = await waitUntil { launches.withLock { $0 } == 2 && manager.isLiveSyncActive }
+        XCTAssertTrue(relaunched)
+
+        gate.signal()
+        fakeCapture.emit(samples: [Float](repeating: 0.1, count: 100), sampleRate: 100)
+        let transcribed = await waitUntil { freshChunks.withLock { $0 } == 1 && !manager.isChunkProcessing }
+        XCTAssertTrue(transcribed, "the new track must keep syncing")
+        XCTAssertTrue(manager.isLiveSyncActive)
+        XCTAssertNil(
+            manager.diagnostics.snapshot?.note,
+            "a chunk from the previous track must not write its failure onto the new track"
+        )
+    }
+
+    @MainActor
     func testHandleTrackLoadedPublishesWhetherAnAlignmentModelIsInstalled() {
         let state = LyricsState(userDefaults: defaults)
         state.audioSyncEngine = .lyricsAlignment
