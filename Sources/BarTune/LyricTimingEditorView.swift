@@ -2365,11 +2365,26 @@ struct LyricTimingEditorView: View {
                                             }
                                         }
                                     )
-                                    .id(word.id)
                                     .listRowInsets(EdgeInsets(top: 3, leading: 6, bottom: 3, trailing: 6))
                                 }
                             }
                             .listStyle(.inset)
+                            .onChange(of: model.session.nextWordIndex) { wordIdx in
+                                guard model.session.stampingMode == .words(lineIndex: idx),
+                                      model.session.lines.indices.contains(idx),
+                                      model.session.lines[idx].words.indices.contains(wordIdx)
+                                else { return }
+                                wordProxy.scrollTo(model.session.lines[idx].words[wordIdx].id, anchor: .center)
+                            }
+                            .onChange(of: model.selectedLineIndex) { _ in
+                                guard let selectedLineIndex = model.selectedLineIndex,
+                                      model.session.lines.indices.contains(selectedLineIndex),
+                                      let firstWord = model.session.lines[selectedLineIndex].words.first
+                                else { return }
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    wordProxy.scrollTo(firstWord.id, anchor: .top)
+                                }
+                            }
                             .onReceive(model.playingHighlight.wordState.$playingWordId) { newWordId in
                                 if model.followPlayback, model.session.stampingMode == .off, !model.isEditingField, let newWordId {
                                     withAnimation(.easeInOut(duration: 0.15)) {
