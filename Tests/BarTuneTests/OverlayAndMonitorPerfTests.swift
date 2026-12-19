@@ -72,7 +72,8 @@ final class OverlayAndMonitorPerfTests: XCTestCase {
             },
             now: {
                 baseInstant.addingTimeInterval(currentTime)
-            }
+            },
+            automationConsent: .alwaysGranted
         )
 
         let snap = monitor.poll(runningBundleIds: ["com.google.Chrome"])

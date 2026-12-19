@@ -25,6 +25,10 @@ final class AutomationConsentGate: @unchecked Sendable {
         return granted
     }
 
+    static var alwaysGranted: AutomationConsentGate {
+        AutomationConsentGate { _ in true }
+    }
+
     nonisolated static func requestLiveConsent(bundleId: String) -> Bool {
         guard let descriptor = NSAppleEventDescriptor(bundleIdentifier: bundleId).aeDesc else { return false }
         let status = AEDeterminePermissionToAutomateTarget(

@@ -388,7 +388,8 @@ final class BrowserMediaParserTests: XCTestCase {
                 probeTab: { _, tab in
                     probedTabs.append(tab)
                     return validPayload
-                }
+                },
+                automationConsent: .alwaysGranted
             )
 
             let snapshot = monitor.poll(runningBundleIds: [target.bundleId])
@@ -514,7 +515,8 @@ final class BrowserMediaParserTests: XCTestCase {
             probeTab: { _, tab in
                 probedWhenDisabled.append(tab)
                 return tab.tabIndex == 1 ? ytPayload : ytMusicPayload
-            }
+            },
+            automationConsent: .alwaysGranted
         )
 
         let disabledSnapshot = monitor.poll(runningBundleIds: ["com.google.Chrome"], includeYouTubeVideos: false)
@@ -527,7 +529,8 @@ final class BrowserMediaParserTests: XCTestCase {
             probeTab: { _, tab in
                 probedWhenEnabled.append(tab)
                 return ytPayload
-            }
+            },
+            automationConsent: .alwaysGranted
         )
         let enabledSnapshot = enabledMonitor.poll(runningBundleIds: ["com.google.Chrome"], includeYouTubeVideos: true)
         XCTAssertEqual(probedWhenEnabled, [tabs[0]])
@@ -736,7 +739,8 @@ final class BrowserMediaParserTests: XCTestCase {
             probeTab: { _, _ in
                 probeCalls += 1
                 return payload
-            }
+            },
+            automationConsent: .alwaysGranted
         )
 
         let first = monitor.poll(runningBundleIds: ["com.google.Chrome"], includeYouTubeVideos: true)
@@ -778,7 +782,8 @@ final class BrowserMediaParserTests: XCTestCase {
         var response = firstPayload
         let monitor = BrowserMediaMonitor(
             listTabs: { $0 == chrome ? [tab] : [] },
-            probeTab: { _, _ in response }
+            probeTab: { _, _ in response },
+            automationConsent: .alwaysGranted
         )
 
         XCTAssertNotNil(monitor.poll(runningBundleIds: ["com.google.Chrome"]))
