@@ -29,14 +29,18 @@ final class AutomationConsentGate: @unchecked Sendable {
         AutomationConsentGate { _ in true }
     }
 
-    nonisolated static func requestLiveConsent(bundleId: String) -> Bool {
+    nonisolated static func requestLiveConsent(
+        bundleId: String,
+        determinePermission: (UnsafePointer<AEAddressDesc>, Bool) -> Bool = { descriptor, asksUserIfNeeded in
+            AEDeterminePermissionToAutomateTarget(
+                descriptor,
+                AEEventClass(typeWildCard),
+                AEEventID(typeWildCard),
+                asksUserIfNeeded
+            ) == noErr
+        }
+    ) -> Bool {
         guard let descriptor = NSAppleEventDescriptor(bundleIdentifier: bundleId).aeDesc else { return false }
-        let status = AEDeterminePermissionToAutomateTarget(
-            descriptor,
-            AEEventClass(typeWildCard),
-            AEEventID(typeWildCard),
-            true
-        )
-        return status == noErr
+        return determinePermission(descriptor, true)
     }
 }

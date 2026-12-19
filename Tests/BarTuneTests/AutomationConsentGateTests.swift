@@ -40,6 +40,26 @@ final class AutomationConsentGateTests: XCTestCase {
         XCTAssertFalse(AutomationConsentGate.requestLiveConsent(bundleId: "com.bartune.missingtarget"))
     }
 
+    func testLiveConsentAsksTheUserSoThePromptStaysOpenUntilAnswered() {
+        var askedUserFlags: [Bool] = []
+        let granted = AutomationConsentGate.requestLiveConsent(bundleId: "com.bartune.missingtarget") { _, asksUserIfNeeded in
+            askedUserFlags.append(asksUserIfNeeded)
+            return true
+        }
+        XCTAssertTrue(granted)
+        XCTAssertEqual(askedUserFlags, [true], "the permission request must ask, so the prompt stays open until answered")
+    }
+
+    func testLiveDependenciesAskRunningPlayersForConsent() {
+        let recorder = ConsentCallRecorder()
+        let dependencies = SpotifyMonitor.Dependencies.live(
+            automationConsent: AutomationConsentGate(requestConsent: recorder.record),
+            runningBundleIds: { ["com.apple.Music"] }
+        )
+        _ = dependencies.executeNativeScript()
+        XCTAssertEqual(recorder.recorded, ["com.apple.Music"], "the live wiring must ask each running player for consent before its Apple Event")
+    }
+
     func testPollAsksRunningBrowsersForConsentBeforeScripting() {
         let recorder = ConsentCallRecorder()
         let monitor = BrowserMediaMonitor(

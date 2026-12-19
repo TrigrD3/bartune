@@ -179,20 +179,26 @@ final class SpotifyMonitor {
         var now: @Sendable () -> PlaybackClock.Instant = { PlaybackClock.now() }
         var observeSystemNotifications: Bool = true
 
-        static func live() -> Dependencies {
-            let consentGate = AutomationConsentGate()
+        static func live(
+            automationConsent: AutomationConsentGate = AutomationConsentGate(),
+            runningBundleIds: (@Sendable () -> Set<String>)? = nil
+        ) -> Dependencies {
+            let consentGate = automationConsent
             let pollNativePlayers = SpotifyMonitor.nativePlayerPoller(
                 playerBlocks: SpotifyMonitor.nativePlayerBlocks,
                 ensureConsent: { bundleId in consentGate.ensureConsent(bundleId: bundleId) }
             )
             let browserMonitor = BrowserMediaMonitor(automationConsent: consentGate)
             let bundleIdsCache = RunningBundleIdsCache()
+            let currentRunningBundleIds: @Sendable () -> Set<String> = {
+                runningBundleIds?() ?? bundleIdsCache.current()
+            }
             return Dependencies(
                 runningBundleIds: {
-                    bundleIdsCache.current()
+                    currentRunningBundleIds()
                 },
                 executeNativeScript: {
-                    pollNativePlayers(bundleIdsCache.current())
+                    pollNativePlayers(currentRunningBundleIds())
                 },
                 pollBrowser: { runningBundleIds, includeYouTubeVideos in
                     browserMonitor.poll(runningBundleIds: runningBundleIds, includeYouTubeVideos: includeYouTubeVideos)
