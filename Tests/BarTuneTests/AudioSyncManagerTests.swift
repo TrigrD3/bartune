@@ -1304,6 +1304,107 @@ final class AudioSyncManagerTests: XCTestCase {
     }
 
     @MainActor
+    private func seededResyncManager(
+        launchAligner: (@Sendable ([LyricLine], [Int: ClosedRange<Double>]) async -> AudioChunkTranscribing?)?
+    ) -> (AudioSyncManager, AudioSyncedLyricsCache, LyricsState) {
+        let state = LyricsState(userDefaults: defaults, now: { Self.fixedPlaybackInstant })
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        cache.save(AudioSyncedLyricsRecord(
+            trackId: sampleTrack().id,
+            engine: .lyricsAlignment,
+            syncedAt: Date(),
+            medianOffset: 0.1,
+            alignedLineCount: 2,
+            lines: sampleLines()
+        ))
+        let deps = makeDependencies(capture: FakeAudioCapture(), launchAligner: launchAligner)
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        return (manager, cache, state)
+    }
+
+    @MainActor
+    func testFailedResyncKeepsTheSavedSync() async {
+        let (manager, cache, state) = seededResyncManager(launchAligner: { _, _ in nil })
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines(), forceResync: true)
+        let failed = await waitUntil {
+            if case .unavailable = state.audioSyncStatus { return true }
+            return false
+        }
+        XCTAssertTrue(failed, "A model that fails to load must end the resync")
+        await manager.flushCacheOperations()
+        XCTAssertNotNil(
+            cache.load(trackId: sampleTrack().id),
+            "A failed engine launch must keep the saved sync instead of deleting it"
+        )
+    }
+
+    @MainActor
+    func testNormalReplayAfterFailedResyncKeepsTheSavedSync() async {
+        let state = LyricsState(userDefaults: defaults, now: { Self.fixedPlaybackInstant })
+        state.audioSyncEngine = .lyricsAlignment
+        state.isPlaying = true
+        state.playbackAnchorPosition = 10.0
+        state.playbackAnchorInstant = Self.fixedPlaybackInstant
+        let cache = AudioSyncedLyricsCache(directory: tempDir)
+        let source = threeLines()
+        cache.save(AudioSyncedLyricsRecord(
+            trackId: sampleTrack().id, engine: .lyricsAlignment, syncedAt: Date(), medianOffset: 0.7,
+            alignedLineCount: 2, sourceLineCount: 3,
+            lines: [
+                LyricLine(id: 0, timestamp: 10.7, text: "Alpha beta", words: [
+                    WordTimestamp(timestamp: 10.7, duration: 0.3, text: "Alpha "),
+                    WordTimestamp(timestamp: 11.1, duration: 0.3, text: "beta"),
+                ]),
+                LyricLine(id: 1, timestamp: 15.7, text: "Gamma delta", words: [
+                    WordTimestamp(timestamp: 15.7, duration: 0.3, text: "Gamma "),
+                    WordTimestamp(timestamp: 16.1, duration: 0.3, text: "delta"),
+                ]),
+                LyricLine(id: 2, timestamp: 20.7, text: "Epsilon zeta"),
+            ],
+            lockedLineIDs: [0, 1]
+        ))
+        let launches = LockedBox<Int>(0)
+        let fakeCapture = FakeAudioCapture()
+        let deps = makeDependencies(capture: fakeCapture, launchAligner: { _, _ in
+            let count = launches.withLock { value -> Int in
+                value += 1
+                return value
+            }
+            return count == 1 ? nil : FakeChunkEngine(transcribe: { _ in [] })
+        })
+        let manager = AudioSyncManager(state: state, cache: cache, dependencies: deps)
+        defer { manager.stop() }
+
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: source, forceResync: true)
+        let failed = await waitUntil {
+            if case .unavailable = state.audioSyncStatus { return true }
+            return false
+        }
+        XCTAssertTrue(failed, "the first resync must fail on the missing model")
+
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: source)
+        let resumed = await waitUntil { manager.isLiveSyncActive && fakeCapture.startCount > 0 }
+        XCTAssertTrue(resumed, "a normal replay must start listening once the model works again")
+        await manager.flushCacheOperations()
+        XCTAssertNotNil(
+            cache.load(trackId: sampleTrack().id),
+            "a replay after a failed resync must keep the saved sync"
+        )
+    }
+
+    @MainActor
+    func testResyncRemovesTheSavedSyncOnceTheEngineLaunches() async {
+        let (manager, cache, _) = seededResyncManager(launchAligner: { _, _ in FakeChunkEngine(transcribe: { _ in [] }) })
+        manager.handleTrackLoaded(track: sampleTrack(), rawLines: sampleLines(), forceResync: true)
+        let started = await waitUntil { manager.isLiveSyncActive }
+        XCTAssertTrue(started)
+        await manager.flushCacheOperations()
+        XCTAssertNil(cache.load(trackId: sampleTrack().id), "A successful resync must still start from scratch")
+    }
+
+    @MainActor
     func testLyricsAlignmentListensAgainForLinesAPartialPlayMissed() async {
         let state = LyricsState(userDefaults: defaults, now: { Self.fixedPlaybackInstant })
         state.audioSyncEngine = .lyricsAlignment
