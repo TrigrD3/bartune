@@ -126,6 +126,8 @@ private final class OutputLatencyObservation: @unchecked Sendable {
     }
 
     private func readLatency() -> Double {
+        // mutation-exempt: precondition crashes instead of returning; suites exercise it live, expires 2027-06-19, approved by @TrigrD3
+        dispatchPrecondition(condition: .onQueue(queue))
         let defaultDevice = readDefaultDevice()
         if defaultDevice != device {
             deviceListeners = []

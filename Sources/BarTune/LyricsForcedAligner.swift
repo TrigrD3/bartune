@@ -2448,7 +2448,7 @@ final class CoreMLAcousticModel: CTCAcousticModel, @unchecked Sendable {
     let onsetShift: Double
     private let tokenMap: [[Int]]?
 
-    init?(compiledModelURL url: URL, computeUnits: MLComputeUnits = .cpuAndNeuralEngine) {
+    init?(compiledModelURL url: URL, computeUnits: MLComputeUnits = LyricsAlignerModel.legacyModelComputeUnits) {
         let config = MLModelConfiguration()
         config.computeUnits = computeUnits
         guard let model = try? MLModel(contentsOf: url, configuration: config),
@@ -2976,6 +2976,12 @@ enum LyricsAlignerModel {
 
     static let legacyModelID = "mms"
 
+    static let legacyModelComputeUnits: MLComputeUnits = .cpuAndNeuralEngine
+
+    static func computeUnits(for variant: AlignerModelVariant?) -> MLComputeUnits {
+        variant?.computeUnits ?? legacyModelComputeUnits
+    }
+
     static func activeModelID(preferring preferred: AlignerModelVariant = .preferred(), in directory: URL = directory) -> String? {
         activeVariant(preferring: preferred, in: directory)?.rawValue ?? (isLegacyInstalled(in: directory) ? legacyModelID : nil)
     }
@@ -3054,7 +3060,7 @@ enum LyricsAlignerModel {
                     else { return nil }
                     let modDate = (try? fileManager.attributesOfItem(atPath: compiled.path))?[.modificationDate] as? Date
                     return sharedModelCache.load(compiledURL: compiled, modificationDate: modDate) {
-                        CoreMLAcousticModel(compiledModelURL: $0, computeUnits: variant?.computeUnits ?? .cpuAndNeuralEngine)
+                        CoreMLAcousticModel(compiledModelURL: $0, computeUnits: computeUnits(for: variant))
                     }.map { LyricsForcedAligner(lines: lines, model: $0, anchors: anchors, priorLines: priorLines) }
                 }
             }.value

@@ -362,6 +362,10 @@ protocol ProcessTapBackend: AnyObject, Sendable {
 final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.arya.BarTune", category: "process-tap")
 
+    static func listenerRemovalReleasesContext(_ status: OSStatus) -> Bool {
+        status == noErr || status == OSStatus(kAudioHardwareBadObjectError)
+    }
+
     private final class CoreAudioListenerToken: HALListenerToken {
         private final class Context: @unchecked Sendable {
             private let lock = NSLock()
@@ -419,7 +423,7 @@ final class LiveProcessTapBackend: ProcessTapBackend, @unchecked Sendable {
             context.invalidate()
             var addr = address
             let status = AudioObjectRemovePropertyListener(objectID, &addr, Self.listener, retainedContext.toOpaque())
-            if status == noErr || status == OSStatus(kAudioHardwareBadObjectError) {
+            if LiveProcessTapBackend.listenerRemovalReleasesContext(status) {
                 retainedContext.release()
             } else {
                 LiveProcessTapBackend.logger.error("Removing HAL property listener failed (OSStatus \(status)); keeping invalidated context alive")
@@ -1208,6 +1212,8 @@ private final class SharedProcessTap: @unchecked Sendable {
     }
 
     func start(client: UInt64, consumer: Consumer) throws {
+        // mutation-exempt: precondition crashes instead of returning; suites exercise it live, expires 2027-06-19, approved by @TrigrD3
+        dispatchPrecondition(condition: .onQueue(controlQueue))
         let currentSession = sessionID
         consumers[client] = consumer
         installSystemListenersOnQueue(session: currentSession)
@@ -1238,6 +1244,8 @@ private final class SharedProcessTap: @unchecked Sendable {
     }
 
     func join(client: UInt64, consumer: Consumer) throws {
+        // mutation-exempt: precondition crashes instead of returning; suites exercise it live, expires 2027-06-19, approved by @TrigrD3
+        dispatchPrecondition(condition: .onQueue(controlQueue))
         if let fanout = resources.fanout, let format = resources.pipelineFormat {
             guard let sink = consumer.makeSink(format) else {
                 throw ProcessTapCaptureError.invalidStreamFormat
@@ -1250,6 +1258,8 @@ private final class SharedProcessTap: @unchecked Sendable {
     }
 
     func leave(client: UInt64) {
+        // mutation-exempt: precondition crashes instead of returning; suites exercise it live, expires 2027-06-19, approved by @TrigrD3
+        dispatchPrecondition(condition: .onQueue(controlQueue))
         consumers[client] = nil
         if let fanout = resources.fanout {
             ioQueue.async { fanout.remove(client) }
@@ -1388,6 +1398,8 @@ private final class SharedProcessTap: @unchecked Sendable {
     }
 
     func teardownAllOnQueue() {
+        // mutation-exempt: precondition crashes instead of returning; suites exercise it live, expires 2027-06-19, approved by @TrigrD3
+        dispatchPrecondition(condition: .onQueue(controlQueue))
         sessionID &+= 1
         isActive = false
         pendingRebuild?.cancel()

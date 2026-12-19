@@ -770,6 +770,33 @@ final class AudioLyricsAlignerTests: XCTestCase {
         XCTAssertFalse(duplicateTimestamp.isReliable)
     }
 
+    func testCachedRecordReliabilityRequiresNonDecreasingTimestampsPerVocalRole() {
+        func record(lines: [LyricLine]) -> AudioSyncedLyricsRecord {
+            AudioSyncedLyricsRecord(
+                trackId: "spotify:track:roles",
+                engine: .lyricsAlignment,
+                syncedAt: Date(),
+                medianOffset: nil,
+                alignedLineCount: 2,
+                lines: lines
+            )
+        }
+
+        let regressedLead = record(lines: [
+            LyricLine(id: 0, timestamp: 9.0, text: "Lead high"),
+            LyricLine(id: 1, timestamp: 2.0, text: ""),
+            LyricLine(id: 2, timestamp: 4.0, text: "", vocalRole: .backing),
+        ])
+        XCTAssertFalse(regressedLead.isReliable, "playback binary-searches each role's track")
+
+        let ordered = record(lines: [
+            LyricLine(id: 0, timestamp: 1.0, text: "Lead one"),
+            LyricLine(id: 1, timestamp: 2.0, text: "", vocalRole: .backing),
+            LyricLine(id: 2, timestamp: 3.0, text: "Lead two"),
+        ])
+        XCTAssertTrue(ordered.isReliable)
+    }
+
     func testPartialCacheRequiresMoreThanSparseLocksAfterManyMisses() {
         let lines = (0..<48).map { id in
             let start = Double(id) * 3

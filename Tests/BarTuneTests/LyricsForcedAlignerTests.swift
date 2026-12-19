@@ -3413,6 +3413,49 @@ final class LyricsForcedAlignerTests: XCTestCase {
         XCTAssertEqual(line1First?.startTime ?? 0, 10.30, accuracy: 0.04)
         XCTAssertEqual(line1First?.syllables?.map(\.text), ["T-", "A-", "K-", "E,"])
     }
+
+    func testFailedPredictionDropsHeldBackFramesSoFinishRunRescores() async throws {
+        let vocab = ForcedAlignmentText.vocabulary
+        let k = try XCTUnwrap(vocab["k"])
+        let a = try XCTUnwrap(vocab["a"])
+        let model = FakeAcousticModel(windowSampleCount: 24 * 16000, frameCount: 1200)
+        model.peaksForCall = [[850: k, 851: a]]
+        model.failingCalls = [1]
+        let aligner = LyricsForcedAligner(lines: [LyricLine(id: 0, timestamp: 5.0, text: "ka")], model: model)
+
+        _ = try await aligner.transcribe(chunk(start: 0))
+        XCTAssertTrue(aligner.hasHeldAudio)
+        let windowsBeforeFailure = model.windows.count
+        do {
+            _ = try await aligner.transcribe(chunk(start: 12))
+            XCTFail("the failed prediction must throw")
+        } catch is FakeAcousticModelError {}
+        XCTAssertEqual(model.windows.count, windowsBeforeFailure + 1)
+
+        let words = try aligner.finishRun(continuesAfterGap: false)
+        XCTAssertEqual(model.windows.count, windowsBeforeFailure + 2, "finishRun must rescore, not merge a stale held tail")
+        XCTAssertEqual(words.map(\.sourceLineId), [0])
+    }
+
+    func testLegacyMmsModelAlwaysRunsOnTheNeuralEngine() {
+        XCTAssertEqual(LyricsAlignerModel.computeUnits(for: nil), .cpuAndNeuralEngine)
+        XCTAssertEqual(LyricsAlignerModel.computeUnits(for: .neuralEngine), .cpuAndNeuralEngine)
+        XCTAssertEqual(LyricsAlignerModel.computeUnits(for: .gpu), .cpuAndGPU)
+    }
+
+    func testArtifactRemovalInvalidatesTheCacheUnderTheModelFilesLock() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lock = NSLock()
+        var lockHeldDuringInvalidation = false
+        try LyricsAlignerModel.removeArtifacts(
+            names: [LyricsAlignerModel.compiledName],
+            from: root,
+            lock: lock,
+            onRemoved: { lockHeldDuringInvalidation = lock.try() == false }
+        )
+        XCTAssertTrue(lockHeldDuringInvalidation, "cache invalidation must run under the same lock a first-use compile holds")
+    }
 }
 
 private enum FakeAcousticModelError: Error {

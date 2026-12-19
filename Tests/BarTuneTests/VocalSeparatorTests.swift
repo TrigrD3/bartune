@@ -43,6 +43,23 @@ final class VocalSeparatorTests: XCTestCase {
         }
     }
 
+    private final class TaskPhases: @unchecked Sendable {
+        private let lock = NSLock()
+        private var marks: [String: Bool] = [:]
+
+        func mark(_ name: String) {
+            lock.lock()
+            marks[name] = true
+            lock.unlock()
+        }
+
+        func done(_ name: String) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return marks[name] == true
+        }
+    }
+
     func testSTFTRoundTripReconstructsNonAlignedLength() {
         let input = (0..<10317).map { index in
             0.43 * sin(2 * Float.pi * 417 * Float(index) / 44100)
@@ -274,6 +291,53 @@ final class VocalSeparatorTests: XCTestCase {
 
         XCTAssertFalse(VocalSeparatorModel.isInstalled(in: otherDirectory))
         XCTAssertTrue(VocalSeparatorModel.hasPackage(in: destination))
+    }
+
+    @MainActor
+    func testRemoveLaunchAndInstallEachWaitOnTheSharedModelFilesLock() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let emptyRoot = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: emptyRoot) }
+        let source = root.appendingPathComponent(VocalSeparatorModel.packageName)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+        try Data("fixture".utf8).write(to: source.appendingPathComponent("Manifest.json"))
+        let archive = root.appendingPathComponent("separator.zip")
+        let ditto = Process()
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        ditto.arguments = ["-c", "-k", "--keepParent", source.path, archive.path]
+        try ditto.run()
+        ditto.waitUntilExit()
+        XCTAssertEqual(ditto.terminationStatus, 0)
+        let digest = try AppUpdateService.sha256Hex(ofFileAt: archive)
+
+        let phases = TaskPhases()
+        let lock = VocalSeparatorModel.modelFilesLock
+
+        func assertWaitsOnTheSharedLock(_ name: String, _ operation: @escaping @Sendable () async -> Void) async {
+            lock.lock()
+            let task = Task.detached {
+                phases.mark(name + "Entered")
+                await operation()
+                phases.mark(name + "Finished")
+            }
+            let entered = await waitUntil { phases.done(name + "Entered") }
+            XCTAssertTrue(entered)
+            await assertStaysTrue(for: .milliseconds(300)) { !phases.done(name + "Finished") }
+            lock.unlock()
+            _ = await task.value
+            XCTAssertTrue(phases.done(name + "Finished"))
+        }
+
+        await assertWaitsOnTheSharedLock("remove") {
+            try? VocalSeparatorModel.remove(from: root)
+        }
+        await assertWaitsOnTheSharedLock("launch") {
+            _ = await VocalSeparatorModel.launch(directory: emptyRoot)
+        }
+        await assertWaitsOnTheSharedLock("install") {
+            try? VocalSeparatorModel.install(archive: archive, expectedSHA256: digest, into: root.appendingPathComponent("install"))
+        }
     }
 
     func testCompiledCacheAloneIsRemovableAndHasNoPackage() throws {
