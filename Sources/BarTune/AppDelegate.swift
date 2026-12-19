@@ -318,6 +318,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             button.image?.isTemplate = true
         }
 
+        item.menu = makeStatusMenu()
+        self.statusItem = item
+    }
+
+    func makeStatusMenu() -> NSMenu {
         let menu = NSMenu()
 
         let trackItem = NSMenuItem(title: "Not Playing", action: nil, keyEquivalent: "")
@@ -370,11 +375,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(offsetHeader)
         self.offsetMenuItem = offsetHeader
 
-        let earlierItem = NSMenuItem(title: "Lyrics 0.5s Earlier", action: #selector(nudgeEarlier), keyEquivalent: "")
+        let earlierItem = NSMenuItem(
+            title: Self.offsetNudgeMenuTitle(earlier: true),
+            action: #selector(nudgeEarlier),
+            keyEquivalent: ""
+        )
         earlierItem.target = self
         menu.addItem(earlierItem)
 
-        let laterItem = NSMenuItem(title: "Lyrics 0.5s Later", action: #selector(nudgeLater), keyEquivalent: "")
+        let laterItem = NSMenuItem(
+            title: Self.offsetNudgeMenuTitle(earlier: false),
+            action: #selector(nudgeLater),
+            keyEquivalent: ""
+        )
         laterItem.target = self
         menu.addItem(laterItem)
 
@@ -401,8 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         quitItem.target = self
         menu.addItem(quitItem)
 
-        item.menu = menu
-        self.statusItem = item
+        return menu
     }
 
     static func makeMainMenu() -> NSMenu {
@@ -833,11 +845,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func nudgeEarlier() {
-        state.offsetSeconds += 0.5
+        state.nudgeOffset(by: LyricsState.offsetStep)
     }
 
     @objc private func nudgeLater() {
-        state.offsetSeconds -= 0.5
+        state.nudgeOffset(by: -LyricsState.offsetStep)
     }
 
     @objc private func resetOffset() {
@@ -867,6 +879,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         SettingsView.resyncAudioIfTrackMatches(pendingTrackId: pendingTrack.id, in: state)
     }
 
+    static func offsetNudgeMenuTitle(earlier: Bool) -> String {
+        String(format: "Lyrics %.2fs %@", LyricsState.offsetStep, earlier ? "Earlier" : "Later")
+    }
+
     static func offsetMenuTitle(offset: Double, showsCustomLyrics: Bool) -> String {
         if showsCustomLyrics { return "Lyrics Offset: Off for Custom Lyrics" }
         return "Lyrics Offset: " + SettingsAccessibility.timingOffsetValue(offset)
@@ -877,8 +893,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             menuItem.toolTip = SettingsView.resyncAudioHelpText(modelInstalled: state.alignmentModelInstalled)
             return state.canResyncCurrentTrack
         }
-        if menuItem.action == #selector(nudgeEarlier) || menuItem.action == #selector(nudgeLater)
-            || menuItem.action == #selector(resetOffset) {
+        if menuItem.action == #selector(nudgeEarlier) {
+            return !state.showsCustomLyrics && state.offsetSeconds < LyricsState.offsetRange.upperBound
+        }
+        if menuItem.action == #selector(nudgeLater) {
+            return !state.showsCustomLyrics && state.offsetSeconds > LyricsState.offsetRange.lowerBound
+        }
+        if menuItem.action == #selector(resetOffset) {
             return !state.showsCustomLyrics
         }
         return true

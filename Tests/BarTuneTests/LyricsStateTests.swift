@@ -1,6 +1,7 @@
 @testable import BarTune
 import AppKit
 import Combine
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -223,6 +224,184 @@ final class LyricsStateTests: XCTestCase {
         XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: -0.15, showsCustomLyrics: false), "Lyrics Offset: -0.15s")
         XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.0, showsCustomLyrics: false), "Lyrics Offset: 0.00s")
         XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: 0.5, showsCustomLyrics: true), "Lyrics Offset: Off for Custom Lyrics")
+    }
+
+    func testOffsetMenuNudgesByOffsetStepAndClamps() throws {
+        let (state, _) = makeIsolatedState()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("offset-nudge-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let appDelegate = AppDelegate(
+            state: state,
+            lyricsFetcher: LyricsFetcher(diskCache: LyricsDiskCache(directory: directory.appendingPathComponent("lyrics", isDirectory: true))),
+            audioSyncCache: AudioSyncedLyricsCache(directory: directory.appendingPathComponent("sync", isDirectory: true)),
+            customLyricsStore: CustomLyricsStore(directory: directory.appendingPathComponent("custom", isDirectory: true))
+        )
+
+        let menu = appDelegate.makeStatusMenu()
+        let earlierItem = try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("nudgeEarlier") })
+        let laterItem = try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("nudgeLater") })
+        let resetItem = try XCTUnwrap(menu.items.first { $0.action == NSSelectorFromString("resetOffset") })
+        XCTAssertEqual(earlierItem.title, "Lyrics 0.05s Earlier")
+        XCTAssertEqual(laterItem.title, "Lyrics 0.05s Later")
+        XCTAssertEqual(earlierItem.keyEquivalent, "")
+        XCTAssertEqual(laterItem.keyEquivalent, "")
+        XCTAssertTrue(appDelegate.validateMenuItem(earlierItem))
+        XCTAssertTrue(appDelegate.validateMenuItem(laterItem))
+        XCTAssertTrue(appDelegate.validateMenuItem(resetItem))
+
+        appDelegate.perform(earlierItem.action)
+        XCTAssertEqual(state.offsetSeconds, 0.05, accuracy: 1e-9)
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: state.offsetSeconds, showsCustomLyrics: false), "Lyrics Offset: +0.05s")
+
+        appDelegate.perform(laterItem.action)
+        XCTAssertEqual(state.offsetSeconds, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: state.offsetSeconds, showsCustomLyrics: false), "Lyrics Offset: 0.00s")
+
+        appDelegate.perform(laterItem.action)
+        XCTAssertEqual(state.offsetSeconds, -0.05, accuracy: 1e-9)
+        XCTAssertEqual(AppDelegate.offsetMenuTitle(offset: state.offsetSeconds, showsCustomLyrics: false), "Lyrics Offset: -0.05s")
+
+        state.offsetSeconds = 4.95
+        appDelegate.perform(earlierItem.action)
+        XCTAssertEqual(state.offsetSeconds, 5.0, accuracy: 1e-9)
+        XCTAssertFalse(appDelegate.validateMenuItem(earlierItem))
+        XCTAssertTrue(appDelegate.validateMenuItem(laterItem))
+        appDelegate.perform(earlierItem.action)
+        XCTAssertEqual(state.offsetSeconds, 5.0, accuracy: 1e-9)
+
+        state.offsetSeconds = -4.95
+        appDelegate.perform(laterItem.action)
+        XCTAssertEqual(state.offsetSeconds, -5.0, accuracy: 1e-9)
+        XCTAssertTrue(appDelegate.validateMenuItem(earlierItem))
+        XCTAssertFalse(appDelegate.validateMenuItem(laterItem))
+        appDelegate.perform(laterItem.action)
+        XCTAssertEqual(state.offsetSeconds, -5.0, accuracy: 1e-9)
+
+        state.offsetSeconds = 6.0
+        XCTAssertFalse(appDelegate.validateMenuItem(earlierItem))
+        XCTAssertTrue(appDelegate.validateMenuItem(laterItem))
+        appDelegate.perform(laterItem.action)
+        XCTAssertEqual(state.offsetSeconds, 5.0, accuracy: 1e-9)
+
+        state.offsetSeconds = -6.0
+        XCTAssertTrue(appDelegate.validateMenuItem(earlierItem))
+        XCTAssertFalse(appDelegate.validateMenuItem(laterItem))
+        appDelegate.perform(earlierItem.action)
+        XCTAssertEqual(state.offsetSeconds, -5.0, accuracy: 1e-9)
+
+        state.offsetSeconds = 0.0
+        for _ in 0..<100 {
+            appDelegate.perform(laterItem.action)
+        }
+        XCTAssertEqual(state.offsetSeconds, -5.0)
+        XCTAssertFalse(appDelegate.validateMenuItem(laterItem))
+
+        state.offsetSeconds = 0.0
+        for _ in 0..<100 {
+            appDelegate.perform(earlierItem.action)
+        }
+        XCTAssertEqual(state.offsetSeconds, 5.0)
+        XCTAssertFalse(appDelegate.validateMenuItem(earlierItem))
+
+        let track = TrackInfo(id: "spotify:track:offset-menu", title: "Custom", artist: "Band", album: "", duration: 200, artworkURL: nil)
+        appDelegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 1))
+        try appDelegate.saveCustomLyrics([LyricLine(id: 0, timestamp: 1, text: "Custom")], for: track)
+        XCTAssertFalse(appDelegate.validateMenuItem(earlierItem))
+        XCTAssertFalse(appDelegate.validateMenuItem(laterItem))
+        XCTAssertFalse(appDelegate.validateMenuItem(resetItem))
+    }
+
+    func testSettingsOffsetStepperUsesOffsetStepAndRange() async throws {
+        let (state, defaults) = makeIsolatedState()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("offset-stepper-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let lyricsCache = LyricsDiskCache(directory: directory.appendingPathComponent("lyrics-settings", isDirectory: true))
+        let offline: LyricsFetcher.DataLoader = { _ in throw URLError(.notConnectedToInternet) }
+        SettingsTab.save(.lyrics, to: defaults)
+        let settingsView = SettingsView(
+            state: state,
+            cacheRemover: OfflineCacheRemover(
+                fetcher: LyricsFetcher(diskCache: lyricsCache, dataLoader: offline),
+                translator: LyricsTranslator(diskCache: lyricsCache, dataLoader: offline),
+                lyricsCache: lyricsCache,
+                syncCache: AudioSyncedLyricsCache(directory: directory.appendingPathComponent("sync-settings", isDirectory: true))
+            ),
+            updater: AppUpdaterModel(
+                currentVersion: AppVersionInfo(shortVersion: "0.15.0", buildNumber: "1"),
+                service: AppUpdateService(dataLoader: { _ in throw URLError(.notConnectedToInternet) }),
+                isAppleSilicon: true,
+                defaults: defaults
+            ),
+            diagnostics: AudioSyncDiagnosticsModel(),
+            userDefaults: defaults
+        )
+        let hosting = NSHostingView(rootView: settingsView)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: SettingsWindowLayout.size),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        addTeardownBlock { window.close() }
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        func findStepper(in element: Any) -> NSStepper? {
+            if let stepper = element as? NSStepper {
+                return stepper
+            }
+            if let view = element as? NSView {
+                for subview in view.subviews {
+                    if let match = findStepper(in: subview) {
+                        return match
+                    }
+                }
+            }
+            return nil
+        }
+        var foundStepper: NSStepper?
+        await waitUntil {
+            hosting.layoutSubtreeIfNeeded()
+            foundStepper = findStepper(in: hosting)
+            return foundStepper != nil
+        }
+        let stepper = try XCTUnwrap(foundStepper)
+        state.offsetSeconds = 0.0
+        stepper.doubleValue = stepper.maxValue
+        stepper.sendAction(stepper.action, to: stepper.target)
+        XCTAssertEqual(state.offsetSeconds, 0.05, accuracy: 1e-9)
+
+        state.offsetSeconds = 4.95
+        await waitUntil {
+            hosting.layoutSubtreeIfNeeded()
+            return stepper.isEnabled
+        }
+        stepper.doubleValue = stepper.maxValue
+        stepper.sendAction(stepper.action, to: stepper.target)
+        XCTAssertEqual(state.offsetSeconds, 5.0, accuracy: 1e-9)
+
+        state.offsetSeconds = -4.95
+        await waitUntil {
+            hosting.layoutSubtreeIfNeeded()
+            return stepper.isEnabled
+        }
+        stepper.doubleValue = stepper.minValue
+        stepper.sendAction(stepper.action, to: stepper.target)
+        XCTAssertEqual(state.offsetSeconds, -5.0, accuracy: 1e-9)
+
+        state.offsetSeconds = 0.0
+        for _ in 0..<100 {
+            stepper.doubleValue = stepper.minValue
+            stepper.sendAction(stepper.action, to: stepper.target)
+        }
+        XCTAssertEqual(state.offsetSeconds, -5.0)
+
+        state.offsetSeconds = 0.0
+        for _ in 0..<100 {
+            stepper.doubleValue = stepper.maxValue
+            stepper.sendAction(stepper.action, to: stepper.target)
+        }
+        XCTAssertEqual(state.offsetSeconds, 5.0)
     }
 
     func testLyricsOffsetShiftsFetchedLyricsButNeverCustomLyrics() async throws {

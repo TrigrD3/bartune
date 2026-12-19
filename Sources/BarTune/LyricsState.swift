@@ -608,6 +608,22 @@ final class LyricsState: ObservableObject {
         keys.first { $0 != trackId }
     }
 
+    static let offsetStep: Double = 0.05
+    static let offsetRange: ClosedRange<Double> = -5.0...5.0
+
+    static func snappedOffset(_ value: Double) -> Double {
+        let snapped = (value / offsetStep).rounded() * offsetStep
+        return clampedOffset(snapped == 0 ? 0 : snapped)
+    }
+
+    static func clampedOffset(_ value: Double) -> Double {
+        min(max(value, offsetRange.lowerBound), offsetRange.upperBound)
+    }
+
+    func nudgeOffset(by delta: Double) {
+        offsetSeconds = Self.snappedOffset(offsetSeconds + delta)
+    }
+
     @Published var offsetSeconds: Double = 0.0 {
         didSet {
             guard !isRestoringOffset, let trackId = currentTrackId else { return }
