@@ -17,6 +17,7 @@ final class BackingVocalSweepTests: XCTestCase {
         XCTAssertTrue(VocalRoleClassifier.isWholeLineParenthetical("(yeah, yeah)"))
         XCTAssertTrue(VocalRoleClassifier.isWholeLineParenthetical("（ハモリ）"))
         XCTAssertTrue(VocalRoleClassifier.isWholeLineParenthetical("(ooh) (aah)"))
+        XCTAssertFalse(VocalRoleClassifier.isWholeLineParenthetical("()"))
 
         XCTAssertFalse(VocalRoleClassifier.isWholeLineParenthetical("(x2)"))
         XCTAssertFalse(VocalRoleClassifier.isWholeLineParenthetical("(Chorus)"))
@@ -99,7 +100,13 @@ final class BackingVocalSweepTests: XCTestCase {
         [00:20.00]Composed by: Late Credit
         """
         let lines = LRCParser.parse(lrc)
-        XCTAssertEqual(lines.map(\.text), ["Real first lyric line", "Composed by: Late Credit"])
+        XCTAssertEqual(lines.map(\.text), ["Real first lyric line", ""])
+
+        let midSongCredit = LRCParser.parse("""
+        [00:20.00]Composed by: Someone
+        [00:30.00]A sung line after the credit
+        """)
+        XCTAssertEqual(midSongCredit.map(\.text), ["Composed by: Someone", "A sung line after the credit"])
 
         let onlyCredits = LRCParser.parse("[00:01.00]Lyrics by: Only Credit")
         XCTAssertEqual(onlyCredits.map(\.text), ["Lyrics by: Only Credit"])

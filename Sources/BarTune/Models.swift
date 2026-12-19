@@ -125,6 +125,96 @@ enum VocalRoleClassifier {
         return creditLineRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)) != nil
     }
 
+    private static let roleCreditWords: Set<String> = [
+        "acoustic", "additional", "arrange", "arranged", "arrangement", "arrangements",
+        "backing", "bass", "by", "cello", "chorus", "choir", "co", "composed", "composer",
+        "conductor", "drum", "drums", "electric", "engineer", "engineering", "executive",
+        "flute", "guitar", "guitars", "harp", "harmony", "harmonies", "keyboard", "keyboards",
+        "lead", "lyrics", "mastered", "mastering", "mixing", "organ", "percussion", "piano",
+        "producer", "produced", "production", "programming", "recorded", "recording",
+        "sax", "saxophone", "saxophones", "string", "strings", "synth", "synths",
+        "synthesizer", "synthesizers", "trumpet", "trombone", "viola", "violin", "violins",
+        "vocal", "vocals", "vocalist", "vocalists", "written",
+    ]
+
+    private static let roleListSeparators = [",", "&", "/", "+", "、", "，", ";", "；"]
+
+    private static func roleListTokenCount(_ text: String) -> Int {
+        text.split(whereSeparator: { character in
+            let asString = String(character)
+            return character.isWhitespace || roleListSeparators.contains(asString)
+                || String(character).lowercased() == "and"
+        }).count
+    }
+
+    private static func isRoleWordList(_ text: String) -> Bool {
+        var sawRoleWord = false
+        for rawToken in text.split(whereSeparator: { character in
+            let asString = String(character)
+            return character.isWhitespace || roleListSeparators.contains(asString)
+                || String(character).lowercased() == "and"
+        }) {
+            for part in rawToken.split(separator: "-") {
+                let word = part.lowercased()
+                if Int(word) != nil { continue }
+                guard roleCreditWords.contains(word) else { return false }
+                sawRoleWord = true
+            }
+        }
+        return sawRoleWord
+    }
+
+    static func isRoleCreditLine(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isIntroCreditLine(trimmed) { return true }
+        guard let roleEnd = trimmed.firstRange(of: " : ") ?? trimmed.firstRange(of: " ： ") else { return false }
+        return isRoleWordList(String(trimmed[..<roleEnd.lowerBound]))
+    }
+
+    private static func isBareRoleWordList(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return roleListTokenCount(trimmed) >= 2 && isRoleWordList(trimmed)
+    }
+
+    static let untimedLastLineLength = 4.5
+
+    static func withoutTrailingCredits(_ lines: [LyricLine]) -> [LyricLine] {
+        var end = lines.count
+        var droppedCredit = false
+        while end > 0 {
+            let text = lines[end - 1].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty {
+                end -= 1
+                continue
+            }
+            if isRoleCreditLine(text) {
+                end -= 1
+                droppedCredit = true
+                continue
+            }
+            if isBareRoleWordList(text), end >= 2, isRoleCreditLine(lines[end - 2].text) {
+                end -= 1
+                droppedCredit = true
+                continue
+            }
+            break
+        }
+        guard droppedCredit, end > 0 else { return lines }
+        let lastSung = lines[end - 1]
+        let lastWord = lastSung.words.last
+        let firstDropped = lines[end].timestamp
+        let knownEnd = lastSung.duration.map { lastSung.timestamp + $0 }
+            ?? lastWord.flatMap { word in word.duration.map { word.timestamp + $0 } }
+        let lastStart = lastWord?.timestamp ?? lastSung.timestamp
+        let endMarker = LyricLine(
+            id: end,
+            timestamp: knownEnd.map { max(firstDropped, $0) }
+                ?? min(firstDropped, lastStart + untimedLastLineLength),
+            text: ""
+        )
+        return Array(lines[..<end]) + [endMarker]
+    }
+
     static func isStructuralTag(_ innerText: String) -> Bool {
         let trimmed = innerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
@@ -726,6 +816,7 @@ enum LRCParser {
         if !nonCreditLines.isEmpty {
             parsed = nonCreditLines
         }
+        parsed = VocalRoleClassifier.withoutTrailingCredits(parsed)
 
         let reindexed = parsed.enumerated().map { idx, line in
             LyricLine(id: idx, timestamp: line.timestamp, duration: line.duration, text: line.text, words: line.words)
@@ -889,6 +980,7 @@ enum YRCParser {
         if !nonCreditLines.isEmpty {
             sorted = nonCreditLines
         }
+        sorted = VocalRoleClassifier.withoutTrailingCredits(sorted)
 
         let reindexed = sorted.enumerated().map { idx, line in
             LyricLine(id: idx, timestamp: line.timestamp, duration: line.duration, text: line.text, words: line.words)
