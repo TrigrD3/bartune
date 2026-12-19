@@ -485,18 +485,24 @@ final class BrowserMediaMonitor: @unchecked Sendable {
     private let listTabsHandler: ((BrowserTarget) -> [BrowserTabDescriptor])?
     private let probeTabHandler: ((BrowserTarget, BrowserTabDescriptor) -> String?)?
     private let now: () -> PlaybackClock.Instant
+    private let automationConsent: AutomationConsentGate
 
     init(
         listTabs: ((BrowserTarget) -> [BrowserTabDescriptor])? = nil,
         probeTab: ((BrowserTarget, BrowserTabDescriptor) -> String?)? = nil,
-        now: @escaping () -> PlaybackClock.Instant = PlaybackClock.now
+        now: @escaping () -> PlaybackClock.Instant = PlaybackClock.now,
+        automationConsent: AutomationConsentGate = AutomationConsentGate()
     ) {
         listTabsHandler = listTabs
         probeTabHandler = probeTab
         self.now = now
+        self.automationConsent = automationConsent
     }
 
     func poll(runningBundleIds: Set<String>, includeYouTubeVideos: Bool = false) -> PlaybackSnapshot? {
+        for browser in Self.browsers where runningBundleIds.contains(browser.bundleId) {
+            automationConsent.ensureConsent(bundleId: browser.bundleId)
+        }
         var skippedTab: (bundleId: String, tab: BrowserTabDescriptor)?
         if let active = lastActiveTab,
            runningBundleIds.contains(active.browser.bundleId),
@@ -906,6 +912,7 @@ final class BrowserMediaMonitor: @unchecked Sendable {
         guard let active = lastActiveTab,
               runningBundleIds.contains(active.browser.bundleId)
         else { return }
+        automationConsent.ensureConsent(bundleId: active.browser.bundleId)
         if let expectedTrackId, active.trackId != expectedTrackId {
             return
         }
