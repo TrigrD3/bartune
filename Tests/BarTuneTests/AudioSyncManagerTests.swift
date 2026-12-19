@@ -5715,6 +5715,8 @@ final class AudioSyncManagerTests: XCTestCase {
             let buffered = await waitUntil { manager.bufferedSampleCount == 100 }
             XCTAssertTrue(buffered)
         }
+        let firstFinalizing = await waitUntil { entered.withLock { $0 } >= 1 }
+        XCTAssertTrue(firstFinalizing, "track A's tail finalizer must reach the engine before track C's load cancels it")
         manager.handleTrackLoaded(track: trackC, rawLines: [])
         let bothFinalizing = await waitUntil { entered.withLock { $0 } == 2 }
         XCTAssertTrue(bothFinalizing)
