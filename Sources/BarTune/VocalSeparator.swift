@@ -798,7 +798,7 @@ enum VocalSeparatorModel {
     static let packageName = "VocalSeparator.mlpackage"
     static let compiledName = "VocalSeparator.mlmodelc"
     private static let cache = VocalSeparatorModelCache()
-    private static let modelFilesLock = NSLock()
+    static let modelFilesLock = NSLock()
 
     static var directory: URL { LyricsAlignerModel.directory }
 

@@ -1321,7 +1321,33 @@ final class ProcessTapAudioCaptureTests: XCTestCase {
         XCTAssertEqual(taps.count, 1)
         XCTAssertEqual(taps.first?[kAudioSubTapUIDKey] as? String, "tap-uid")
     }
+
+    func testListenerContextIsReleasedOnlyWhenHalConfirmsRemovalOrAGoneObject() {
+        XCTAssertTrue(LiveProcessTapBackend.listenerRemovalReleasesContext(noErr))
+        XCTAssertTrue(LiveProcessTapBackend.listenerRemovalReleasesContext(OSStatus(kAudioHardwareBadObjectError)))
+        XCTAssertFalse(LiveProcessTapBackend.listenerRemovalReleasesContext(OSStatus(kAudioHardwareBadDeviceError)))
+        XCTAssertFalse(LiveProcessTapBackend.listenerRemovalReleasesContext(OSStatus(kAudioHardwareUnknownPropertyError)))
+    }
+
+    func testDroppingTheDefaultOutputDeviceListenerTokenFreesTheContextItRetained() {
+        let backend = LiveProcessTapBackend()
+        weak var weakSentinel: ListenerSentinel?
+        var token: HALListenerToken?
+        do {
+            let sentinel = ListenerSentinel()
+            weakSentinel = sentinel
+            token = backend.addDefaultOutputDeviceListener(queue: DispatchQueue(label: "listener-sentinel")) {
+                _ = sentinel
+            }
+            XCTAssertNotNil(token)
+            XCTAssertNotNil(weakSentinel)
+        }
+        token = nil
+        XCTAssertNil(weakSentinel, "listener removal must release the retained context and everything the handler captured")
+    }
 }
+
+private final class ListenerSentinel: @unchecked Sendable {}
 
 private final class LockedBox<Value>: @unchecked Sendable {
     private let lock = NSLock()

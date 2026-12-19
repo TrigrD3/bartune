@@ -464,6 +464,73 @@ final class LyricsFetcherTests: XCTestCase {
         }
         XCTAssertEqual(exactArtists, ["Eagles feat. Someone", "Eagles"])
     }
+
+    func testCancelledInFlightLookupIsNotJoinedByTheNextCaller() async {
+        let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
+        let requests = LockedRequests()
+        let gate = OpenGate()
+        let fetcher = LyricsFetcher(diskCache: diskCache) { request in
+            requests.append(request)
+            let url = try XCTUnwrap(request.url)
+            let searchCalls = requests.all().filter { $0.url?.path == "/api/search/get" }.count
+            if url.host == "music.163.com", url.path == "/api/search/get", searchCalls == 1 {
+                await gate.wait()
+                throw CancellationError()
+            }
+            let body = url.host == "lrclib.net" && url.path == "/api/get"
+                ? #"{"syncedLyrics":"[00:01.00]Line only","trackName":"Dawn","artistName":"Iris","duration":200}"#
+                : ""
+            let response = try XCTUnwrap(
+                HTTPURLResponse(url: url, statusCode: body.isEmpty ? 404 : 200, httpVersion: nil, headerFields: nil)
+            )
+            return (Data(body.utf8), response)
+        }
+
+        let first = Task { await fetcher.lookupLyrics(for: sampleTrack) }
+        let entered = await waitUntil {
+            requests.all().contains { $0.url?.path == "/api/search/get" }
+        }
+        XCTAssertTrue(entered)
+        first.cancel()
+        let second = Task { await fetcher.lookupLyrics(for: sampleTrack) }
+        let startedFresh = await waitUntil {
+            requests.all().filter { $0.url?.path == "/api/search/get" }.count >= 2
+        }
+        XCTAssertTrue(startedFresh, "the next caller must start a fresh lookup, not join the cancelled one")
+        gate.open()
+        let lines = await second.value
+        XCTAssertEqual(lines?.map(\.text), ["Line only"], "the fresh lookup must return its own lyrics")
+        XCTAssertEqual(requests.all().filter { $0.url?.path == "/api/search/get" }.count, 2)
+        _ = await first.value
+    }
+}
+
+private final class OpenGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func open() {
+        lock.lock()
+        opened = true
+        let continuation = continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume()
+    }
+
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if opened {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                self.continuation = continuation
+                lock.unlock()
+            }
+        }
+    }
 }
 
 private final class LockedRequests: @unchecked Sendable {
