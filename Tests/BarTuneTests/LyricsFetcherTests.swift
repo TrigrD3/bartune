@@ -516,6 +516,443 @@ final class LyricsFetcherTests: XCTestCase {
         XCTAssertEqual(exactPairs.last, "Hotel California / Eagles")
     }
 
+    @MainActor
+    func testIssueTitleSwapsDisplayedNamesWhenSwappedRetryFindsLyrics() async throws {
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Hotel California (Live Unplugged) - Eagles | 1994 MTV Live|BG's Repair Station",
+            "Hotel California (Live Unplugged) - Eagles | 1994 MTV Live",
+            "BG's Repair Station",
+            "",
+            "427.0",
+            "30.0",
+            "",
+        ].joined(separator: "\u{1F}")
+        let track = try XCTUnwrap(BrowserMediaParser.parsePayload(payload)?.track)
+        let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
+        let fetcher = LyricsFetcher(diskCache: diskCache) { request in
+            let url = try XCTUnwrap(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            var body: String?
+            if url.host == "lrclib.net", url.path == "/api/search" {
+                body = "[]"
+            } else if url.host == "lrclib.net", url.path == "/api/get",
+                      value("track_name") == "Hotel California", value("artist_name") == "Eagles", value("duration") == "427" {
+                body = #"{"id":18956842,"syncedLyrics":"[01:05.00]On a dark desert highway","trackName":"Hotel California","artistName":"Eagles","duration":428.4,"instrumental":false}"#
+            }
+            let response = try XCTUnwrap(
+                HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)
+            )
+            return (Data((body ?? "").utf8), response)
+        }
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
+        state.browserMusicEnabled = true
+        let delegate = AppDelegate(state: state, spotifyMonitor: SpotifyMonitor(), lyricsFetcher: fetcher)
+        defer { delegate.stopPlaybackMonitoring() }
+
+        delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 30.0))
+        let loaded = await waitUntil(timeout: .seconds(2)) { !state.rawLyricLines.isEmpty }
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(state.rawLyricLines.map(\.text), ["On a dark desert highway"])
+        XCTAssertEqual(state.currentTrack?.artist, "Eagles")
+        XCTAssertEqual(state.currentTrack?.title, "Hotel California (Live Unplugged)")
+        XCTAssertEqual(state.trackSummary, "Eagles — Hotel California (Live Unplugged)")
+        let saved = diskCache.loadEntry(trackId: track.id)
+        XCTAssertEqual(saved?.artist, "Eagles")
+        XCTAssertEqual(saved?.title, "Hotel California (Live Unplugged)")
+
+        let restartedFetcher = LyricsFetcher(diskCache: diskCache) { request in
+            XCTFail("Replaying from disk cache should not hit the network: \(String(describing: request.url))")
+            let url = try XCTUnwrap(request.url)
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil))
+            return (Data(), response)
+        }
+        let restartedState = LyricsState(userDefaults: InMemoryUserDefaults())
+        restartedState.browserMusicEnabled = true
+        let restartedDelegate = AppDelegate(state: restartedState, spotifyMonitor: SpotifyMonitor(), lyricsFetcher: restartedFetcher)
+        defer { restartedDelegate.stopPlaybackMonitoring() }
+
+        restartedDelegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 30.0))
+        let replayed = await waitUntil(timeout: .seconds(2)) { !restartedState.rawLyricLines.isEmpty }
+        XCTAssertTrue(replayed)
+        XCTAssertEqual(restartedState.currentTrack?.artist, "Eagles")
+        XCTAssertEqual(restartedState.currentTrack?.title, "Hotel California (Live Unplugged)")
+        XCTAssertEqual(restartedState.trackSummary, "Eagles — Hotel California (Live Unplugged)")
+    }
+
+    @MainActor
+    func testSwappedNamesSurviveLyricSourceAndSourceBundleChanges() async throws {
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Hotel California (Live Unplugged) - Eagles | 1994 MTV Live|BG's Repair Station",
+            "Hotel California (Live Unplugged) - Eagles | 1994 MTV Live",
+            "BG's Repair Station",
+            "",
+            "427.0",
+            "30.0",
+            "",
+        ].joined(separator: "\u{1F}")
+        let parsed = try XCTUnwrap(BrowserMediaParser.parsePayload(payload)?.track)
+        let safariTrack = TrackInfo(
+            id: parsed.id,
+            title: parsed.title,
+            artist: parsed.artist,
+            album: parsed.album,
+            duration: parsed.duration,
+            artworkURL: parsed.artworkURL,
+            sourceBundleId: "com.apple.Safari"
+        )
+        let chromeTrack = TrackInfo(
+            id: parsed.id,
+            title: parsed.title,
+            artist: parsed.artist,
+            album: parsed.album,
+            duration: parsed.duration,
+            artworkURL: parsed.artworkURL,
+            sourceBundleId: "com.google.Chrome"
+        )
+        let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
+        let fetcher = LyricsFetcher(diskCache: diskCache) { request in
+            let url = try XCTUnwrap(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            var body: String?
+            if url.host == "lrclib.net", url.path == "/api/search" {
+                body = "[]"
+            } else if url.host == "lrclib.net", url.path == "/api/get",
+                      value("track_name") == "Hotel California", value("artist_name") == "Eagles", value("duration") == "427" {
+                body = #"{"id":18956842,"syncedLyrics":"[01:05.00]On a dark desert highway","trackName":"Hotel California","artistName":"Eagles","duration":428.4,"instrumental":false}"#
+            }
+            let response = try XCTUnwrap(
+                HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)
+            )
+            return (Data((body ?? "").utf8), response)
+        }
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
+        state.browserMusicEnabled = true
+        let delegate = AppDelegate(state: state, spotifyMonitor: SpotifyMonitor(), lyricsFetcher: fetcher)
+        defer { delegate.stopPlaybackMonitoring() }
+
+        delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: safariTrack, position: 30.0))
+        let loaded = await waitUntil(timeout: .seconds(2)) { state.trackSummary == "Eagles — Hotel California (Live Unplugged)" }
+        XCTAssertTrue(loaded)
+
+        delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: chromeTrack, position: 31.0))
+        _ = delegate.selectLyricSource(.defaultSource, for: chromeTrack, customLines: nil)
+        XCTAssertEqual(state.currentTrack?.artist, "Eagles")
+        XCTAssertEqual(state.currentTrack?.title, "Hotel California (Live Unplugged)")
+        XCTAssertEqual(state.currentTrack?.sourceBundleId, "com.google.Chrome")
+        XCTAssertEqual(state.trackSummary, "Eagles — Hotel California (Live Unplugged)")
+    }
+
+    func testSwappedRetryWithTransientNetEaseFailureKeepsSwapAcrossUpgrade() async throws {
+        final class Mode: @unchecked Sendable {
+            private let lock = NSLock()
+            var failSwappedNetEase = true
+            var swappedNetEaseRequests = 0
+            func next(isSwapped: Bool) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                if isSwapped {
+                    swappedNetEaseRequests += 1
+                    return failSwappedNetEase
+                }
+                return false
+            }
+            func heal() {
+                lock.lock()
+                failSwappedNetEase = false
+                lock.unlock()
+            }
+            func swappedCount() -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return swappedNetEaseRequests
+            }
+        }
+        let payload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Hotel California (Live Unplugged) - Eagles | 1994 MTV Live|BG's Repair Station",
+            "Hotel California (Live Unplugged) - Eagles | 1994 MTV Live",
+            "BG's Repair Station",
+            "",
+            "427.0",
+            "30.0",
+            "",
+        ].joined(separator: "\u{1F}")
+        let track = try XCTUnwrap(BrowserMediaParser.parsePayload(payload)?.track)
+        let mode = Mode()
+        let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
+        let loader: LyricsFetcher.DataLoader = { request in
+            let url = try XCTUnwrap(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            if url.host == "music.163.com", url.path == "/api/search/get" {
+                let s = value("s") ?? ""
+                let isSwapped = s.hasPrefix("Hotel California")
+                if mode.next(isSwapped: isSwapped) {
+                    throw URLError(.timedOut)
+                }
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil))
+                return (Data(), response)
+            }
+            var body: String?
+            if url.host == "lrclib.net", url.path == "/api/search" {
+                body = "[]"
+            } else if url.host == "lrclib.net", url.path == "/api/get",
+                      value("track_name") == "Hotel California", value("artist_name") == "Eagles", value("duration") == "427" {
+                body = #"{"id":18956842,"syncedLyrics":"[01:05.00]On a dark desert highway","trackName":"Hotel California","artistName":"Eagles","duration":428.4,"instrumental":false}"#
+            }
+            let response = try XCTUnwrap(
+                HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)
+            )
+            return (Data((body ?? "").utf8), response)
+        }
+        let fetcher = LyricsFetcher(diskCache: diskCache, dataLoader: loader)
+
+        let first = await fetcher.lookupLyricsResult(for: track)
+        XCTAssertEqual(first?.lines.map(\.text), ["On a dark desert highway"])
+        XCTAssertEqual(first?.swappedArtist, "Eagles")
+        XCTAssertEqual(first?.swappedTitle, "Hotel California (Live Unplugged)")
+        XCTAssertEqual(first?.awaitsNetEaseRetry, true)
+        let savedAfterFirst = diskCache.loadEntry(trackId: track.id)
+        XCTAssertEqual(savedAfterFirst?.artist, "Eagles")
+        XCTAssertEqual(savedAfterFirst?.title, "Hotel California (Live Unplugged)")
+        XCTAssertNil(savedAfterFirst?.cacheVersion)
+        let swappedAfterFirst = mode.swappedCount()
+
+        let secondSameFetcher = await fetcher.lookupLyricsResult(for: track)
+        XCTAssertEqual(secondSameFetcher?.swappedArtist, "Eagles")
+        XCTAssertEqual(secondSameFetcher?.awaitsNetEaseRetry, true)
+        XCTAssertGreaterThan(mode.swappedCount(), swappedAfterFirst)
+
+        mode.heal()
+        let restartedFetcher = LyricsFetcher(diskCache: diskCache, dataLoader: loader)
+        let upgraded = await restartedFetcher.lookupLyricsResult(for: track)
+        XCTAssertGreaterThan(mode.swappedCount(), 1)
+        XCTAssertEqual(upgraded?.lines.map(\.text), ["On a dark desert highway"])
+        XCTAssertEqual(upgraded?.swappedArtist, "Eagles")
+        XCTAssertEqual(upgraded?.swappedTitle, "Hotel California (Live Unplugged)")
+        XCTAssertEqual(upgraded?.awaitsNetEaseRetry, false)
+        let savedAfterUpgrade = diskCache.loadEntry(trackId: track.id)
+        XCTAssertEqual(savedAfterUpgrade?.artist, "Eagles")
+        XCTAssertEqual(savedAfterUpgrade?.title, "Hotel California (Live Unplugged)")
+        XCTAssertEqual(savedAfterUpgrade?.cacheVersion, CachedLyricsEntry.currentCacheVersion)
+    }
+
+    @MainActor
+    func testNormalHitAndMissKeepParsedOrderAndNextTrackDoesNotInheritSwap() async throws {
+        let issuePayload = [
+            "BROWSER",
+            "playing",
+            "browser:www.youtube.com:Hotel California (Live Unplugged) - Eagles | 1994 MTV Live|BG's Repair Station",
+            "Hotel California (Live Unplugged) - Eagles | 1994 MTV Live",
+            "BG's Repair Station",
+            "",
+            "427.0",
+            "30.0",
+            "",
+        ].joined(separator: "\u{1F}")
+        let swappedTrack = try XCTUnwrap(BrowserMediaParser.parsePayload(issuePayload)?.track)
+        let normalTrack = TrackInfo(
+            id: "browser:www.youtube.com:Titanium|The Piano Guys",
+            title: "Titanium",
+            artist: "The Piano Guys",
+            album: "",
+            duration: 245,
+            artworkURL: nil
+        )
+        let missTrack = TrackInfo(
+            id: "browser:www.youtube.com:Unknown Song|Unknown Artist",
+            title: "Unknown Song",
+            artist: "Unknown Artist",
+            album: "",
+            duration: 180,
+            artworkURL: nil
+        )
+        let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
+        let fetcher = LyricsFetcher(diskCache: diskCache) { request in
+            let url = try XCTUnwrap(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            var body: String?
+            if url.host == "lrclib.net", url.path == "/api/get",
+               value("track_name") == "Hotel California", value("artist_name") == "Eagles", value("duration") == "427" {
+                body = #"{"id":18956842,"syncedLyrics":"[01:05.00]On a dark desert highway","trackName":"Hotel California","artistName":"Eagles","duration":428.4,"instrumental":false}"#
+            } else if url.host == "lrclib.net", url.path == "/api/get",
+                      value("track_name") == "Titanium", value("artist_name") == "The Piano Guys" {
+                body = #"{"id":2,"syncedLyrics":"[00:01.00]Bulletproof","trackName":"Titanium","artistName":"The Piano Guys","duration":245,"instrumental":false}"#
+            }
+            let response = try XCTUnwrap(
+                HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)
+            )
+            return (Data((body ?? "").utf8), response)
+        }
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
+        state.browserMusicEnabled = true
+        let delegate = AppDelegate(state: state, spotifyMonitor: SpotifyMonitor(), lyricsFetcher: fetcher)
+        defer { delegate.stopPlaybackMonitoring() }
+
+        delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: swappedTrack, position: 30.0))
+        let loadedFirst = await waitUntil(timeout: .seconds(2)) { state.currentTrack?.artist == "Eagles" }
+        XCTAssertTrue(loadedFirst)
+
+        delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: normalTrack, position: 10.0))
+        let loadedNormal = await waitUntil(timeout: .seconds(2)) { state.rawLyricLines.map(\.text) == ["Bulletproof"] }
+        XCTAssertTrue(loadedNormal)
+        XCTAssertEqual(state.currentTrack?.artist, "The Piano Guys")
+        XCTAssertEqual(state.currentTrack?.title, "Titanium")
+        XCTAssertEqual(state.trackSummary, "The Piano Guys — Titanium")
+        XCTAssertEqual(diskCache.loadEntry(trackId: normalTrack.id)?.artist, "The Piano Guys")
+        XCTAssertEqual(diskCache.loadEntry(trackId: normalTrack.id)?.title, "Titanium")
+
+        delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: swappedTrack, position: 45.0))
+        let replayedFromMemory = await waitUntil(timeout: .seconds(2)) { state.currentTrack?.artist == "Eagles" }
+        XCTAssertTrue(replayedFromMemory)
+        XCTAssertEqual(state.currentTrack?.title, "Hotel California (Live Unplugged)")
+
+        delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: missTrack, position: 5.0))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(state.currentTrack?.artist, "Unknown Artist")
+        XCTAssertEqual(state.currentTrack?.title, "Unknown Song")
+        XCTAssertEqual(state.trackSummary, "Unknown Artist — Unknown Song")
+
+        delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: normalTrack, position: 15.0))
+        let replayedNormal = await waitUntil(timeout: .seconds(2)) { state.rawLyricLines.map(\.text) == ["Bulletproof"] }
+        XCTAssertTrue(replayedNormal)
+        XCTAssertEqual(state.currentTrack?.artist, "The Piano Guys")
+        XCTAssertEqual(state.currentTrack?.title, "Titanium")
+        XCTAssertEqual(state.trackSummary, "The Piano Guys — Titanium")
+
+        let legacyTrack = TrackInfo(
+            id: "browser:www.youtube.com:Legacy Song|Legacy Artist",
+            title: "Legacy Song",
+            artist: "Legacy Artist",
+            album: "",
+            duration: 200,
+            artworkURL: nil
+        )
+        diskCache.save(
+            trackId: legacyTrack.id,
+            lines: [LyricLine(id: 0, timestamp: 1.0, text: "Old cached line")],
+            title: nil,
+            artist: nil,
+            cacheVersion: CachedLyricsEntry.currentCacheVersion
+        )
+        let legacyResult = await fetcher.lookupLyricsResult(for: legacyTrack)
+        XCTAssertEqual(legacyResult?.lines.map(\.text), ["Old cached line"])
+        XCTAssertNil(legacyResult?.swappedTitle)
+        XCTAssertNil(legacyResult?.swappedArtist)
+
+        let restartedFetcher = LyricsFetcher(diskCache: diskCache) { request in
+            XCTFail("Normal disk cache replay should not hit the network: \(String(describing: request.url))")
+            let url = try XCTUnwrap(request.url)
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil))
+            return (Data(), response)
+        }
+        let replayedNormalDisk = await restartedFetcher.lookupLyricsResult(for: normalTrack)
+        XCTAssertEqual(replayedNormalDisk?.lines.map(\.text), ["Bulletproof"])
+        XCTAssertNil(replayedNormalDisk?.swappedTitle)
+        XCTAssertNil(replayedNormalDisk?.swappedArtist)
+    }
+
+    @MainActor
+    func testFailedOrCancelledSwappedRetryDoesNotSwapDisplayedNames() async throws {
+        final class Control: @unchecked Sendable {
+            private let lock = NSLock()
+            var mode: String = "transient"
+            var searches = 0
+            var retryStarted = false
+            func recordNetEaseSearch() -> (shouldThrow: Bool, shouldSleep: Bool) {
+                lock.lock()
+                defer { lock.unlock() }
+                searches += 1
+                if searches == 2 {
+                    retryStarted = true
+                    return (mode == "transient", mode == "sleep")
+                }
+                return (false, false)
+            }
+            func reset(mode: String) {
+                lock.lock()
+                self.mode = mode
+                searches = 0
+                retryStarted = false
+                lock.unlock()
+            }
+        }
+        let control = Control()
+        let diskCache = LyricsDiskCache(directory: tempDir, maxEntries: 10)
+        let fetcher = LyricsFetcher(diskCache: diskCache) { request in
+            let url = try XCTUnwrap(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            if url.host == "music.163.com", url.path == "/api/search/get" {
+                let action = control.recordNetEaseSearch()
+                if action.shouldThrow {
+                    throw URLError(.notConnectedToInternet)
+                }
+                if action.shouldSleep {
+                    try await Task.sleep(for: .milliseconds(800))
+                }
+            }
+            var body: String?
+            if url.host == "lrclib.net", url.path == "/api/get",
+               value("track_name") == "Iris", value("artist_name") == "Dawn" {
+                if control.mode == "transient" {
+                    throw URLError(.notConnectedToInternet)
+                }
+                body = #"{"id":99,"syncedLyrics":"[00:05.00]Found on swapped retry","trackName":"Iris","artistName":"Dawn","duration":200,"instrumental":false}"#
+            }
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil))
+            return (Data((body ?? "").utf8), response)
+        }
+        let track = TrackInfo(
+            id: "browser:www.youtube.com:Iris|Dawn",
+            title: "Dawn",
+            artist: "Iris",
+            album: "",
+            duration: 200,
+            artworkURL: nil
+        )
+        let state = LyricsState(userDefaults: InMemoryUserDefaults())
+        state.browserMusicEnabled = true
+        let delegate = AppDelegate(
+            state: state,
+            spotifyMonitor: SpotifyMonitor(),
+            lyricsFetcher: fetcher,
+            lyricsRetryDelays: [.seconds(3600)]
+        )
+        defer { delegate.stopPlaybackMonitoring() }
+
+        delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 10.0))
+        let transientStarted = await waitUntil(timeout: .seconds(2)) { control.retryStarted }
+        XCTAssertTrue(transientStarted)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(state.currentTrack?.artist, "Iris")
+        XCTAssertEqual(state.currentTrack?.title, "Dawn")
+        XCTAssertNil(diskCache.loadEntry(trackId: track.id))
+
+        control.reset(mode: "sleep")
+        let nextTrack = TrackInfo(
+            id: "browser:www.youtube.com:Other|Band",
+            title: "Other",
+            artist: "Band",
+            album: "",
+            duration: 180,
+            artworkURL: nil
+        )
+        delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: track, position: 12.0))
+        delegate.handlePlaybackUpdate(PlaybackSnapshot(isRunning: true, isPlaying: true, track: nextTrack, position: 1.0))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(state.currentTrack?.artist, "Band")
+        XCTAssertEqual(state.currentTrack?.title, "Other")
+    }
+
     func testSkipsTheSwappedRetryWhenTheStrippedTitleIsEmptyOrTheArtist() async {
         for (title, artist, passRequests) in [("(Live)", "Hotel California", 6), ("Eagles (Live)", "Eagles", 6)] {
             let requests = LockedRequests()

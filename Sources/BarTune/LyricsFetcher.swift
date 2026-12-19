@@ -1,5 +1,37 @@
 import Foundation
 
+struct LyricsLookupResult: Equatable, Sendable {
+    let lines: [LyricLine]
+    let swappedTitle: String?
+    let swappedArtist: String?
+    let awaitsNetEaseRetry: Bool
+
+    init(
+        lines: [LyricLine],
+        swappedTitle: String? = nil,
+        swappedArtist: String? = nil,
+        awaitsNetEaseRetry: Bool = false
+    ) {
+        self.lines = lines
+        self.swappedTitle = swappedTitle
+        self.swappedArtist = swappedArtist
+        self.awaitsNetEaseRetry = awaitsNetEaseRetry
+    }
+
+    func applyingDisplayNames(to track: TrackInfo) -> TrackInfo {
+        guard let swappedTitle, let swappedArtist else { return track }
+        return TrackInfo(
+            id: track.id,
+            title: swappedTitle,
+            artist: swappedArtist,
+            album: track.album,
+            duration: track.duration,
+            artworkURL: track.artworkURL,
+            sourceBundleId: track.sourceBundleId
+        )
+    }
+}
+
 actor LyricsFetcher {
     typealias DataLoader = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
@@ -39,16 +71,28 @@ actor LyricsFetcher {
         let lrc: LyricBlock?
     }
 
-    private var cache: LRUMemoryCache<[LyricLine]>
+    private struct CachedLyrics: Sendable {
+        let lines: [LyricLine]
+        let swappedTitle: String?
+        let swappedArtist: String?
+
+        init(lines: [LyricLine], swappedTitle: String? = nil, swappedArtist: String? = nil) {
+            self.lines = lines
+            self.swappedTitle = swappedTitle
+            self.swappedArtist = swappedArtist
+        }
+    }
+
+    private var cache: LRUMemoryCache<CachedLyrics>
     private let diskCache: LyricsDiskCache
     private let dataLoader: DataLoader
-    private var inFlight: [String: Task<[LyricLine]?, Never>] = [:]
+    private var inFlight: [String: Task<LyricsLookupResult?, Never>] = [:]
     private var inFlightTaskId: [String: Int] = [:]
     private var nextTaskId: Int = 0
 
     init(
         diskCache: LyricsDiskCache = .default,
-        memoryCapacity: Int = LRUMemoryCache<[LyricLine]>.defaultCapacity,
+        memoryCapacity: Int = LRUMemoryCache<CachedLyrics>.defaultCapacity,
         dataLoader: @escaping DataLoader = { try await URLSession.shared.data(for: $0) }
     ) {
         self.diskCache = diskCache
@@ -74,7 +118,11 @@ actor LyricsFetcher {
     }
 
     func lookupLyrics(for track: TrackInfo) async -> [LyricLine]? {
-        if let cached = cache[track.id] {
+        await lookupLyricsResult(for: track)?.lines
+    }
+
+    func lookupLyricsResult(for track: TrackInfo) async -> LyricsLookupResult? {
+        if let cached = cachedResult(for: track) {
             return cached
         }
 
@@ -88,8 +136,8 @@ actor LyricsFetcher {
             }
         }
 
-        let task = Task { [weak self] () -> [LyricLine]? in
-            guard let self else { return [] }
+        let task = Task { [weak self] () -> LyricsLookupResult? in
+            guard let self else { return LyricsLookupResult(lines: []) }
             return await self.performLookup(for: track)
         }
         let taskId = nextTaskId
@@ -109,13 +157,74 @@ actor LyricsFetcher {
         }
     }
 
-    private func performLookup(for track: TrackInfo, allowRoleSwapRetry: Bool = true) async -> [LyricLine]? {
-        if let cached = cache[track.id] {
-            return cached
+    private func cachedResult(for track: TrackInfo) -> LyricsLookupResult? {
+        guard let cached = cache[track.id] else { return nil }
+        return LyricsLookupResult(
+            lines: cached.lines,
+            swappedTitle: cached.swappedTitle,
+            swappedArtist: cached.swappedArtist
+        )
+    }
+
+    private static func swappedTrack(for track: TrackInfo) -> TrackInfo? {
+        let swappedArtist = LyricsMatcher.stripTitleDecorations(track.title)
+        guard !track.artist.isEmpty,
+              !swappedArtist.isEmpty,
+              track.artist != swappedArtist
+        else { return nil }
+        return TrackInfo(
+            id: track.id,
+            title: track.artist,
+            artist: swappedArtist,
+            album: track.album,
+            duration: track.duration,
+            artworkURL: track.artworkURL,
+            sourceBundleId: track.sourceBundleId
+        )
+    }
+
+    private static func matchedSwappedTrack(
+        for track: TrackInfo,
+        savedTitle: String?,
+        savedArtist: String?
+    ) -> TrackInfo? {
+        guard let savedTitle,
+              let savedArtist,
+              let swapped = swappedTrack(for: track),
+              savedTitle == swapped.title,
+              savedArtist == swapped.artist
+        else { return nil }
+        return swapped
+    }
+
+    private func finalizeSwappedRetry(
+        _ swappedResult: LyricsLookupResult?,
+        swappedTrack: TrackInfo,
+        originalTrackId: String
+    ) -> LyricsLookupResult? {
+        if let swappedResult, !swappedResult.lines.isEmpty {
+            if !swappedResult.awaitsNetEaseRetry {
+                cache[originalTrackId] = CachedLyrics(
+                    lines: swappedResult.lines,
+                    swappedTitle: swappedTrack.title,
+                    swappedArtist: swappedTrack.artist
+                )
+            }
+            return LyricsLookupResult(
+                lines: swappedResult.lines,
+                swappedTitle: swappedTrack.title,
+                swappedArtist: swappedTrack.artist,
+                awaitsNetEaseRetry: swappedResult.awaitsNetEaseRetry
+            )
         }
+        let confirmedMiss = swappedResult != nil && !Task.isCancelled
+        return confirmedMiss ? LyricsLookupResult(lines: []) : nil
+    }
+
+    private func performLookup(for track: TrackInfo, allowRoleSwapRetry: Bool = true) async -> LyricsLookupResult? {
         if LyricsMatcher.isInstrumentalVersion(title: track.title) {
-            cache[track.id] = []
-            return []
+            cache[track.id] = CachedLyrics(lines: [])
+            return LyricsLookupResult(lines: [])
         }
 
         var diskFallback: [LyricLine]?
@@ -124,6 +233,7 @@ actor LyricsFetcher {
             let isAnnotated = AnnotatedLyrics.isAnnotated(diskEntry.lines)
             needsYRCUpgrade = diskEntry.lines.allSatisfy(\.words.isEmpty)
                 && (diskEntry.cacheVersion ?? 0) < CachedLyricsEntry.currentCacheVersion
+            let matchedSwap = Self.matchedSwappedTrack(for: track, savedTitle: diskEntry.title, savedArtist: diskEntry.artist)
             if !isAnnotated, !needsYRCUpgrade {
                 if diskEntry.title == nil || diskEntry.trackId == nil {
                     diskCache.save(
@@ -135,8 +245,23 @@ actor LyricsFetcher {
                         maxEntriesOverride: LyricsDiskCache.configuredMaxEntries()
                     )
                 }
-                cache[track.id] = diskEntry.lines
-                return diskEntry.lines
+                cache[track.id] = CachedLyrics(
+                    lines: diskEntry.lines,
+                    swappedTitle: matchedSwap?.title,
+                    swappedArtist: matchedSwap?.artist
+                )
+                return LyricsLookupResult(
+                    lines: diskEntry.lines,
+                    swappedTitle: matchedSwap?.title,
+                    swappedArtist: matchedSwap?.artist
+                )
+            }
+            if allowRoleSwapRetry, let matchedSwap {
+                let swappedResult = await performLookup(
+                    for: matchedSwap,
+                    allowRoleSwapRetry: false
+                )
+                return finalizeSwappedRetry(swappedResult, swappedTrack: matchedSwap, originalTrackId: track.id)
             }
             diskFallback = diskEntry.lines
         }
@@ -217,7 +342,7 @@ actor LyricsFetcher {
                     && (found?.allSatisfy(\.words.isEmpty) ?? true)
                 let awaitsNetEaseRetry = netEaseTransientFailure && lines.allSatisfy(\.words.isEmpty)
                 if !isUnresolvedUpgradeFailure, found != nil || !transientFailure {
-                    if !awaitsNetEaseRetry { cache[track.id] = lines }
+                    if !awaitsNetEaseRetry { cache[track.id] = CachedLyrics(lines: lines) }
                     diskCache.save(
                         trackId: track.id,
                         lines: lines,
@@ -227,40 +352,29 @@ actor LyricsFetcher {
                         maxEntriesOverride: LyricsDiskCache.configuredMaxEntries()
                     )
                 }
-                return lines
+                return LyricsLookupResult(
+                    lines: lines,
+                    awaitsNetEaseRetry: isUnresolvedUpgradeFailure || awaitsNetEaseRetry
+                )
             }
 
-            let swappedArtist = LyricsMatcher.stripTitleDecorations(track.title)
             if !transientFailure, allowRoleSwapRetry,
-               !track.artist.isEmpty, !swappedArtist.isEmpty, track.artist != swappedArtist {
-                let swappedLines = await performLookup(
-                    for: TrackInfo(
-                        id: track.id,
-                        title: track.artist,
-                        artist: swappedArtist,
-                        album: track.album,
-                        duration: track.duration,
-                        artworkURL: track.artworkURL,
-                        sourceBundleId: track.sourceBundleId
-                    ),
+               let swappedTrack = Self.swappedTrack(for: track) {
+                let swappedResult = await performLookup(
+                    for: swappedTrack,
                     allowRoleSwapRetry: false
                 )
-                if let swappedLines, !swappedLines.isEmpty {
-                    cache[track.id] = swappedLines
-                    return swappedLines
-                }
-                let confirmedMiss = swappedLines != nil && !Task.isCancelled
-                return confirmedMiss ? [] : nil
+                return finalizeSwappedRetry(swappedResult, swappedTrack: swappedTrack, originalTrackId: track.id)
             }
 
             if !transientFailure {
-                cache[track.id] = []
+                cache[track.id] = CachedLyrics(lines: [])
             }
-            return transientFailure ? nil : []
+            return transientFailure ? nil : LyricsLookupResult(lines: [])
         } catch is CancellationError {
-            return []
+            return LyricsLookupResult(lines: [])
         } catch {
-            return []
+            return LyricsLookupResult(lines: [])
         }
     }
 

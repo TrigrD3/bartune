@@ -498,7 +498,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 self.state.albumColors = colors
             }
         } else if track.sourceBundleId != lastLoadedTrack?.sourceBundleId {
-            lastLoadedTrack = track
+            let updatedTrack: TrackInfo = if let existing = lastLoadedTrack, existing.id == track.id {
+                TrackInfo(
+                    id: track.id,
+                    title: existing.title,
+                    artist: existing.artist,
+                    album: track.album,
+                    duration: track.duration,
+                    artworkURL: track.artworkURL,
+                    sourceBundleId: track.sourceBundleId
+                )
+            } else {
+                track
+            }
+            lastLoadedTrack = updatedTrack
             audioSyncManager.updateSourceBundle(for: track)
         }
 
@@ -536,12 +549,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         var retries = 0
         while true {
-            let lookup = await lyricsFetcher.lookupLyrics(for: track)
+            let lookup = await lyricsFetcher.lookupLyricsResult(for: track)
             guard !Task.isCancelled,
                   lastFetchedTrackId == track.id,
                   !(track.id.hasPrefix("browser:") && !state.browserMusicEnabled)
             else { return }
-            guard let lyrics = lookup else {
+            guard let result = lookup else {
                 if retries == 0 {
                     let currentCustomLines = (customLyricsGeneration[track.id] == resolvedInitialGeneration && initialGeneration == resolvedInitialGeneration)
                         ? initialCustomLines
@@ -562,12 +575,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 guard lastFetchedTrackId == track.id else { return }
                 continue
             }
+            let lyrics = result.lines
             lastFetchedLines = lyrics
             let latestCustomLines = (customLyricsGeneration[track.id] == resolvedInitialGeneration && initialGeneration == resolvedInitialGeneration)
                 ? initialCustomLines
                 : await readCustomLines(for: track.id)
             guard !Task.isCancelled, lastFetchedTrackId == track.id else { return }
-            let resolvedTrack = lastLoadedTrack ?? track
+            let resolvedTrack = result.applyingDisplayNames(to: lastLoadedTrack ?? track)
+            lastLoadedTrack = resolvedTrack
             apply(resolvedAction(for: resolvedTrack, fetchedLines: lyrics, customLines: .read(latestCustomLines)), for: resolvedTrack)
             return
         }
