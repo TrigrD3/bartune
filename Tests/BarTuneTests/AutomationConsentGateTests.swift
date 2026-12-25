@@ -57,12 +57,19 @@ final class AutomationConsentGateTests: XCTestCase {
 
     func testLiveConsentAsksTheUserSoThePromptStaysOpenUntilAnswered() {
         var askedUserFlags: [Bool] = []
-        let granted = AutomationConsentGate.requestLiveConsent(bundleId: "com.bartune.missingtarget") { _, asksUserIfNeeded in
-            askedUserFlags.append(asksUserIfNeeded)
-            return true
-        }
+        var descriptorTypes: [DescType] = []
+        let granted = AutomationConsentGate.requestLiveConsent(
+            bundleId: "com.bartune.missingtarget",
+            processIdentifier: { _ in 12345 },
+            determinePermission: { descriptor, asksUserIfNeeded in
+                askedUserFlags.append(asksUserIfNeeded)
+                descriptorTypes.append(descriptor.pointee.descriptorType)
+                return true
+            }
+        )
         XCTAssertTrue(granted)
         XCTAssertEqual(askedUserFlags, [true], "the permission request must ask, so the prompt stays open until answered")
+        XCTAssertEqual(descriptorTypes, [DescType(typeKernelProcessID)], "the permission request must address the target by process ID, not bundle ID")
     }
 
     func testLiveDependenciesAskRunningPlayersForConsent() {

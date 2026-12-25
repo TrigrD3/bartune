@@ -136,6 +136,197 @@ struct PlaybackSnapshot {
     }
 }
 
+final class NativePlayerPoller: @unchecked Sendable {
+    private final class WorkerSlot {
+        let bundleId: String
+        let generation: UInt64
+        let queue: DispatchQueue
+        var inFlight = false
+
+        init(bundleId: String, generation: UInt64) {
+            self.bundleId = bundleId
+            self.generation = generation
+            self.queue = DispatchQueue(label: "com.arya.bartune.applescript.\(bundleId).\(generation)", qos: .utility)
+        }
+    }
+
+    private final class PollAttempt: @unchecked Sendable {
+        let bundleId: String
+        let generation: UInt64
+        let script: CompiledScriptBox
+        let queue: DispatchQueue
+        let consentDone = DispatchSemaphore(value: 0)
+        let scriptDone = DispatchSemaphore(value: 0)
+        let consent = AttemptConsent()
+        let scriptState = AttemptConsent()
+        var raw: String?
+
+        init(bundleId: String, generation: UInt64, script: CompiledScriptBox, queue: DispatchQueue) {
+            self.bundleId = bundleId
+            self.generation = generation
+            self.script = script
+            self.queue = queue
+        }
+    }
+
+    private final class AttemptConsent: @unchecked Sendable {
+        private enum Outcome {
+            case allowed
+            case denied
+        }
+
+        private let lock = NSLock()
+        private var outcome: Outcome?
+        private var timedOut = false
+
+        func store(allowed: Bool) -> Bool {
+            lock.withLock {
+                outcome = allowed ? .allowed : .denied
+                return timedOut
+            }
+        }
+
+        func takeOrMarkTimedOut() -> Bool {
+            lock.withLock {
+                if let outcome {
+                    return outcome == .allowed
+                }
+                timedOut = true
+                return false
+            }
+        }
+
+        func isAllowed() -> Bool {
+            lock.withLock { outcome == .allowed }
+        }
+    }
+
+    nonisolated static let maxNativeScriptQuestions = 9
+    nonisolated static let defaultScriptTimeout: TimeInterval = TimeInterval(
+        (maxNativeScriptQuestions + 1) * SpotifyMonitor.appleScriptTimeoutSeconds
+    )
+
+    private let players: [(bundleId: String, script: CompiledScriptBox)]
+    private let ensureConsent: @Sendable (String) -> Bool
+    private let scriptRunner: (@Sendable (String) -> String?)?
+    private let waitTimeout: TimeInterval
+    private let scriptTimeout: TimeInterval
+    private let lock = NSLock()
+    private var slots: [String: WorkerSlot] = [:]
+    private var nextGeneration: UInt64 = 0
+    private var recoveryHandler: (@Sendable (String) -> Void)?
+
+    init(
+        playerBlocks: [(bundleId: String, block: String)],
+        ensureConsent: @escaping @Sendable (String) -> Bool = { _ in true },
+        scriptRunner: (@Sendable (String) -> String?)? = nil,
+        waitTimeout: TimeInterval = TimeInterval(SpotifyMonitor.appleScriptTimeoutSeconds) + 0.5,
+        scriptTimeout: TimeInterval = defaultScriptTimeout
+    ) {
+        self.players = playerBlocks.map {
+            (bundleId: $0.bundleId, script: CompiledScriptBox(source: SpotifyMonitor.nativePlayerScriptSource(playerBlocks: [$0.block])))
+        }
+        self.ensureConsent = ensureConsent
+        self.scriptRunner = scriptRunner
+        self.waitTimeout = max(0, waitTimeout)
+        self.scriptTimeout = max(0, scriptTimeout)
+    }
+
+    func setRecoveryHandler(_ handler: @escaping @Sendable (String) -> Void) {
+        lock.withLock {
+            recoveryHandler = handler
+        }
+    }
+
+    func reset(bundleId: String) {
+        lock.withLock {
+            _ = slots.removeValue(forKey: bundleId)
+        }
+    }
+
+    func poll(runningBundleIds: Set<String>) -> String {
+        let ensureConsent = self.ensureConsent
+        let scriptRunner = self.scriptRunner
+
+        for player in players where runningBundleIds.contains(player.bundleId) {
+            let attempt: PollAttempt? = lock.withLock {
+                let slot: WorkerSlot
+                if let existing = slots[player.bundleId] {
+                    slot = existing
+                } else {
+                    nextGeneration &+= 1
+                    slot = WorkerSlot(bundleId: player.bundleId, generation: nextGeneration)
+                    slots[player.bundleId] = slot
+                }
+                guard !slot.inFlight else { return nil }
+                slot.inFlight = true
+                return PollAttempt(
+                    bundleId: player.bundleId,
+                    generation: slot.generation,
+                    script: player.script,
+                    queue: slot.queue
+                )
+            }
+            guard let attempt else { continue }
+
+            attempt.queue.async { [weak self] in
+                let allowed = ensureConsent(attempt.bundleId)
+                let consentTimedOut = attempt.consent.store(allowed: allowed)
+                attempt.consentDone.signal()
+                let raw: String? = if allowed {
+                    if let scriptRunner {
+                        scriptRunner(attempt.script.source)
+                    } else {
+                        attempt.script.execute()
+                    }
+                } else {
+                    "IDLE"
+                }
+                attempt.raw = raw
+                let scriptTimedOut = attempt.scriptState.store(allowed: true)
+                attempt.scriptDone.signal()
+                guard let self else { return }
+                let handler = self.complete(
+                    attempt: attempt,
+                    shouldNotifyRecovery: consentTimedOut || scriptTimedOut
+                )
+                handler?(attempt.bundleId)
+            }
+
+            let deadline = DispatchTime.now() + waitTimeout
+            let allowed: Bool = if attempt.consentDone.wait(timeout: deadline) == .success {
+                attempt.consent.isAllowed()
+            } else {
+                attempt.consent.takeOrMarkTimedOut()
+            }
+            guard allowed else { continue }
+
+            let scriptDeadline = DispatchTime.now() + scriptTimeout
+            let scriptFinished: Bool = if attempt.scriptDone.wait(timeout: scriptDeadline) == .success {
+                attempt.scriptState.isAllowed()
+            } else {
+                attempt.scriptState.takeOrMarkTimedOut()
+            }
+            guard scriptFinished else { continue }
+
+            if let raw = attempt.raw, raw != "IDLE" {
+                return raw
+            }
+        }
+        return "IDLE"
+    }
+
+    private func complete(attempt: PollAttempt, shouldNotifyRecovery: Bool) -> (@Sendable (String) -> Void)? {
+        lock.withLock {
+            guard let slot = slots[attempt.bundleId], slot.generation == attempt.generation else {
+                return nil
+            }
+            slot.inFlight = false
+            return shouldNotifyRecovery ? recoveryHandler : nil
+        }
+    }
+}
+
 @MainActor
 final class SpotifyMonitor {
     nonisolated static let appleScriptTimeoutSeconds: Int = 2
@@ -176,19 +367,23 @@ final class SpotifyMonitor {
         var pollBrowser: @Sendable (Set<String>, Bool) -> PlaybackSnapshot?
         var executeTransportScript: @Sendable (String) -> Void
         var executeBrowserCommand: @Sendable (PlaybackCommand, Set<String>, String?) -> Void = { _, _, _ in }
+        var resetNativePlayer: @Sendable (String) -> Void = { _ in }
+        var setNativePlayerRecoveryHandler: (@Sendable (@escaping @Sendable (String) -> Void) -> Void)?
         var now: @Sendable () -> PlaybackClock.Instant = { PlaybackClock.now() }
         var observeSystemNotifications: Bool = true
 
         static func live(
             automationConsent: AutomationConsentGate = AutomationConsentGate(),
             runningBundleIds: (@Sendable () -> Set<String>)? = nil,
-            scriptRunner: (@Sendable (String) -> String?)? = nil
+            scriptRunner: (@Sendable (String) -> String?)? = nil,
+            nativePollTimeout: TimeInterval = TimeInterval(SpotifyMonitor.appleScriptTimeoutSeconds) + 0.5
         ) -> Dependencies {
             let consentGate = automationConsent
-            let pollNativePlayers = SpotifyMonitor.nativePlayerPoller(
+            let poller = NativePlayerPoller(
                 playerBlocks: SpotifyMonitor.nativePlayerBlocks,
                 ensureConsent: { bundleId in consentGate.ensureConsent(bundleId: bundleId) },
-                scriptRunner: scriptRunner
+                scriptRunner: scriptRunner,
+                waitTimeout: nativePollTimeout
             )
             let browserMonitor = BrowserMediaMonitor(automationConsent: consentGate)
             let bundleIdsCache = RunningBundleIdsCache()
@@ -200,7 +395,7 @@ final class SpotifyMonitor {
                     currentRunningBundleIds()
                 },
                 executeNativeScript: {
-                    pollNativePlayers(currentRunningBundleIds())
+                    poller.poll(runningBundleIds: currentRunningBundleIds())
                 },
                 pollBrowser: { runningBundleIds, includeYouTubeVideos in
                     browserMonitor.poll(runningBundleIds: runningBundleIds, includeYouTubeVideos: includeYouTubeVideos)
@@ -214,6 +409,13 @@ final class SpotifyMonitor {
                 },
                 executeBrowserCommand: { command, runningBundleIds, expectedTrackId in
                     browserMonitor.sendCommand(command, runningBundleIds: runningBundleIds, expectedTrackId: expectedTrackId)
+                },
+                resetNativePlayer: { bundleId in
+                    consentGate.reset(bundleId: bundleId)
+                    poller.reset(bundleId: bundleId)
+                },
+                setNativePlayerRecoveryHandler: { handler in
+                    poller.setRecoveryHandler(handler)
                 }
             )
         }
@@ -243,6 +445,7 @@ final class SpotifyMonitor {
     private var consecutiveIdlePolls: Int = 0
     private var stalledPositionTracker: StalledPositionTracker?
     private let scriptQueue = DispatchQueue(label: "com.arya.bartune.applescript", qos: .utility)
+    private var transportQueues: [String: DispatchQueue] = [:]
 
     var isPolling: Bool { activePollToken != nil }
 
@@ -298,20 +501,17 @@ final class SpotifyMonitor {
     nonisolated static func nativePlayerPoller(
         playerBlocks: [(bundleId: String, block: String)],
         ensureConsent: @escaping @Sendable (String) -> Bool = { _ in true },
-        scriptRunner: (@Sendable (String) -> String?)? = nil
+        scriptRunner: (@Sendable (String) -> String?)? = nil,
+        waitTimeout: TimeInterval = TimeInterval(appleScriptTimeoutSeconds) + 0.5
     ) -> @Sendable (Set<String>) -> String {
-        let players = playerBlocks.map {
-            (bundleId: $0.bundleId, script: CompiledScriptBox(source: nativePlayerScriptSource(playerBlocks: [$0.block])))
-        }
+        let poller = NativePlayerPoller(
+            playerBlocks: playerBlocks,
+            ensureConsent: ensureConsent,
+            scriptRunner: scriptRunner,
+            waitTimeout: waitTimeout
+        )
         return { runningBundleIds in
-            for player in players where runningBundleIds.contains(player.bundleId) {
-                _ = ensureConsent(player.bundleId)
-                let raw = scriptRunner?(player.script.source) ?? player.script.execute()
-                if let raw, raw != "IDLE" {
-                    return raw
-                }
-            }
-            return "IDLE"
+            poller.poll(runningBundleIds: runningBundleIds)
         }
     }
 
@@ -323,6 +523,12 @@ final class SpotifyMonitor {
     init(dependencies: Dependencies = .live()) {
         self.dependencies = dependencies
         self.lastPollInstant = dependencies.now()
+        dependencies.setNativePlayerRecoveryHandler? { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isStarted else { return }
+                self.poll()
+            }
+        }
     }
 
     func setLowCPUMode(_ enabled: Bool) {
@@ -400,8 +606,15 @@ final class SpotifyMonitor {
             )
         let executeTransportScript = dependencies.executeTransportScript
         let executeBrowserCommand = dependencies.executeBrowserCommand
+        let commandQueue = routeToBrowser
+            ? scriptQueue
+            : nativeTransportQueue(
+                activeTrackId: activeTrackId,
+                expectedTrackId: expectedTrackId,
+                runningBundleIds: runningBundleIds
+            )
 
-        scriptQueue.async { [weak self] in
+        commandQueue.async { [weak self] in
             if routeToBrowser {
                 executeBrowserCommand(command, runningBundleIds, expectedTrackId)
             } else if let source = scriptSource {
@@ -412,6 +625,32 @@ final class SpotifyMonitor {
                 self?.poll()
             }
         }
+    }
+
+    private func nativeTransportQueue(
+        activeTrackId: String,
+        expectedTrackId: String?,
+        runningBundleIds: Set<String>
+    ) -> DispatchQueue {
+        let targetBundleId: String = if let explicit = expectedTrackId.flatMap({ Self.bundleId(forTrackId: $0) }) {
+            explicit
+        } else if let active = Self.bundleId(forTrackId: activeTrackId), runningBundleIds.contains(active) {
+            active
+        } else if let last = lastNativeTrackId.flatMap({ Self.bundleId(forTrackId: $0) }), runningBundleIds.contains(last) {
+            last
+        } else if runningBundleIds.contains("com.spotify.client") {
+            "com.spotify.client"
+        } else if runningBundleIds.contains("com.apple.Music") {
+            "com.apple.Music"
+        } else {
+            "default"
+        }
+        if let existing = transportQueues[targetBundleId] {
+            return existing
+        }
+        let queue = DispatchQueue(label: "com.arya.bartune.applescript.transport.\(targetBundleId)", qos: .utility)
+        transportQueues[targetBundleId] = queue
+        return queue
     }
 
     private nonisolated static func escapeAppleScriptString(_ value: String) -> String {
@@ -607,6 +846,7 @@ final class SpotifyMonitor {
         if isNative {
             playerGenerations[bundleId, default: 0] &+= 1
             clearStalledTracker(forBundleId: bundleId)
+            dependencies.resetNativePlayer(bundleId)
         }
         if matchesActive {
             if activeTrack?.id.hasPrefix("browser:") == true {
