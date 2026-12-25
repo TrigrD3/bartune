@@ -13,6 +13,26 @@ private final class TestOverlayPanel: NSPanel {
     private(set) var orderFrontRegardlessCount = 0
     private(set) var orderOutCount = 0
     private(set) var collectionBehaviorAssignments: [NSWindow.CollectionBehavior] = []
+    private var isMissingFromActiveSpace = false
+    private var leftAllSpaces = false
+
+    func loseActiveSpaceUntilRejoiningAllSpaces() {
+        isMissingFromActiveSpace = true
+        activeSpaceOverride = .value(false)
+    }
+
+    private func trackAllSpacesMembership() {
+        guard isMissingFromActiveSpace else { return }
+        if !collectionBehavior.contains(.canJoinAllSpaces) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                leftAllSpaces = !collectionBehavior.contains(.canJoinAllSpaces)
+            }
+        } else if leftAllSpaces {
+            isMissingFromActiveSpace = false
+            activeSpaceOverride = .value(true)
+        }
+    }
 
     override var isVisible: Bool {
         switch visibilityOverride {
@@ -37,6 +57,7 @@ private final class TestOverlayPanel: NSPanel {
         set {
             collectionBehaviorAssignments.append(newValue)
             super.collectionBehavior = newValue
+            trackAllSpacesMembership()
         }
     }
 
@@ -45,7 +66,7 @@ private final class TestOverlayPanel: NSPanel {
         if case .value = visibilityOverride {
             visibilityOverride = .value(true)
         }
-        if case .value = activeSpaceOverride {
+        if case .value = activeSpaceOverride, !isMissingFromActiveSpace {
             activeSpaceOverride = .value(true)
         }
         super.orderFrontRegardless()
@@ -78,6 +99,13 @@ final class OverlayVisibilityTests: XCTestCase {
         frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
         visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 900),
         auxiliaryTopLeftArea: nil
+    )
+
+    private static let notchedFullscreen = OverlayWindowController.OverlayScreenMetrics(
+        frame: NSRect(x: 0, y: 0, width: 1710, height: 1112),
+        visibleFrame: NSRect(x: 0, y: 0, width: 1710, height: 1074),
+        auxiliaryTopLeftArea: NSRect(x: 0, y: 1074, width: 751, height: 38),
+        isFullscreenSpace: true
     )
 
     private static let nonNotchedSecondary = OverlayWindowController.OverlayScreenMetrics(
@@ -208,6 +236,69 @@ final class OverlayVisibilityTests: XCTestCase {
 
         XCTAssertEqual(panel.orderFrontRegardlessCount, 1)
         XCTAssertEqual(panel.collectionBehaviorAssignments.last, OverlayWindowController.overlayCollectionBehavior)
+        _ = controller
+    }
+
+    func testPanelMissingFromActiveSpaceRejoinsEverySpaceAfterSpaceChange() async throws {
+        let state = makePlayingState(hideInFullscreen: false)
+        let workspaceCenter = NotificationCenter()
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in Self.notchedFullscreen },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: workspaceCenter,
+            spaceChangeRecheckDelay: 60
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        await waitUntil { panel.alphaValue > 0.99 }
+        panel.loseActiveSpaceUntilRejoiningAllSpaces()
+
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        controller.refreshVisibility()
+        XCTAssertFalse(panel.isOnActiveSpace)
+
+        await waitUntil { panel.isOnActiveSpace }
+        XCTAssertTrue(panel.isOnActiveSpace)
+        XCTAssertEqual(panel.collectionBehavior, OverlayWindowController.overlayCollectionBehavior)
+
+        panel.loseActiveSpaceUntilRejoiningAllSpaces()
+        controller.refreshVisibility()
+        await waitUntil { panel.isOnActiveSpace }
+        XCTAssertTrue(panel.isOnActiveSpace, "a second loss was not repaired")
+    }
+
+    func testHealthyPanelNeverLeavesAllSpacesOnSpaceChange() async throws {
+        let state = makePlayingState(hideInFullscreen: false)
+        let workspaceCenter = NotificationCenter()
+        var createdPanel: TestOverlayPanel?
+        let controller = OverlayWindowController(
+            state: state,
+            panelFactory: { frame in
+                let panel = self.makeTestPanel(frame)
+                createdPanel = panel
+                return panel
+            },
+            screenMetricsProvider: { _ in Self.nonNotchedPrimary },
+            mouseLocationProvider: { NSPoint(x: 700, y: 400) },
+            workspaceNotificationCenter: workspaceCenter,
+            spaceChangeRecheckDelay: 0.03
+        )
+        let panel = try XCTUnwrap(createdPanel)
+        await waitUntil { panel.alphaValue > 0.99 }
+        panel.activeSpaceOverride = .value(true)
+        panel.resetCounters()
+
+        workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        await waitUntil { panel.orderFrontRegardlessCount >= 2 }
+
+        XCTAssertFalse(panel.collectionBehaviorAssignments.isEmpty)
+        XCTAssertTrue(panel.collectionBehaviorAssignments.allSatisfy { $0 == OverlayWindowController.overlayCollectionBehavior })
         _ = controller
     }
 
