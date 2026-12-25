@@ -1984,19 +1984,29 @@ enum AppPermissionsChecker {
         )
     }
 
-    private static func checkAutomation(bundleIdentifier: String) -> PermissionAuthorizationState {
-        guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) != nil else {
+    static func checkAutomation(
+        bundleIdentifier: String,
+        isInstalled: (String) -> Bool = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil },
+        processIdentifier: (String) -> pid_t? = AutomationConsentGate.liveProcessIdentifier,
+        determineStatus: (UnsafePointer<AEAddressDesc>, Bool) -> OSStatus = { target, asksUser in
+            AEDeterminePermissionToAutomateTarget(
+                target,
+                AEEventClass(typeWildCard),
+                AEEventID(typeWildCard),
+                asksUser
+            )
+        }
+    ) -> PermissionAuthorizationState {
+        guard isInstalled(bundleIdentifier) else {
             return .notInstalled
         }
-        guard let target = NSAppleEventDescriptor(bundleIdentifier: bundleIdentifier).aeDesc else {
+        guard let pid = processIdentifier(bundleIdentifier) else {
+            return .targetNotRunning
+        }
+        guard let target = NSAppleEventDescriptor(processIdentifier: pid).aeDesc else {
             return .notRequested
         }
-        let status = AEDeterminePermissionToAutomateTarget(
-            target,
-            AEEventClass(typeWildCard),
-            AEEventID(typeWildCard),
-            false
-        )
+        let status = determineStatus(target, false)
         return PermissionAuthorizationState.fromAutomationStatus(status)
     }
 }

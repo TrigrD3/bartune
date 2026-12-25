@@ -55,4 +55,49 @@ final class PermissionStatusTests: XCTestCase {
         XCTAssertEqual(info.state, .denied)
         XCTAssertFalse(info.state.isGranted)
     }
+
+    func testCheckAutomationUsesProcessIdentifierAndSkipsNonRunningApps() {
+        var called = false
+        var descriptorTypes: [DescType] = []
+
+        let notInstalled = AppPermissionsChecker.checkAutomation(
+            bundleIdentifier: "com.spotify.client",
+            isInstalled: { _ in false },
+            processIdentifier: { _ in
+                called = true
+                return 4321
+            },
+            determineStatus: { _, _ in
+                called = true
+                return noErr
+            }
+        )
+        XCTAssertEqual(notInstalled, .notInstalled)
+        XCTAssertFalse(called, "An uninstalled app must not be queried")
+
+        let notRunning = AppPermissionsChecker.checkAutomation(
+            bundleIdentifier: "com.spotify.client",
+            isInstalled: { _ in true },
+            processIdentifier: { _ in nil },
+            determineStatus: { _, _ in
+                called = true
+                return noErr
+            }
+        )
+        XCTAssertEqual(notRunning, .targetNotRunning)
+        XCTAssertFalse(called, "A non-running app must not be queried with a bundle ID descriptor")
+
+        let granted = AppPermissionsChecker.checkAutomation(
+            bundleIdentifier: "com.spotify.client",
+            isInstalled: { _ in true },
+            processIdentifier: { _ in 4321 },
+            determineStatus: { target, asksUser in
+                descriptorTypes.append(target.pointee.descriptorType)
+                XCTAssertFalse(asksUser)
+                return noErr
+            }
+        )
+        XCTAssertEqual(granted, .granted)
+        XCTAssertEqual(descriptorTypes, [DescType(typeKernelProcessID)])
+    }
 }
