@@ -568,6 +568,16 @@ final class OverlayWindowController {
         }
         panel.collectionBehavior = Self.overlayCollectionBehavior
         panel.orderFrontRegardless()
+        if !panel.isOnActiveSpace {
+            rejoinAllSpaces(panel)
+        }
+    }
+
+    private func rejoinAllSpaces(_ panel: NSPanel) {
+        panel.collectionBehavior = Self.overlayCollectionBehavior.subtracting(.canJoinAllSpaces)
+        DispatchQueue.main.async {
+            panel.collectionBehavior = Self.overlayCollectionBehavior
+        }
     }
 
     func refreshVisibility(forceOrderFront: Bool = false) {
